@@ -1,0 +1,17 @@
+[package]
+name = "slint-canvas"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std","compat-1-2","backend-winit","renderer-femtovg-wgpu","accessibility","unstable-wgpu-30","unstable-winit-030"] }
+vello = "=0.12.1"
+parley = "=0.14.0"
+[build-dependencies]
+slint-build = "=1.19.1"
+[profile.dev]
+opt-level = 1
+debug = 0
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0

@@ -1,0 +1,17 @@
+[package]
+name="gpui-canvas"
+version="0.0.0"
+edition="2024"
+[workspace]
+[dependencies]
+gpui="=0.3.0"
+gpui_platform={version="=0.3.0",features=["x11"]}
+accesskit="0.24"
+parley="=0.14.0"
+skrifa="0.50"
+[profile.dev]
+opt-level=1
+debug=0
+[profile.dev.package."*"]
+opt-level=1
+debug=0

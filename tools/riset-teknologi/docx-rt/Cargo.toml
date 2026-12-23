@@ -1,0 +1,12 @@
+[package]
+name="docx-rt"
+version="0.0.0"
+edition="2024"
+[workspace]
+[dependencies]
+rdocx="=0.18.0"
+ooxmlsdk="=0.16.0"
+docx-rs="=0.4.22"
+docx-rust="=0.1.11"
+[profile.dev]
+debug=0
