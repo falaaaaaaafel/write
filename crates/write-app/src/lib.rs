@@ -12,6 +12,7 @@ mod finder;
 mod grips;
 mod home;
 mod input;
+pub mod journal;
 mod kit;
 pub mod motion;
 mod nav;

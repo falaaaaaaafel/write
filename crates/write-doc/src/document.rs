@@ -133,6 +133,8 @@ pub struct Document {
     paras: IdMap<Arc<Para>>,
     ids: Ids,
     changes: Arc<Mutex<Changes>>,
+    /// Kinds of parts that are in the file but could not be read.
+    unread: Vec<&'static str>,
     _subscription: Subscription,
 }
 
@@ -142,6 +144,12 @@ const SHEETS: [&str; 3] = ["styles", "numbering", "settings"];
 impl Document {
     pub fn open(bytes: &[u8]) -> Result<Self> {
         Self::from_package(Package::read(bytes)?)
+    }
+
+    /// The kinds of parts that are damaged, such as `header` or `styles`. The document is without them,
+    /// and defining something new in one of them writes it anew.
+    pub fn unread(&self) -> &[&'static str] {
+        &self.unread
     }
 
     /// An empty document.
@@ -156,21 +164,31 @@ impl Document {
 
         let mut ids = Ids::default();
         let mut stories = vec![read_story(&package, &store, &main, Some("w:body"), 0, &mut ids)?];
+        let mut unread = vec![];
         for kind in ["header", "footer", "footnotes", "endnotes", "comments"] {
             for r in links.iter().filter(|r| r.kind == kind && !r.external) {
+                // Two links can lead to one part, under names that differ in their case.
+                let same = |s: &StoryStore| s.file.frame.part.to_lowercase() == r.target.to_lowercase();
+                if stories.iter().any(same) {
+                    continue;
+                }
                 // A damaged header must not keep the body from opening. Its part is saved unchanged.
-                if !stories.iter().any(|s: &StoryStore| s.file.frame.part == r.target)
-                    && let Ok(s) = read_story(&package, &store, &r.target, None, stories.len(), &mut ids)
-                {
-                    stories.push(s);
+                match read_story(&package, &store, &r.target, None, stories.len(), &mut ids) {
+                    Ok(s) => stories.push(s),
+                    Err(_) => unread.push(kind),
                 }
             }
         }
         let mut sheets = Vec::new();
         for kind in SHEETS {
             let part = links.iter().find(|r| r.kind == kind).map(|r| r.target.clone());
-            sheets.push(read_sheet(&package, &store, kind, part)?);
+            let sheet = read_sheet(&package, &store, kind, part)?;
+            if !sheet.file.readable && package.get(&sheet.file.frame.part).is_some() {
+                unread.push(kind);
+            }
+            sheets.push(sheet);
         }
+        unread.dedup();
         store.commit();
 
         let changes = Arc::new(Mutex::new(Changes::default()));
@@ -224,6 +242,7 @@ impl Document {
             paras: IdMap::default(),
             ids,
             changes,
+            unread,
             _subscription: subscription,
         };
         doc.read_all()?;
@@ -375,7 +394,11 @@ impl Document {
 
     fn publish(&mut self, stories: Vec<Arc<Story>>, sheets: bool) {
         let old = &self.snapshot;
-        let sheet = |i: usize, old: &Arc<Sheet>| if sheets { Arc::new(self.sheets[i].read()) } else { old.clone() };
+        // What did not change stays the same, so that nobody has to look at it again.
+        let sheet = |i: usize, old: &Arc<Sheet>| {
+            let new = sheets.then(|| self.sheets[i].read()).filter(|new| *new != **old);
+            new.map_or_else(|| old.clone(), Arc::new)
+        };
         self.snapshot = Arc::new(Snapshot {
             stories,
             styles: sheet(0, &old.styles),
@@ -658,10 +681,15 @@ fn read_sheet(package: &Package, store: &LoroDoc, kind: &str, part: Option<Strin
         Ok,
     )?;
     let mut origin: Vec<(String, Arc<str>)> = Vec::new();
+    // Definitions that have the same key get others with a plus at the end.
+    let (mut taken, mut doubles) = (HashSet::new(), HashMap::<String, usize>::new());
     for e in parsed.root.els() {
-        let mut key = entry_key(e);
-        while origin.iter().any(|(k, _)| *k == key) {
-            key.push('+');
+        let base = entry_key(e);
+        let mut key = base.clone();
+        while !taken.insert(key.clone()) {
+            let n = doubles.entry(base.clone()).or_default();
+            *n += 1;
+            key = if *n == 1 { format!("{base}+") } else { format!("{base}+{n}+") };
         }
         let xml = parsed.slice(&e.range);
         map.insert(&key, xml)?;

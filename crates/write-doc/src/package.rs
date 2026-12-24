@@ -43,10 +43,23 @@ pub struct Package {
 impl Package {
     pub fn read(bytes: &[u8]) -> Result<Self> {
         if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-            // An OLE container: either an old .doc or a password-protected .docx.
-            return Err(Error::NotDocx);
+            // Names inside such a container are written with two bytes for each letter.
+            let has = |name: &str| {
+                let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                bytes.windows(wide.len()).any(|w| w == wide)
+            };
+            let kind = if has("EncryptedPackage") {
+                Error::Protected
+            } else if has("WordDocument") {
+                Error::OldDoc
+            } else {
+                Error::NotDocx
+            };
+            return Err(kind);
         }
-        let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::NotDocx)?;
+        let zipped = bytes.starts_with(b"PK");
+        let mut zip = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| if zipped { Error::Zip(e.to_string()) } else { Error::NotDocx })?;
         if zip.len() > MAX_PARTS {
             return Err(Error::TooLarge);
         }
@@ -222,16 +235,15 @@ impl Package {
             _ => format!("{word}.document.main+xml"),
         };
         let main = self.main_part()?;
-        if self.content_type(&main).as_ref() == Some(&want) {
-            return Ok(());
+        if self.content_type(&main).as_ref() != Some(&want) {
+            let full = format!("/{main}");
+            let mut types = parse_part(self.get(CONTENT_TYPES).ok_or(Error::NotDocx)?)?.root;
+            let same = |e: &El| e.attr("PartName").is_some_and(|p| p.eq_ignore_ascii_case(&full));
+            types.kids.retain(|k| !matches!(k, Node::El(e) if same(e)));
+            types = types.child(El::new("Override").with("PartName", &full).with("ContentType", want));
+            self.set(CONTENT_TYPES, part_bytes(&types));
         }
-        let full = format!("/{main}");
-        let mut types = parse_part(self.get(CONTENT_TYPES).ok_or(Error::NotDocx)?)?.root;
-        types
-            .kids
-            .retain(|k| !matches!(k, Node::El(e) if e.attr("PartName").is_some_and(|p| p.eq_ignore_ascii_case(&full))));
-        types = types.child(El::new("Override").with("PartName", full).with("ContentType", want));
-        self.set(CONTENT_TYPES, part_bytes(&types));
+        // A file of this kind has no macros, even if it was given the name of one before.
         if !matches!(extension, "docm" | "dotm") && self.rel_of_kind(&main, "vbaProject").is_some() {
             let name = rels_name(&main);
             let mut root = parse_part(self.get(&name).ok_or(Error::NotDocx)?)?.root;
@@ -267,6 +279,16 @@ impl Package {
     /// Brings a part over from another package, with all that it links to, and returns its name here.
     /// What is here already is used again. `done` remembers what came along before.
     pub fn adopt(&mut self, from: &Package, name: &str, done: &mut HashMap<String, String>) -> Result<String> {
+        self.adopt_at(from, name, done, 0)
+    }
+
+    fn adopt_at(
+        &mut self,
+        from: &Package,
+        name: &str,
+        done: &mut HashMap<String, String>,
+        depth: usize,
+    ) -> Result<String> {
         if let Some(n) = done.get(name) {
             return Ok(n.clone());
         }
@@ -291,6 +313,12 @@ impl Package {
         if let Some(rels) = rels {
             let mut root = parse_part(rels)?.root;
             let links = from.rels(name);
+            // Only addresses are followed by nobody but the user. See `Graft::link`.
+            root.kids.retain(|k| {
+                !matches!(k, Node::El(e) if links.iter().any(|l| {
+                    Some(l.id.as_str()) == e.attr("Id") && if l.external { l.kind != "hyperlink" } else { depth > 64 }
+                }))
+            });
             for k in &mut root.kids {
                 let Node::El(e) = k else { continue };
                 let Some(link) = links.iter().find(|l| Some(l.id.as_str()) == e.attr("Id") && !l.external) else {
@@ -298,7 +326,7 @@ impl Package {
                 };
                 // A link to nothing was broken before and may stay so.
                 if from.get(&link.target).is_some() {
-                    e.set("Target", format!("/{}", self.adopt(from, &link.target, done)?));
+                    e.set("Target", format!("/{}", self.adopt_at(from, &link.target, done, depth + 1)?));
                 }
             }
             self.set(&rels_name(&new), part_bytes(&root));
@@ -398,6 +426,13 @@ mod tests {
     #[test]
     fn other_files_are_refused() {
         assert!(matches!(Package::read(b"plain text"), Err(Error::NotDocx)));
-        assert!(matches!(Package::read(&[0xD0, 0xCF, 0x11, 0xE0, 0, 0]), Err(Error::NotDocx)));
+        let old = |name: &str| {
+            let name = name.encode_utf16().flat_map(u16::to_le_bytes);
+            Package::read(&[0xD0, 0xCF, 0x11, 0xE0, 0, 0].into_iter().chain(name).collect::<Vec<u8>>())
+        };
+        assert!(matches!(old("Workbook"), Err(Error::NotDocx)));
+        assert!(matches!(old("WordDocument"), Err(Error::OldDoc)));
+        assert!(matches!(old("EncryptedPackage"), Err(Error::Protected)));
+        assert!(matches!(Package::read(b"PK\x03\x04 and then the download stopped"), Err(Error::Zip(_))));
     }
 }

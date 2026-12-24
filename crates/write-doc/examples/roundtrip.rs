@@ -1,8 +1,10 @@
 //! Opens every `.docx` below a folder, saves it twice and compares the content.
 //!
-//! `roundtrip <folder> [take every nth file]`. The plain save must keep every part byte for byte.
-//! The rewritten save must say the same in every part, read by code that shares nothing with the
-//! code under test except the XML parser.
+//! `roundtrip <folder> [take every nth file] [list of files that may fail]`. The plain save must keep
+//! every part byte for byte. The rewritten save must say the same in every part, read by code that shares
+//! nothing with the code under test except the XML parser.
+//!
+//! The list has the end of a path on each line. Any other file that fails makes the program fail.
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -100,7 +102,7 @@ fn check(path: &Path) -> Result<bool, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let doc = match Document::open(&bytes) {
         Ok(d) => d,
-        Err(Error::NotDocx) => return Ok(false),
+        Err(Error::NotDocx | Error::OldDoc | Error::Protected) => return Ok(false),
         Err(e) => return Err(format!("open: {e}")),
     };
     let before = Package::read(&bytes).map_err(|e| e.to_string())?;
@@ -171,16 +173,23 @@ fn main() {
             });
         }
     });
-    let bad = bad.into_inner().expect("not poisoned");
+    let known = args.get(3).map(|l| std::fs::read_to_string(l).expect("a list of files")).unwrap_or_default();
+    let known: Vec<&str> = known.lines().filter(|l| !l.is_empty()).collect();
+    let (known, bad): (Vec<_>, Vec<_>) =
+        bad.into_inner().expect("not poisoned").into_iter().partition(|(f, _)| known.iter().any(|k| f.ends_with(k)));
     for (f, e) in bad.iter().take(60) {
         println!("{}\n    {e}", f.display());
     }
     println!(
-        "{} files in {:.0?}: {} lossless, {} not lossless, {} not Word documents",
+        "{} files in {:.0?}: {} lossless, {} not lossless, {} that may fail, {} not Word documents",
         files.len(),
         started.elapsed(),
         good.into_inner(),
         bad.len(),
+        known.len(),
         skipped.into_inner()
     );
+    if !bad.is_empty() {
+        std::process::exit(1);
+    }
 }

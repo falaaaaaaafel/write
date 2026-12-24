@@ -1,11 +1,15 @@
 //! Reads picture files, so that they can go into a document.
 use crate::Error;
 use image::{
-    DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
+    DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat, ImageReader, Limits,
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
     metadata::Orientation,
 };
-use std::{io::Cursor, path::Path};
+use std::{
+    io::Cursor,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+};
 use write_doc::PictureFile;
 
 /// A picture that can be put in a document.
@@ -20,29 +24,85 @@ pub struct NewPicture {
 const SCREEN: f32 = 96.0;
 /// A picture may take this much memory while it is read.
 const MOST: u64 = 1 << 30;
+/// And it may have this many pixels, as each of them takes four bytes when it is drawn.
+const PIXELS: u64 = 200_000_000;
+
+/// Why a picture cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BadPicture {
+    /// It is of a kind that Write does not know, or no picture at all.
+    Unknown,
+    /// It is cut short, or something in it is wrong.
+    Damaged,
+    TooLarge,
+}
+
+/// The kind of a picture. Only these are read, whatever else the library knows.
+fn kind(bytes: &[u8]) -> Result<ImageFormat, BadPicture> {
+    use ImageFormat::*;
+    let known = |f: &ImageFormat| [Png, Jpeg, Gif, Bmp, Tiff, WebP, Ico].contains(f);
+    image::guess_format(bytes).ok().filter(known).ok_or(BadPicture::Unknown)
+}
+
+/// Width and height in pixels.
+pub fn picture_pixels(bytes: &[u8]) -> Option<(u32, u32)> {
+    ImageReader::with_format(Cursor::new(bytes), kind(bytes).ok()?).into_dimensions().ok()
+}
+
+/// Begins to read a picture, unless what it says about itself asks for too much memory.
+fn decoder(bytes: &[u8]) -> Result<impl ImageDecoder + '_, BadPicture> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), kind(bytes)?);
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MOST);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().map_err(why)?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return Err(BadPicture::Damaged);
+    }
+    if u64::from(w) * u64::from(h) > PIXELS || decoder.total_bytes() > MOST {
+        return Err(BadPicture::TooLarge);
+    }
+    Ok(decoder)
+}
+
+fn why(e: ImageError) -> BadPicture {
+    match e {
+        ImageError::Limits(_) => BadPicture::TooLarge,
+        ImageError::Unsupported(_) => BadPicture::Unknown,
+        _ => BadPicture::Damaged,
+    }
+}
+
+/// Reads all of a picture, the way its file has it.
+pub fn read_picture(bytes: &[u8]) -> Result<DynamicImage, BadPicture> {
+    careful(|| DynamicImage::from_decoder(decoder(bytes)?).map_err(why))
+}
+
+/// Anyone can make a picture that nobody has thought of. It must cost no more than itself.
+fn careful<T>(f: impl FnOnce() -> Result<T, BadPicture>) -> Result<T, BadPicture> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(Err(BadPicture::Damaged))
+}
 
 impl NewPicture {
     pub fn read(path: &Path) -> Result<NewPicture, Error> {
         let name = crate::session_name(path);
         let bytes = crate::session::read_file(path)?;
-        Self::of(bytes).ok_or(Error::NotPicture(name))
+        Self::of(bytes).map_err(|e| e.about(name))
     }
 
     /// A picture from the bytes of a file, when they are one that Write can read.
-    pub fn of(bytes: Vec<u8>) -> Option<NewPicture> {
-        let format = image::guess_format(&bytes).ok()?;
-        let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
-        let mut limits = Limits::default();
-        limits.max_alloc = Some(MOST);
-        reader.limits(limits);
-        let mut decoder = reader.into_decoder().ok()?;
+    pub fn of(bytes: Vec<u8>) -> Result<NewPicture, BadPicture> {
+        careful(|| Self::make(bytes))
+    }
+
+    fn make(bytes: Vec<u8>) -> Result<NewPicture, BadPicture> {
+        let format = kind(&bytes)?;
+        let mut decoder = decoder(&bytes)?;
         let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
         let profile = decoder.icc_profile().ok().flatten();
         // Read as a whole, so that one that is cut short is not taken.
-        let mut pixels = DynamicImage::from_decoder(decoder).ok()?;
-        if pixels.width() == 0 || pixels.height() == 0 {
-            return None;
-        }
+        let mut pixels = DynamicImage::from_decoder(decoder).map_err(why)?;
         let dpi = density(&bytes, format);
         let (ext, content_type) = match format {
             ImageFormat::Png => ("png", "image/png"),
@@ -61,23 +121,34 @@ impl NewPicture {
             let mut data = Vec::new();
             let mut to = JpegEncoder::new_with_quality(&mut data, 95);
             if let Some(p) = profile {
-                to.set_icc_profile(p).ok()?;
+                to.set_icc_profile(p).map_err(|_| BadPicture::Damaged)?;
             }
-            pixels.write_with_encoder(to).ok()?;
+            pixels.write_with_encoder(to).map_err(why)?;
             PictureFile { ext, content_type, data }
         } else {
             let mut data = Vec::new();
             let mut to = PngEncoder::new(&mut data);
             if let Some(p) = profile {
-                to.set_icc_profile(p).ok()?;
+                to.set_icc_profile(p).map_err(|_| BadPicture::Damaged)?;
             }
-            pixels.write_with_encoder(to).ok()?;
+            pixels.write_with_encoder(to).map_err(why)?;
             PictureFile { ext: "png", content_type: "image/png", data }
         };
         // Turned by a quarter, the two directions change places.
         let dpi = if pixels_turned(turn) { (dpi.1, dpi.0) } else { dpi };
         let size = (pixels.width() as f32 / dpi.0 * 72.0, pixels.height() as f32 / dpi.1 * 72.0);
-        Some(NewPicture { file, size })
+        Ok(NewPicture { file, size })
+    }
+}
+
+impl BadPicture {
+    /// The same in words, about the picture with this name.
+    pub fn about(self, name: String) -> Error {
+        match self {
+            BadPicture::Unknown => Error::NotPicture(name),
+            BadPicture::Damaged => Error::DamagedPicture(name),
+            BadPicture::TooLarge => Error::LargePicture(name),
+        }
     }
 }
 
@@ -88,9 +159,8 @@ fn pixels_turned(o: Orientation) -> bool {
 
 /// How large a picture is by its file, in points.
 pub(crate) fn natural_size(bytes: &[u8]) -> Option<(f32, f32)> {
-    let format = image::guess_format(bytes).ok()?;
-    let (w, h) = ImageReader::with_format(Cursor::new(bytes), format).into_dimensions().ok()?;
-    let dpi = density(bytes, format);
+    let (w, h) = picture_pixels(bytes)?;
+    let dpi = density(bytes, kind(bytes).ok()?);
     Some((w as f32 / dpi.0 * 72.0, h as f32 / dpi.1 * 72.0))
 }
 
@@ -271,9 +341,35 @@ mod tests {
         let p = NewPicture::of(out.into_inner()).unwrap();
         assert_eq!(p.file.ext, "png");
         assert_eq!(image::guess_format(&p.file.data).unwrap(), ImageFormat::Png);
-        assert!(NewPicture::of(b"not a picture".to_vec()).is_none());
+        assert_eq!(NewPicture::of(b"not a picture".to_vec()).err(), Some(BadPicture::Unknown));
         let whole = png(50, 50);
-        assert!(NewPicture::of(whole[..whole.len() / 2].to_vec()).is_none());
+        assert_eq!(NewPicture::of(whole[..whole.len() / 2].to_vec()).err(), Some(BadPicture::Damaged));
+    }
+
+    #[test]
+    fn a_picture_that_says_it_is_huge() {
+        let of = |w: u32, h: u32, depth: u8, colour: u8| {
+            let chunk = |name: &[u8], data: &[u8]| {
+                let all = [name, data].concat();
+                [&(data.len() as u32).to_be_bytes()[..], &all, &crc(&all).to_be_bytes()].concat()
+            };
+            let header = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[depth, colour, 0, 0, 0]].concat();
+            let parts = [chunk(b"IHDR", &header), chunk(b"IDAT", &[0x78, 0x9c]), chunk(b"IEND", &[])];
+            [&b"\x89PNG\r\n\x1a\n"[..], &parts.concat()].concat()
+        };
+        assert_eq!(NewPicture::of(of(1_000_000, 1_000_000, 8, 6)).err(), Some(BadPicture::TooLarge));
+        // One bit for each dot in the file, but four bytes on the screen.
+        assert_eq!(read_picture(&of(32_768, 32_768, 1, 0)).err(), Some(BadPicture::TooLarge));
+        assert_eq!(read_picture(&of(100, 100, 8, 6)).err(), Some(BadPicture::Damaged));
+        assert_eq!(picture_pixels(&of(100, 50, 8, 6)), Some((100, 50)));
+    }
+
+    #[test]
+    fn kinds_that_other_programs_brought_along_are_not_read() {
+        // The window system uses the same library for more kinds.
+        for bytes in [&b"qoif\0\0\0\x01\0\0\0\x01\x04\0"[..], b"v/1\x01\x02\0\0\0", b"farbfeld\0\0\0\x01"] {
+            assert_eq!(read_picture(bytes).err(), Some(BadPicture::Unknown));
+        }
     }
 
     #[test]

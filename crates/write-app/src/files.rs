@@ -1,7 +1,7 @@
 //! Opening, saving and closing the document of a window, and copies in case Write stops.
 use crate::{
     act::{Act, After},
-    assets::font_folder,
+    assets::{font_folder, font_problem},
     desk::Desk,
     finder::Finder,
     nav::Nav,
@@ -16,7 +16,19 @@ use std::{
 };
 use write_doc::{Paper, Snapshot};
 use write_layout::fonts::Fonts;
-use write_session::{Error, Lost, Safety, Saved, Session, session_name, with_extension};
+use write_session::{Error, Lost, Safety, Saved, Session, guarded, session_name, with_extension};
+
+const PORTAL: &str = "It comes from a desktop portal, such as xdg-desktop-portal-kde or xdg-desktop-portal-gtk, \
+                      which has to be installed and running.";
+
+/// What kind of error it is, without the name of the file.
+fn kind(e: &Error) -> String {
+    match e {
+        Error::Unreadable(_, e) | Error::NotSaved(_, e) => format!("{e}"),
+        Error::Damaged(_, e) | Error::Edit(e) => format!("{e}"),
+        e => format!("{e:?}").split('(').next().unwrap_or_default().to_string(),
+    }
+}
 
 /// How long after a change a copy is kept.
 const KEEP_AFTER: Duration = Duration::from_secs(20);
@@ -26,16 +38,21 @@ pub struct State(pub PathBuf);
 
 impl Global for State {}
 
-pub(crate) fn state_folder(cx: &App) -> PathBuf {
+/// `None` for a user without a home. A folder for everyone is no place for what is private.
+pub fn state_folder(cx: &App) -> Option<PathBuf> {
     if let Some(s) = cx.try_global::<State>() {
-        return s.0.clone();
+        return Some(s.0.clone());
     }
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local/state")));
-    base.unwrap_or_else(std::env::temp_dir).join("write-app")
+    base.map(|b| b.join("write-app"))
 }
 
-pub(crate) fn paper() -> Paper {
+pub(crate) fn paper(cx: &App) -> Paper {
+    // What is tested does not depend on where that is done.
+    if cx.has_global::<State>() {
+        return Paper::A4;
+    }
     let locale = ["LC_ALL", "LC_PAPER", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
     Paper::for_locale(&locale.unwrap_or_default())
 }
@@ -84,6 +101,44 @@ pub(crate) struct Keeping {
     kept: Option<Arc<Snapshot>>,
 }
 
+impl Keeping {
+    /// Nobody will want the copy: the document was saved, or the user is done with it.
+    pub(crate) fn give_up(&self) {
+        if let Some(s) = &self.safety {
+            s.give_up();
+        }
+    }
+}
+
+/// The first name like this in the folder that no file has.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let name = Path::new(name);
+    let (stem, ext) = (name.file_stem().unwrap_or_default(), name.extension().unwrap_or("docx".as_ref()));
+    let numbered = |n: u32| match n {
+        1 => folder.join(format!("{}.{}", stem.display(), ext.display())),
+        _ => folder.join(format!("{} {n}.{}", stem.display(), ext.display())),
+    };
+    (1..).map(numbered).find(|p| !p.exists()).expect("some name is free")
+}
+
+/// Kinds of damaged parts, in words for the user.
+fn part_names(kinds: &[&str]) -> String {
+    let names: Vec<&str> = kinds
+        .iter()
+        .map(|k| match *k {
+            "numbering" => "lists",
+            "header" => "headers",
+            "footer" => "footers",
+            k => k,
+        })
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 impl Shell {
     pub(crate) fn session<T>(&self, cx: &App, f: impl FnOnce(&mut Session) -> T) -> Option<T> {
         self.desk.as_ref().map(|(d, _)| f(&mut d.read(cx).session().borrow_mut()))
@@ -94,13 +149,14 @@ impl Shell {
     /// Opens a file in this window, or an empty document. Reading and laying out happen in the background.
     pub(crate) fn start(&mut self, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if !cx.has_global::<Left>() {
-            let left = Safety::lost(&state_folder(cx).join("recovery"));
+            let left = state_folder(cx).map(|f| Safety::lost(&f.join("recovery"))).unwrap_or_default();
             cx.set_global(Left(left));
         }
         self.opening = file.as_deref().map(|f| session_name(f).into());
+        let paper = paper(cx);
         self.load(window, cx, None, move |fonts| match file {
             Some(f) => Session::open(&f, fonts),
-            None => Ok(Session::blank(paper(), fonts)),
+            None => guarded("Untitled", || Ok(Session::blank(paper, fonts))),
         });
     }
 
@@ -112,9 +168,8 @@ impl Shell {
         f: impl FnOnce(Fonts) -> Result<Session, Error> + Send + 'static,
     ) {
         self.problem = None;
-        if self.desk.is_none() {
-            window.focus(&self.focus, cx);
-        }
+        // What is typed now is not for the document that is about to go.
+        window.focus(&self.focus, cx);
         let work = cx.background_spawn(async move { f(Fonts::new(&font_folder(), true)) });
         self.work = Some(cx.spawn_in(window, async move |me, cx| {
             let result = work.await;
@@ -130,15 +185,25 @@ impl Shell {
                 if let Some(p) = session.path() {
                     self.recent.add(p);
                 }
+                let unread = part_names(session.unread());
+                if !unread.is_empty() {
+                    let name = session.name();
+                    log::warn!("damaged parts: {unread}");
+                    let text = format!(
+                        "Some parts of “{name}” are damaged and could not be read: {unread}. Save under \
+                         another name to keep the original as it is."
+                    );
+                    self.problem = Some(text.into());
+                } else if let Some(text) = font_problem() {
+                    self.problem = Some(text);
+                }
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
                 let nav = cx.new(|cx| Nav::new(desk.clone(), cx));
                 self.home.offer_fonts(&desk, cx);
                 self.finder = Some(cx.new(|cx| Finder::new(desk.clone(), w, cx)));
                 w.focus(&desk.focus_handle(cx), cx);
-                self.watch = vec![
-                    cx.observe_in(&desk, w, |me, _, w, cx| me.on_change(w, cx)),
-                    cx.subscribe_in(&desk, w, Self::on_desk),
-                ];
+                self.watch =
+                    vec![cx.observe(&desk, |me, _, cx| me.on_change(cx)), cx.subscribe_in(&desk, w, Self::on_desk)];
                 (self.desk, self.safe) = (Some((desk, nav)), false);
                 self.follow_caret(cx);
                 self.guard(cx);
@@ -149,12 +214,19 @@ impl Shell {
                 self.name_window(w, cx);
             }
             Err(e) => {
+                log::error!("opening: {}", kind(&e));
                 self.problem = Some(e.to_string().into());
+                // What could not be brought back is offered again.
+                if let Some(lost) = from {
+                    cx.global_mut::<Left>().0.insert(0, lost);
+                }
                 // There is always a document to work with.
                 if self.desk.is_none() {
                     let problem = self.problem.take();
                     self.start(None, w, cx);
                     self.problem = problem;
+                } else {
+                    self.leave(w, cx);
                 }
             }
         }
@@ -176,25 +248,46 @@ impl Shell {
                         me.open(p, w, cx);
                     }
                 }
-                Ok(Err(_)) => me.no_chooser(cx),
+                Ok(Err(e)) => me.no_chooser(e, cx),
                 _ => {}
             });
         })
         .detach();
     }
 
-    pub(crate) fn no_chooser(&mut self, cx: &mut Context<Self>) {
-        self.problem = Some(
-            "The window for choosing a file could not be shown. This needs a desktop portal, \
-             such as xdg-desktop-portal-kde or xdg-desktop-portal-gtk."
-                .into(),
-        );
+    pub(crate) fn no_chooser(&mut self, cause: anyhow::Error, cx: &mut Context<Self>) {
+        log::error!("no window for choosing a file: {cause:#}");
+        self.problem = Some(format!("The window for choosing a file could not be shown. {PORTAL}").into());
         cx.notify();
     }
 
-    /// Whether this window holds nothing that anyone would miss.
+    /// There is no way to ask for a name, so one is offered. What was written must never be stuck here.
+    pub fn no_name_chooser(
+        &mut self,
+        cause: anyhow::Error,
+        after: After,
+        folder: &Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::error!("no window for choosing a name: {cause:#}");
+        let Some(name) = self.session(cx, |s| s.file_name()) else { return };
+        let path = free_path(folder, &name);
+        let text = format!("{PORTAL} Until then, Write can save the document as {}.", path.display());
+        let answers = vec![
+            ("Save There", Act::SaveOver(Some(path), after), Weight::Main),
+            ("Cancel", Act::Escape, Weight::Other),
+        ];
+        let title = "The window for choosing a name could not be shown";
+        self.question = Some(Question::new(title, text, answers, w, cx));
+        cx.notify();
+    }
+
+    /// Whether this window holds nothing that anyone would miss, so that another document can take the
+    /// place of what is here.
     fn unused(&self, cx: &App) -> bool {
-        self.session(cx, |s| s.path().is_none() && !s.modified()).unwrap_or(true)
+        let blank = self.session(cx, |s| s.path().is_none() && !s.modified()).unwrap_or(true);
+        blank && self.opening.is_none() && self.saving.is_none()
     }
 
     /// Opens a file here if this window holds nothing yet, and otherwise in a window of its own.
@@ -226,13 +319,16 @@ impl Shell {
         let window = open_window(file, cx);
         cx.spawn(async move |me, cx| {
             if let Err(e) = window.await {
-                let _ = me.update(cx, |me, cx| {
-                    me.problem = Some(format!("A new window could not be opened: {e}").into());
-                    cx.notify();
-                });
+                let _ = me.update(cx, |me, cx| me.no_window(e, cx));
             }
         })
         .detach();
+    }
+
+    fn no_window(&mut self, cause: anyhow::Error, cx: &mut Context<Self>) {
+        log::error!("no new window: {cause:#}");
+        self.problem = Some(format!("A new window could not be opened: {cause}").into());
+        cx.notify();
     }
 
     fn name_window(&self, w: &mut Window, cx: &App) {
@@ -253,7 +349,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.saving.is_some() {
-            self.next = Some(Request { to, force, after });
+            // A name that was chosen meanwhile is not lost to a plain save, nor is the wish to close.
+            self.next = Some(match self.next.take() {
+                Some(w) => Request {
+                    force: if to.is_some() { force } else { w.force },
+                    to: to.or(w.to),
+                    after: if w.after == After::Close { w.after } else { after },
+                },
+                None => Request { to, force, after },
+            });
             return;
         }
         let Some(saving) = self.session(cx, |s| s.save(to.clone(), force)) else { return };
@@ -286,7 +390,7 @@ impl Shell {
                 self.name_window(w, cx);
                 // A copy is noted under the name of its document.
                 self.guard(cx);
-                self.on_change(w, cx);
+                self.on_change(cx);
                 if let Some(r) = self.next.take() {
                     return self.save(r.to, r.force, r.after, w, cx);
                 }
@@ -297,18 +401,27 @@ impl Shell {
             }
             Err(e) => {
                 self.next = None;
-                let changed = matches!(e, Error::Changed(_));
+                log::error!("saving: {}", kind(&e));
+                let replaceable = matches!(e, Error::Changed(_) | Error::ReadOnly(_));
                 let mut answers =
                     vec![("Save As…", Act::SaveAs(after), Weight::Main), ("Cancel", Act::Escape, Weight::Other)];
-                let (title, text) = if changed {
-                    answers.insert(1, ("Replace", Act::SaveOver(to, after), Weight::Other));
-                    let name = self.session(cx, |s| s.name()).unwrap_or_default();
-                    let text = "Another program has saved this file since you opened it. \
-                                If you replace it, what that program saved is lost.";
-                    (format!("“{name}” has changed on disk"), text.to_string())
-                } else {
-                    ("Your document is not saved".into(), e.to_string())
+                let name = self.session(cx, |s| s.name()).unwrap_or_default();
+                let (title, text) = match e {
+                    Error::Changed(_) => (
+                        format!("“{name}” has changed on disk"),
+                        "Another program has saved this file since you opened it. \
+                         If you replace it, what that program saved is lost."
+                            .to_string(),
+                    ),
+                    Error::ReadOnly(_) => (
+                        format!("“{name}” is protected against changes"),
+                        "This file may only be read. Save under another name, or replace it anyway.".to_string(),
+                    ),
+                    e => ("Your document is not saved".into(), e.to_string()),
                 };
+                if replaceable {
+                    answers.insert(1, ("Replace", Act::SaveOver(to, after), Weight::Other));
+                }
                 self.question = Some(Question::new(title, text, answers, w, cx));
             }
         }
@@ -321,10 +434,14 @@ impl Shell {
         else {
             return;
         };
-        let answer = cx.prompt_for_new_path(&folder.unwrap_or_else(documents), Some(&name));
+        let folder = folder.unwrap_or_else(documents);
+        let answer = cx.prompt_for_new_path(&folder, Some(&name));
+        let of = self.desk.as_ref().map(|(d, _)| d.entity_id());
         cx.spawn_in(w, async move |me, cx| {
             let answer = answer.await;
             let _ = me.update_in(cx, |me, w, cx| match answer {
+                // The name was for a document that is not here any more.
+                _ if me.desk.as_ref().map(|(d, _)| d.entity_id()) != of => {}
                 Ok(Ok(Some(chosen))) => {
                     let path = with_extension(chosen.clone());
                     // The window for choosing only asked about the name that was typed.
@@ -341,7 +458,7 @@ impl Shell {
                     }
                     me.save(Some(path), false, after, w, cx);
                 }
-                Ok(Err(_)) => me.no_chooser(cx),
+                Ok(Err(e)) => me.no_name_chooser(e, after, &folder, w, cx),
                 _ => {}
             });
         })
@@ -351,10 +468,13 @@ impl Shell {
     /// Whether the window can close now. If not, the user is asked or a save has to finish first.
     pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.saving.is_some() {
-            self.next = Some(Request { to: None, force: false, after: After::Close });
+            self.save(None, false, After::Close, w, cx);
             return false;
         }
-        let Some((name, true)) = self.session(cx, |s| (s.name(), s.modified())) else { return true };
+        let Some((name, true)) = self.session(cx, |s| (s.name(), s.modified())) else {
+            self.keeping.give_up();
+            return true;
+        };
         let answers = vec![
             ("Save", Act::Save(After::Close), Weight::Main),
             ("Don’t Save", Act::Abandon, Weight::Other),
@@ -374,13 +494,31 @@ impl Shell {
     /// Prepares the place for a copy of the document.
     fn guard(&mut self, cx: &App) {
         let name = self.session(cx, |s| s.name()).unwrap_or_default();
-        let safety = Safety::new(&state_folder(cx).join("recovery"), &name);
+        self.keeping.give_up();
+        let safety = match state_folder(cx) {
+            Some(f) => Safety::new(&f.join("recovery"), &name),
+            None => Err(std::io::Error::other("there is no home folder")),
+        };
+        if let Err(e) = &safety {
+            self.no_copies(e);
+        }
         // Without a place for copies one can still write.
         self.keeping = Keeping { safety: safety.ok().map(Arc::new), ..Default::default() };
     }
 
+    /// Says once that nothing would bring the document back.
+    fn no_copies(&mut self, cause: &dyn std::fmt::Display) {
+        log::error!("no recovery copy: {cause}");
+        if !self.unguarded && self.problem.is_none() {
+            self.unguarded = true;
+            let text =
+                format!("Write cannot keep a copy of what is not saved: {cause}. Save often until this is solved.");
+            self.problem = Some(text.into());
+        }
+    }
+
     /// The desk has something new to show.
-    fn on_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_change(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.follow_caret(cx);
         let Some((now, modified)) = self.session(cx, |s| (s.snapshot().clone(), s.modified())) else { return };
@@ -392,10 +530,16 @@ impl Shell {
         }
         self.safe = false;
         let kept = self.keeping.kept.as_ref().is_some_and(|k| Arc::ptr_eq(k, &now));
-        if kept || self.keeping.work.is_some() {
+        if !kept {
+            self.keep_soon(cx);
+        }
+    }
+
+    fn keep_soon(&mut self, cx: &mut Context<Self>) {
+        if self.keeping.work.is_some() || self.keeping.safety.is_none() {
             return;
         }
-        self.keeping.work = Some(cx.spawn_in(w, async move |me, cx| {
+        self.keeping.work = Some(cx.spawn(async move |me, cx| {
             cx.background_executor().timer(KEEP_AFTER).await;
             let _ = me.update(cx, |me, cx| me.keep(cx, None));
         }));
@@ -419,12 +563,16 @@ impl Shell {
             let _ = me.update(cx, |me, cx| {
                 me.keeping.work = None;
                 match done {
-                    Ok(()) => me.keeping.kept = Some(kept),
-                    Err(e) => eprintln!("{e}"),
+                    Ok(()) => (me.keeping.kept, me.unguarded) = (Some(kept.clone()), false),
+                    Err(e) => {
+                        me.no_copies(&e);
+                        cx.notify();
+                    }
                 }
                 // It may have been saved in the meantime, or changed again.
-                match me.session(cx, |s| s.modified()) {
-                    Some(true) => cx.notify(),
+                match me.session(cx, |s| (s.modified(), Arc::ptr_eq(s.snapshot(), &kept))) {
+                    Some((true, same)) if !same => me.keep_soon(cx),
+                    Some((true, _)) => {}
                     _ => safety.clear(),
                 }
             });
@@ -433,7 +581,7 @@ impl Shell {
 
     /// Opens what was left behind.
     pub(crate) fn recover(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !cx.has_global::<Left>() || cx.global::<Left>().0.is_empty() {
+        if !cx.has_global::<Left>() || cx.global::<Left>().0.is_empty() || self.opening.is_some() {
             return;
         }
         let lost = cx.global_mut::<Left>().0.remove(0);
@@ -443,12 +591,18 @@ impl Shell {
             return self.load(w, cx, Some(from), move |fonts| Session::recover(&lost, fonts));
         }
         let window = open_window(None, cx);
-        cx.spawn(async move |_, cx| {
-            if let Ok(window) = window.await {
+        cx.spawn(async move |me, cx| match window.await {
+            Ok(window) => {
                 let _ = window.update(cx, |s, w, cx| {
                     s.opening = Some(lost.name.clone().into());
                     let from = lost.clone();
                     s.load(w, cx, Some(from), move |fonts| Session::recover(&lost, fonts));
+                });
+            }
+            Err(e) => {
+                let _ = me.update(cx, |me, cx| {
+                    cx.global_mut::<Left>().0.insert(0, lost);
+                    me.no_window(e, cx);
                 });
             }
         })

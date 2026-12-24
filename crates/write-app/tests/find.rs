@@ -106,6 +106,16 @@ fn replacing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_empty_box_takes_text_after_a_click(cx: &mut TestAppContext) {
+    let mut app = tides(cx);
+    app.keys("shift-ctrl-right shift-left ctrl-h");
+    app.tap("Replace with");
+    app.typed("wave");
+    app.tap("Replace All");
+    assert_eq!(app.text(), "Wave in, wave out.\nThe waves turn; a wave pool stays.");
+}
+
+#[gpui::test]
 fn a_place_that_is_found_is_not_behind_the_panel(cx: &mut TestAppContext) {
     let mut app = start(Some(sample()), cx);
     app.keys("ctrl-h");

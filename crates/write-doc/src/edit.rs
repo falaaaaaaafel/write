@@ -357,35 +357,69 @@ impl Editor<'_> {
         self.insert_items(pos, &[item]).map(drop)
     }
 
-    fn delete_in(&mut self, id: NodeId, range: Range<usize>) -> Result<()> {
+    /// Deletes a part of a paragraph and returns where it was. That can be further ahead than it began,
+    /// when a link that lost its last letter goes too.
+    fn delete_in(&mut self, id: NodeId, range: Range<usize>) -> Result<usize> {
         let p = self.para(id)?;
         let text = self.text(id)?;
-        for r in deletable(&p, range.start..range.end.min(p.len())).into_iter().rev() {
+        let mut end = range.end.min(p.len());
+        for r in deletable(&p, range.start..end).into_iter().rev() {
             text.delete(r.start, r.len())?;
+            end -= r.len();
         }
-        self.prune(id)
+        self.prune(id, range.start.min(end)..end)
     }
 
-    /// Removes links and the like that no longer hold anything. Content controls stay.
-    fn prune(&mut self, id: NodeId) -> Result<()> {
+    /// Removes links and the like that no longer hold anything, where something was deleted. Those that
+    /// were empty elsewhere stay, and so do content controls. Returns where the range begins now.
+    fn prune(&mut self, id: NodeId, at: Range<usize>) -> Result<usize> {
+        let (mut from, mut to) = (at.start, at.end);
         loop {
             let p = self.para(id)?;
             let spans: Vec<_> = p.spans().collect();
             let empty = spans.windows(2).find(|w| {
                 let kind = |i: usize| w[i].1.obj.as_ref().map(|o| (o.kind, o.name() != "w:sdt"));
-                kind(0) == Some((ObjKind::Open, true)) && kind(1).is_some_and(|k| k.0 == ObjKind::Close)
+                (from..=to).contains(&w[1].0)
+                    && kind(0) == Some((ObjKind::Open, true))
+                    && kind(1).is_some_and(|k| k.0 == ObjKind::Close)
             });
-            let Some(w) = empty else { return Ok(()) };
-            self.text(id)?.delete(w[0].0, 2)?;
+            let Some(first) = empty.map(|w| w[0].0) else { return Ok(from) };
+            self.text(id)?.delete(first, 2)?;
+            let before = |at: usize| usize::from(first < at) + usize::from(first + 1 < at);
+            (from, to) = (from - before(from), to - before(to));
         }
+    }
+
+    /// Puts text in the place of other text in one paragraph. Links around it and what stands between
+    /// its letters, such as a note or a picture, stay. Returns the position after the new text.
+    pub fn replace_text(&mut self, from: Pos, to: usize, new: &str, props: Option<&Props>) -> Result<Pos> {
+        let p = self.para(from.para)?;
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        for (at, r) in p.spans().filter(|(_, r)| r.obj.is_none()) {
+            let part = at.max(from.at)..(at + r.len).min(to);
+            match parts.last_mut() {
+                _ if part.is_empty() => {}
+                Some(last) if last.end == part.start => last.end = part.end,
+                _ => parts.push(part),
+            }
+        }
+        let Some(first) = parts.first().cloned() else { return self.insert_text(from, new, props) };
+        let text = self.text(from.para)?;
+        parts[1..].iter().rev().try_for_each(|r| text.delete(r.start, r.len()))?;
+        let start = Pos { at: first.start, ..from };
+        let end = self.insert_text(start, new, props)?;
+        text.delete(end.at, first.len())?;
+        let len = end.at - start.at;
+        let gone: usize = parts.iter().map(|r| r.len()).sum();
+        let at = self.prune(from.para, start.at..to.min(p.len()) + len - gone)?;
+        Ok(Pos { at: at + len, ..from })
     }
 
     /// Deletes everything between two positions, given in document order. Paragraphs that end up
     /// side by side are joined; tables are only removed when they lie wholly inside.
     pub fn delete(&mut self, from: Pos, to: Pos) -> Result<Pos> {
         if from.para == to.para {
-            self.delete_in(from.para, from.at..to.at)?;
-            return Ok(Pos { at: from.at.min(self.para(from.para)?.len()), ..from });
+            return Ok(Pos { at: self.delete_in(from.para, from.at..to.at)?, ..from });
         }
         let snap = self.snapshot().clone();
         let story = snap.stories.iter().find(|s| s.para(from.para).is_some()).cloned();
@@ -398,9 +432,8 @@ impl Editor<'_> {
         for id in state.remove {
             self.remove(id)?;
         }
-        self.delete_in(from.para, from.at..usize::MAX)?;
+        let from = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
         self.delete_in(to.para, 0..to.at)?;
-        let from = Pos { at: from.at.min(self.para(from.para)?.len()), ..from };
         let ((tree, a), (_, b)) = (self.doc.node(from.para)?, self.doc.node(to.para)?);
         if tree.parent(a) == tree.parent(b) {
             self.join(from.para, to.para)?;
@@ -473,13 +506,11 @@ impl Editor<'_> {
         text.delete(pos.at, p.len() - pos.at)?;
         let ends: Vec<Item> = closing.into_iter().flatten().take(open.len()).map(marker).collect();
         store::put_items(&text, pos.at, &ends)?;
-        self.prune(pos.para)?;
+        self.prune(pos.para, pos.at..pos.at)?;
         if p.props.has("sectPr") {
             self.set_props(pos.para, &p.props.with("sectPr", None))?;
         }
-        let before = self.para(id)?.len();
-        self.prune(id)?;
-        Ok(Pos { para: id, at: start - (before - self.para(id)?.len()).min(start) })
+        Ok(Pos { para: id, at: self.prune(id, start..start)? })
     }
 
     /// Gives the letters in a range new properties, made from those they have. Objects that stand
@@ -686,7 +717,7 @@ impl Sweep {
                 Block::Raw(r)
                     if ["bookmark", "comment", "perm", "move"]
                         .iter()
-                        .any(|n| r.xml[1..].starts_with(&format!("w:{n}"))) => {}
+                        .any(|n| r.xml.strip_prefix("<w:").is_some_and(|x| x.starts_with(n))) => {}
                 // Rows and cells keep their place in a table that is only partly selected.
                 Block::Group(g) if self.holds_end(b) => self.walk(&g.kids),
                 Block::Group(g)

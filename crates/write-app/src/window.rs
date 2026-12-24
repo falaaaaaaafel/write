@@ -81,6 +81,8 @@ pub struct Shell {
     /// Set for a moment after everything was saved.
     pub(crate) safe: bool,
     pub(crate) keeping: Keeping,
+    /// Whether the user was told that no copies can be kept.
+    pub(crate) unguarded: bool,
     pub(crate) recent: Recent,
     pub(crate) watch: Vec<Subscription>,
 }
@@ -137,7 +139,8 @@ impl Shell {
             next: None,
             safe: false,
             keeping: Keeping::default(),
-            recent: Recent::load(&state_folder(cx)),
+            unguarded: false,
+            recent: Recent::load(state_folder(cx).as_deref()),
             watch: vec![],
         }
     }
@@ -184,6 +187,10 @@ impl Shell {
                 return;
             }
             self.question = None;
+            // What was answered is about the document, so a dialog that is still open gives way.
+            if *act != Act::Escape {
+                self.dialog = None;
+            }
         }
         // A dialog has buttons of its own. Of the keys only those that lead through it are for it.
         if let Some((d, _)) = &self.dialog {
@@ -197,6 +204,11 @@ impl Shell {
                 _ => {}
             }
             return cx.notify();
+        }
+        // While another document is on its way here, there is nothing to work on.
+        let ways_out = matches!(act, Act::New | Act::Open | Act::OpenFile(_) | Act::Close | Act::Abandon);
+        if self.opening.is_some() && !ways_out {
+            return;
         }
         let menu = self.menu.take();
         let open = menu.as_ref().and_then(|m| m.of);
@@ -249,7 +261,10 @@ impl Shell {
                 }
                 return cx.notify();
             }
-            Act::Abandon => return w.remove_window(),
+            Act::Abandon => {
+                self.keeping.give_up();
+                return w.remove_window();
+            }
             Act::Recover => self.recover(w, cx),
             Act::Discard => self.ask_to_discard(w, cx),
             Act::DiscardNow => self.discard(cx),
@@ -305,7 +320,7 @@ impl Shell {
     /// Opens the dialog for this.
     fn ask(&mut self, act: &Act, w: &mut Window, cx: &mut Context<Self>) {
         let Some((desk, _)) = self.desk.clone() else { return };
-        let measure = Measure::with(paper());
+        let measure = Measure::with(paper(cx));
         let session = desk.read(cx).session().clone();
         let dialog = cx.new(|cx| match act {
             Act::NumberValue => {
@@ -448,6 +463,9 @@ impl Shell {
                 })
                 .on_click(cx.listener(move |me, _, _, cx| {
                     me.tab = tab;
+                    if tab == Tab::File {
+                        me.recent.refresh();
+                    }
                     cx.notify();
                 }))
                 .child(name)
@@ -715,11 +733,12 @@ impl Render for Shell {
         cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some()));
         let t = theme();
         let fill = |v: gpui::StyleRefinement| v.size_full();
-        let (desk, nav) = self.desk.clone().unzip();
-        let finder = self.finder.clone().filter(|f| f.read(cx).shown());
+        // Nothing of the old document shows while the next one is on its way.
+        let (desk, nav) = self.desk.clone().filter(|_| self.opening.is_none()).unzip();
+        let finder = self.finder.clone().filter(|f| self.opening.is_none() && f.read(cx).shown());
         let panel = finder
             .map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(appear("find", From::Above, div().child(f))));
-        let foot = self.foot(window, cx);
+        let foot = if self.opening.is_none() { self.foot(window, cx) } else { None };
         let work = div()
             .flex_1()
             .min_h_0()

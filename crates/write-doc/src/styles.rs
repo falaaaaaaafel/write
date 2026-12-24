@@ -146,11 +146,13 @@ impl StyleDraft {
     }
 }
 
-/// An id that no style has yet. Ids are the name without spaces and signs.
+/// An id that no style has yet. Like those of Word, ids are the plain letters and digits of the name.
 fn free_id(snap: &Snapshot, name: &str) -> String {
-    let base: String =
-        name.split_whitespace().map(|w| w[..1.min(w.len())].to_uppercase() + w.get(1..).unwrap_or("")).collect();
-    let base: String = base.chars().filter(|c| c.is_alphanumeric()).collect();
+    let word = |w: &str| {
+        let mut letters = w.chars().filter(char::is_ascii_alphanumeric);
+        letters.next().into_iter().map(|c| c.to_ascii_uppercase()).chain(letters).collect::<String>()
+    };
+    let base: String = name.split_whitespace().map(word).collect();
     let base = if base.is_empty() { "Style".to_string() } else { base };
     let taken =
         |id: &str| snap.styles.keys().filter_map(|k| k.strip_prefix("style:")).any(|k| k.eq_ignore_ascii_case(id));

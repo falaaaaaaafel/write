@@ -220,6 +220,17 @@ enum Op {
     Redo,
 }
 
+#[test]
+fn stray_letters_between_paragraphs_do_no_harm() {
+    let para = |t: &str| format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
+    for stray in ["é", "\u{200b}", "stray"] {
+        let mut d = open(&format!("{stray}{}{}{stray}{}", para("one"), para("two"), para("three")));
+        let (from, to) = (at(&d, 0, 3), at(&d, 1, 0));
+        d.edit(None, |e| e.delete(from, to).map(|_| None)).unwrap();
+        assert_eq!(text(&d), ["onetwo", "three"]);
+    }
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let n = 0usize..40;
     prop_oneof![

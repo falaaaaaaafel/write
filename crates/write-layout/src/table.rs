@@ -105,6 +105,9 @@ pub fn stronger(a: Option<Border>, b: Option<Border>) -> Option<Border> {
     }
 }
 
+/// Tables inside this many others have columns as wide as the file says, whatever is in them.
+const MAX_FITTED: usize = 6;
+
 struct Cell<'a> {
     group: &'a Arc<Group>,
     format: CellFormat,
@@ -150,6 +153,7 @@ impl Engine {
             }
         }
 
+        self.depth += 1;
         let modern = formats.mode >= 15 || nested;
         let grid = self.columns(&format, &rows, columns.max(1), width, at, modern);
         let total = *grid.last().expect("at least one edge");
@@ -211,6 +215,7 @@ impl Engine {
                 cells: boxes,
             });
         }
+        self.depth -= 1;
         merge_rows(&mut out);
         heights(&mut out, &rows);
         let table = Arc::new(TableBox { format, x, grid, rows: out });
@@ -295,7 +300,8 @@ impl Engine {
             }
         }
         let grid = |i: usize| t.grid.get(i).copied().filter(|w| *w > 0.0);
-        if t.fixed {
+        // To know what a table wants, those in it are laid out three times, and those in them nine times.
+        if t.fixed || self.depth > MAX_FITTED {
             // TL-02
             let mut w: Vec<f32> = (0..n).map(|i| wish[i].or(grid(i)).unwrap_or(0.0)).collect();
             let blank = w.iter().filter(|w| **w <= 0.0).count();

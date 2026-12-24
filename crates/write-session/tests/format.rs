@@ -351,3 +351,18 @@ fn a_style_made_from_the_selection_and_changed_later() {
     s.select_all();
     assert_eq!(s.look().letter(|f| f.size), None);
 }
+
+#[test]
+fn a_style_may_have_any_name() {
+    let mut s = open(&p("text"));
+    let names = ["Überschrift – neu", "Élan", "Заголовок", "标题", "– ", "İçindekiler 1", "a\u{301}b"];
+    for name in names {
+        let mut new = s.new_style();
+        new.name = name.into();
+        s.keep_style(&new, true).unwrap();
+        choice(&s, name.trim());
+        // Word makes ids of the same letters.
+        let id = saved(&s).split("pStyle val=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()), "{name}: {id}");
+    }
+}

@@ -41,6 +41,9 @@ fn long_document() {
         println!("{name:28} {:8.1} ms", start.elapsed().as_secs_f64() * 1000.0);
     };
     time("go to the start", &mut |s| s.go_to_page(0).unwrap());
+    // Something new that only one paragraph uses.
+    time("one list", &mut |s| s.set_list(Some(&ListKind::number(0))).unwrap());
+    time("one style", &mut |s| s.use_named("Quote").unwrap());
     time("blank page", &mut |s| s.blank_page().unwrap());
     time("margins", &mut |s| s.change_pages(true, &[PageChange::Gutter(20.0)]).unwrap());
     time("number pages", &mut |s| s.number_pages(true, Align::Center).unwrap());

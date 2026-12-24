@@ -46,7 +46,7 @@ enum Of {
 
 impl Boxes {
     pub fn new(w: &mut Window, cx: &mut Context<Shell>) -> Boxes {
-        let long = Measure::with(paper());
+        let long = Measure::with(paper(cx));
         let mut amount = |name, measure, range, of| {
             let a = cx.new(|cx| Amount::new(name, measure, range, None, w, cx));
             cx.subscribe_in(&a, w, move |me, a, _: &Confirmed, w, cx| {
@@ -277,9 +277,9 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(crate) fn page_items(&self, of: Drop, s: &Session) -> Vec<Item> {
+    pub(crate) fn page_items(&self, of: Drop, s: &Session, cx: &gpui::App) -> Vec<Item> {
         let t = theme();
-        let measure = Measure::with(paper());
+        let measure = Measure::with(paper(cx));
         let section = s.section();
         let size = if section.size.0 > section.size.1 { turned(A4) } else { A4 };
         let plain = Sheet { size: A4, margins: edges(MARGINS[0].1), gutter: 0.0, number: None };

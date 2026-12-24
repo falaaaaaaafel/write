@@ -332,6 +332,7 @@ impl Session {
         if let Some(s) = self.doc.withdraw().map_err(Error::Edit)? {
             self.selection = s;
         }
+        self.update();
         Ok(())
     }
 

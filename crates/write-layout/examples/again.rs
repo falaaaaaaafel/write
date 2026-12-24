@@ -93,4 +93,7 @@ fn main() {
         }
     }
     println!("{files} files, {wrong} differ");
+    if wrong > 0 {
+        std::process::exit(1);
+    }
 }

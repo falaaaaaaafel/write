@@ -65,6 +65,7 @@ fn main() {
     let files: Vec<PathBuf> = std::fs::read_to_string(list).unwrap().lines().map(Into::into).collect();
     let fonts = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts"));
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong = std::sync::atomic::AtomicBool::new(false);
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     std::thread::scope(|s| {
         for _ in 0..cores {
@@ -84,9 +85,15 @@ fn main() {
                                 format!("{}__{}.tsv", name[1].as_os_str().display(), name[0].as_os_str().display());
                             std::fs::write(folder.join(name), r).unwrap();
                         }
-                        Ok(Some(r)) if r.starts_with("stuck") => println!("stuck: {}", path.display()),
+                        Ok(Some(r)) if r.starts_with("stuck") => {
+                            println!("stuck: {}", path.display());
+                            wrong.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         Ok(_) => {}
-                        Err(_) => println!("failed: {}", path.display()),
+                        Err(_) => {
+                            println!("failed: {}", path.display());
+                            wrong.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     let t = start.elapsed().as_secs_f32();
                     if t > 3.0 {
@@ -96,4 +103,7 @@ fn main() {
             });
         }
     });
+    if wrong.into_inner() {
+        std::process::exit(1);
+    }
 }

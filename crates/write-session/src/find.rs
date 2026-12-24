@@ -169,8 +169,7 @@ impl Session {
                 let Some(p) = snap.para(a.para) else { continue };
                 let letters = p.spans().find(|(at, r)| at + r.len > a.at && shows(r)).map(|(_, r)| r.props.clone());
                 let new = if q.case { with.to_string() } else { in_kind(&p.plain_in(a.at..z.at), with) };
-                let at = e.delete(*a, *z)?;
-                end = e.insert_text(at, &new, letters.as_ref())?;
+                end = e.replace_text(*a, z.at, &new, letters.as_ref())?;
             }
             Ok(Some(Selection::caret(if follow { end } else { before.head })))
         });

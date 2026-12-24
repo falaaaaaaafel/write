@@ -468,8 +468,29 @@ fn unsaved_work_can_be_brought_back() {
     assert_eq!(std::fs::read_dir(&other.0).unwrap().count(), 0);
     let quiet = Safety::new(&other.0, "x").unwrap();
     quiet.keep(s.draft()).unwrap();
+    quiet.give_up();
+    // A copy that was still being made comes too late.
+    quiet.keep(s.draft()).unwrap();
     drop(quiet);
     assert_eq!(std::fs::read_dir(&other.0).unwrap().count(), 0, "a document that was closed leaves nothing");
+    let saved = Safety::new(&other.0, "x").unwrap();
+    saved.keep(s.draft()).unwrap();
+    saved.clear();
+    drop(saved);
+    assert_eq!(std::fs::read_dir(&other.0).unwrap().count(), 0, "neither does one that was saved");
+}
+
+#[test]
+fn copies_outlive_a_panic() {
+    let dir = Folder::new("panic");
+    let s = open(&p("one"));
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let safety = Safety::new(&dir.0, "My letter").unwrap();
+        safety.keep(s.draft()).unwrap();
+        panic!("something is wrong with Write");
+    }));
+    assert!(crash.is_err());
+    assert_eq!(Safety::lost(&dir.0).len(), 1);
 }
 
 // --- Anything -----------------------------------------------------------------------------------
@@ -793,7 +814,29 @@ proptest! {
                     prop_assert_eq!(was.is_some(), s.picture().is_some(), "{} keeps it: {}", what, see(&s));
                 }
                 Op::Replace(text, with) => {
-                    s.replace_all(&Query { text, case: true, whole: false }, &with).unwrap();
+                    let q = Query { text, case: true, whole: false };
+                    let hits = s.find(&q);
+                    // Every place gets the new text, and nothing else changes.
+                    let paras = |s: &Session| -> Vec<(write_doc::model::NodeId, String)> {
+                        let all = s.snapshot().stories.iter().flat_map(|s| s.paras());
+                        all.map(|p| (p.id, p.text.clone())).collect()
+                    };
+                    let want: Vec<String> = paras(&s).into_iter().map(|(id, text)| {
+                        let mut out = String::new();
+                        for (i, c) in text.chars().enumerate() {
+                            let hit = hits.iter().find(|(a, z)| a.para == id && (a.at..z.at).contains(&i));
+                            if hit.is_some_and(|(a, _)| a.at == i) {
+                                out.push_str(&with);
+                            }
+                            if hit.is_none() && c != OBJECT {
+                                out.push(c);
+                            }
+                        }
+                        out
+                    }).collect();
+                    s.replace_all(&q, &with).unwrap();
+                    let got: Vec<String> = paras(&s).into_iter().map(|(_, t)| t.replace(OBJECT, "")).collect();
+                    prop_assert_eq!(got, want);
                 }
             }
             prop_assert!(s.caret().is_some(), "no caret after {}: {}", what, see(&s));

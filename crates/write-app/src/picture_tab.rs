@@ -277,7 +277,7 @@ impl Shell {
                         desk.update(cx, |d, cx| d.bring(Source::Files(files), replace, cx));
                     }
                 }
-                Ok(Err(_)) => me.no_chooser(cx),
+                Ok(Err(e)) => me.no_chooser(e, cx),
                 _ => {}
             });
         })

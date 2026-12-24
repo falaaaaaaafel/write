@@ -413,6 +413,36 @@ fn what_was_not_saved_comes_back_after_a_crash(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn copies_stay_when_the_window_goes_without_being_closed(cx: &mut TestAppContext) {
+    let copies = |app: &App| {
+        let all = std::fs::read_dir(app.folder.at("state/recovery")).unwrap().flatten();
+        all.filter(|f| f.path().extension().is_some_and(|e| e == "docx")).count()
+    };
+    let wait = |app: &mut App| {
+        app.cx.executor().advance_clock(Duration::from_secs(21));
+        app.cx.run_until_parked();
+    };
+    let mut app = start(None, cx);
+    app.typed("Unsaved thoughts");
+    wait(&mut app);
+    // The desktop goes away, and the window with it.
+    app.cx.update(|w, _| w.remove_window());
+    app.cx.run_until_parked();
+    assert_eq!(copies(&app), 1);
+
+    let mut again = cx.new_app();
+    let mut app = start_in(Folder::new("undone"), None, &mut again);
+    app.typed("a");
+    wait(&mut app);
+    assert_eq!(copies(&app), 1);
+    // All of it was undone, so nobody is asked and nothing is kept.
+    app.keys("ctrl-z");
+    app.run(Act::Close);
+    app.cx.run_until_parked();
+    assert_eq!((app.windows(), copies(&app)), (0, 0));
+}
+
+#[gpui::test]
 fn the_window_can_be_used_without_a_mouse(cx: &mut TestAppContext) {
     let mut app = start(None, cx);
     app.typed("word");

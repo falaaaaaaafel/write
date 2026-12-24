@@ -2,20 +2,27 @@
 //!
 //! Each open document has a note in the folder that it keeps locked. A note that nobody has locked
 //! belongs to a program that ended without closing its document.
-use crate::{Error, file::replace};
+use crate::{
+    Error,
+    file::{new_file, private_folder, replace},
+    guarded,
+};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::SystemTime,
 };
 use write_doc::Draft;
 
-/// The copy of one open document. It goes away with it.
+/// The copy of one open document. It goes only when the user is done with the document: a program that
+/// stops for any other reason, even in an orderly way, leaves it behind.
 pub struct Safety {
     note: PathBuf,
     copy: PathBuf,
+    /// Whether nobody wants a copy any more.
+    over: AtomicBool,
     _lock: File,
 }
 
@@ -31,26 +38,43 @@ pub struct Lost {
 impl Safety {
     pub fn new(folder: &Path, name: &str) -> io::Result<Safety> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        fs::create_dir_all(folder)?;
+        // What is written here may be private, whoever may read the document itself.
+        private_folder(folder)?;
         // The time keeps this apart from what an earlier program with the same number left.
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let id = format!("{time}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let (note, copy) = (folder.join(format!("{id}.note")), folder.join(format!("{id}.docx")));
-        let mut lock = File::create_new(&note)?;
+        let mut lock = new_file(&note, true)?;
         lock.lock()?;
         lock.write_all(name.as_bytes())?;
-        Ok(Safety { note, copy, _lock: lock })
+        Ok(Safety { note, copy, over: AtomicBool::new(false), _lock: lock })
     }
 
     /// Keeps a copy of the document as it is now.
     pub fn keep(&self, draft: Draft) -> Result<(), Error> {
-        let bytes = draft.save().map_err(Error::Edit)?;
-        replace(&self.copy, &bytes).map_err(|e| Error::NotSaved("the recovery copy".into(), e))
+        if self.over.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        guarded("the recovery copy", || {
+            let bytes = draft.save().map_err(Error::Edit)?;
+            replace(&self.copy, &bytes, true).map(drop).map_err(|e| Error::NotSaved("the recovery copy".into(), e))
+        })?;
+        // It may have been given up while it was written.
+        if self.over.load(Ordering::SeqCst) {
+            self.clear();
+        }
+        Ok(())
     }
 
     /// Everything is saved, so there is nothing to keep.
     pub fn clear(&self) {
         let _ = fs::remove_file(&self.copy);
+    }
+
+    /// The document was closed, saved under another name or thrown away. No copy of it stays.
+    pub fn give_up(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.clear();
     }
 
     /// What was left behind, newest first.
@@ -81,8 +105,10 @@ impl Safety {
 
 impl Drop for Safety {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.copy);
-        let _ = fs::remove_file(&self.note);
+        // A copy that is still there is of work that nobody saved, and the note leads to it.
+        if !self.copy.exists() {
+            let _ = fs::remove_file(&self.note);
+        }
     }
 }
 

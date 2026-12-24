@@ -13,7 +13,7 @@ use std::{
 };
 use write_doc::{
     Sheet, Snapshot,
-    format::{CellText, Formats, ParaFormat, Rgb},
+    format::{CellText, Changed, Formats, ParaFormat, Rgb},
     model::{Block, Group, GroupKind, IdMap, NodeId, Para, Story},
     numbering::{Label, number},
 };
@@ -80,6 +80,8 @@ pub struct Engine {
     keep: usize,
     /// Set when something laid out shows a page number.
     pub(crate) paged: bool,
+    /// How many tables the one that is being laid out is in.
+    pub(crate) depth: usize,
     /// What the last layout was made from.
     pub(crate) past: Option<Past>,
     /// Paragraphs shaped since the last start, to tell how much work was saved.
@@ -169,6 +171,7 @@ impl Engine {
             paras: FxHashMap::default(),
             tables: IdMap::default(),
             paged: false,
+            depth: 0,
             past: None,
             keep: 0,
             shaped: 0,
@@ -184,19 +187,44 @@ impl Engine {
         self.shaped = 0;
         let sheets = [snap.styles.clone(), snap.numbering.clone(), snap.settings.clone()];
         let same = self.sheets.as_ref().is_some_and(|s| s.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b)));
-        let formats = match &self.scene {
+        let formats = match self.scene.clone() {
             Some(s) if same && Arc::ptr_eq(&s.snap.theme, &snap.theme) => s.formats.clone(),
-            _ => {
-                self.paras.clear();
-                self.tables.clear();
-                self.past = None;
-                Arc::new(Formats::new(snap))
+            old => {
+                let new = Arc::new(Formats::new(snap));
+                match old.and_then(|s| new.changed_since(&s.formats)) {
+                    Some(changed) => self.forget(&changed, &new),
+                    None => {
+                        self.paras.clear();
+                        self.tables.clear();
+                        self.past = None;
+                    }
+                }
+                new
             }
         };
         self.sheets = Some(sheets);
         let scene = Arc::new(Scene::new(snap, formats));
         self.scene = Some(scene.clone());
         scene
+    }
+
+    /// Forgets all that was made with definitions that are not the same any more.
+    fn forget(&mut self, changed: &Changed, now: &Formats) {
+        let pages = |f: &Formats| (f.even_odd, f.mirrored);
+        let kept = self.past.as_ref().is_some_and(|p| {
+            let mut blocks = p.scene.snap.stories.iter().flat_map(|s| &s.blocks);
+            pages(&p.scene.formats) == pages(now) && (changed.is_empty() || !blocks.any(|b| changed.in_block(b)))
+        });
+        if !kept {
+            self.past = None;
+        }
+        if !changed.is_empty() {
+            self.paras.retain(|_, e| !changed.in_para(&e.para));
+            self.tables.retain(|_, all| {
+                all.retain(|e| !changed.in_group(&e.group));
+                !all.is_empty()
+            });
+        }
     }
 
     /// Keeps a finished layout for the next one, and forgets paragraphs that have been deleted.
@@ -351,7 +379,9 @@ impl Engine {
         };
         let list = self.tables.entry(t.id).or_default();
         let page = at.values.page;
-        list.retain(|e| Arc::ptr_eq(&e.group, t) && e.values.as_ref().is_none_or(|v| v.page != page));
+        // A table in another is laid out for several widths, each of which is asked for again.
+        let old = |e: &TableEntry| e.width == width && e.values.as_ref().is_some_and(|v| v.page == page);
+        list.retain(|e| Arc::ptr_eq(&e.group, t) && !old(e));
         if list.len() >= 6 && !paged {
             list.remove(0);
         }

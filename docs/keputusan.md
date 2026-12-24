@@ -19,7 +19,7 @@ yang mematahkannya, dan catat alasannya di sini.
 | Tambahan di atas Word | Sitasi lengkap: BibTeX, RIS, DOI, dan gaya CSL |
 | AI | Opsional, mati secara bawaan, memakai kunci API sendiri atau model lokal. Gelombang akhir |
 | Bahasa antarmuka | Inggris |
-| Kolaborasi | Semua perubahan dicatat sebagai operasi yang bisa digabung sejak awal. Sunting bersamaan di gelombang akhir |
+| Kolaborasi | Perubahan teks, paragraf, dan definisi dicatat sebagai operasi yang bisa digabung sejak awal. Undo dan berkas di dalam paket (gambar, header baru) belum. Sunting bersamaan di gelombang akhir |
 | Makro | VBA disimpan tetapi tidak dijalankan. Skrip sendiri dengan akses terbatas di gelombang akhir |
 | Ukuran kecocokan dengan Word | Tanpa Word asli: aturan resmi format, file uji berlisensi terbuka, dan jejak tata letak yang ditulis Word di dalam `.docx` |
 | Toolkit tampilan | GPUI, dikunci di versi 0.3.0 dengan Rust 1.100.0 |

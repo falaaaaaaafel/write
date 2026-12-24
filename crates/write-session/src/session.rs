@@ -1,6 +1,7 @@
 use crate::file::{Saved, Saving, Stamp};
 use std::{
     cell::RefCell,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,16 +21,40 @@ pub enum Error {
     Damaged(String, write_doc::Error),
     #[error("“{0}” was changed by another program since it was opened here.")]
     Changed(String),
+    #[error("“{0}” is protected against changes.")]
+    ReadOnly(String),
     #[error("“{0}” could not be saved: {1}")]
     NotSaved(String, std::io::Error),
+    /// Something in Write itself is wrong. It ends what was being done and nothing else.
+    #[error("Something went wrong in Write itself while it worked on “{0}”. Your other documents are not affected.")]
+    Broken(String),
     #[error("“{0}” is not a picture that Write can read. PNG, JPEG, GIF, BMP, TIFF and WebP files work.")]
     NotPicture(String),
+    #[error("“{0}” is damaged or incomplete. Open it in another program and save it again, or choose another picture.")]
+    DamagedPicture(String),
+    #[error("“{0}” has too many pixels for Write. Make it smaller in another program first.")]
+    LargePicture(String),
     #[error("There is already a style called “{0}”. Choose another name.")]
     Named(String),
     #[error("A style needs a name.")]
     NoName,
     #[error("{0}")]
     Edit(write_doc::Error),
+}
+
+impl Error {
+    /// The same about something that goes by another name.
+    fn named(self, name: &str) -> Error {
+        let name = name.to_string();
+        match self {
+            Error::Missing(_) => Error::Missing(name),
+            Error::Denied(_) => Error::Denied(name),
+            Error::Unreadable(_, e) => Error::Unreadable(name, e),
+            Error::Damaged(_, e) => Error::Damaged(name, e),
+            Error::Broken(_) => Error::Broken(name),
+            other => other,
+        }
+    }
 }
 
 pub struct Session {
@@ -95,11 +120,24 @@ pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
     })
 }
 
+/// Does something that can fail on a file nobody has thought of, in a way that costs only this one and
+/// not everything else that is open.
+pub fn guarded<T>(name: &str, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(Error::Broken(name.into())))
+}
+
 impl Session {
     pub fn open(path: &Path, fonts: Fonts) -> Result<Session, Error> {
+        // Another program may replace the file while it is read here. That has to be noticed later.
+        let stamp = Stamp::of(path);
         let bytes = read_file(path)?;
-        let doc = Document::open(&bytes).map_err(|e| Error::Damaged(session_name(path), e))?;
-        Ok(Self::start(doc, fonts, Some(path.to_path_buf())))
+        let name = session_name(path);
+        guarded(&name.clone(), || {
+            let doc = Document::open(&bytes).map_err(|e| Error::Damaged(name, e))?;
+            let mut s = Self::start(doc, fonts, Some(path.to_path_buf()));
+            s.stamp = stamp;
+            Ok(s)
+        })
     }
 
     /// An empty document.
@@ -109,7 +147,8 @@ impl Session {
 
     /// A copy that was left behind when Write stopped all of a sudden. It has no file of its own yet.
     pub fn recover(lost: &crate::Lost, fonts: Fonts) -> Result<Session, Error> {
-        let mut s = Self::open(&lost.copy, fonts)?;
+        // The user knows the document by its own name, and not by that of the copy.
+        let mut s = Self::open(&lost.copy, fonts).map_err(|e| e.named(&lost.name))?;
         (s.path, s.stamp, s.kept) = (None, None, None);
         s.title = lost.name.clone();
         Ok(s)
@@ -129,7 +168,7 @@ impl Session {
             doc,
             engine,
             layout,
-            stamp: path.as_deref().and_then(Stamp::of),
+            stamp: None,
             path,
             title: UNNAMED.into(),
             kept: Some(snapshot.clone()),
@@ -182,6 +221,11 @@ impl Session {
     /// Whether there is anything that is not in the file.
     pub fn modified(&self) -> bool {
         self.kept.as_ref().is_none_or(|k| !k.same(self.snapshot()))
+    }
+
+    /// The kinds of parts of the file that are damaged, see [`Document::unread`].
+    pub fn unread(&self) -> &[&'static str] {
+        self.doc.unread()
     }
 
     /// The document as it is now, for a copy elsewhere.

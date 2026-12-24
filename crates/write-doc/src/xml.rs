@@ -9,6 +9,11 @@ use std::{fmt::Write, ops::Range};
 
 /// Deeper nesting than this is refused. Real documents stay far below it.
 const MAX_DEPTH: usize = 400;
+/// An element takes some 200 bytes of memory, however short it is in the file. A part of ten thousand
+/// pages stays below this.
+const MAX_ELEMENTS: usize = 5_000_000;
+/// Every name is looked up among the prefixes that are known where it stands.
+const MAX_PREFIXES: usize = 1_000;
 
 /// Prefixes used throughout the code, with the namespaces they stand for (transitional, strict).
 const PREFIXES: &[(&str, &str)] = &[
@@ -378,7 +383,7 @@ fn parse(text: &str) -> Result<(El, bool)> {
     let mut stack: Vec<El> = vec![El::default()];
     // Namespace bindings with the depth that declared them.
     let mut scope: Vec<(usize, String, String)> = Vec::new();
-    let mut renamed = false;
+    let (mut renamed, mut count) = (false, 0);
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| bad(e.to_string()))?;
@@ -389,6 +394,10 @@ fn parse(text: &str) -> Result<(El, bool)> {
                 if depth > MAX_DEPTH {
                     return Err(bad("elements are nested too deeply".into()));
                 }
+                count += 1;
+                if count > MAX_ELEMENTS {
+                    return Err(Error::TooLarge);
+                }
                 let mut el =
                     El { name: tag.name().as_ref().to_string(), range: start..end, inner: end..end, ..El::default() };
                 for a in tag.attributes().with_checks(false) {
@@ -397,6 +406,9 @@ fn parse(text: &str) -> Result<(El, bool)> {
                     let k = a.key.as_ref().to_string();
                     if k == "xmlns" || k.starts_with("xmlns:") {
                         scope.push((depth, k.strip_prefix("xmlns:").unwrap_or("").into(), v.to_string()));
+                        if scope.len() > MAX_PREFIXES {
+                            return Err(Error::TooLarge);
+                        }
                     }
                     el.attrs.push((k, v.into_owned()));
                 }

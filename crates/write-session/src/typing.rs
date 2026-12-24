@@ -322,7 +322,8 @@ impl Session {
     pub fn paste_text(&mut self, text: &str) -> Result<(), Error> {
         self.let_go();
         let letters = self.letters();
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        // Other programs have more ways to end a line.
+        let text = text.replace("\r\n", "\n").replace(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
         self.change(|e, mut at| {
             for (i, line) in text.split('\n').enumerate() {
                 if i > 0 {

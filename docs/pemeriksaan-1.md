@@ -1,0 +1,96 @@
+# Pemeriksaan besar 1
+
+Dilakukan setelah tahap 5b dan penerapan maket D. Kode diperiksa lima pemeriksa terpisah: arsitektur, kasus tepi, penanganan galat, keamanan, dan pengujian. Antarmuka diperiksa dari tujuh sisi: aksesibilitas, tata letak, tulisan, tipografi, warna, polesan, dan gerak. Semua temuan berat dan sedang diperbaiki kecuali yang tercatat di bagian "Belum".
+
+## Yang diperbaiki
+
+### Dokumen bisa rusak atau hilang
+
+| Temuan | Sekarang |
+| --- | --- |
+| *Replace* atas seluruh isi tautan menghapus tautannya dan menaruh teks di tempat lain | Teks baru masuk ke dalam tautan. Hal yang sama untuk teks yang dilacak dan field |
+| *Replace* menghapus catatan kaki, komentar, dan gambar di antara huruf yang cocok | Hanya hurufnya yang diganti |
+| Teks yang diketik saat berkas lain sedang dibuka ikut hilang | Selama pembukaan, dokumen lama tidak menerima apa pun |
+| Salinan pemulihan terhapus saat aplikasi berhenti mendadak | Salinan hanya dihapus bila dokumen tersimpan atau pengguna memilih *Don’t Save* |
+| Salinan gagal dibuat tanpa kabar | Pengguna diberi tahu sekali, beserta sebabnya |
+| Tanpa desktop portal, dokumen tidak bisa disimpan sama sekali | Aplikasi menawarkan nama dan folder yang bebas |
+| Menyimpan mengganti pemilik, grup, dan tautan keras berkas | Semuanya dipertahankan |
+| Program lain mengubah berkas ketika dokumen panjang sedang ditulis | Versi berkas diperiksa sekali lagi tepat sebelum diganti |
+
+### Aplikasi berhenti atau macet
+
+- Mengetik setelah mengeklik kotak yang masih kosong, dan nama style berawalan huruf non-ASCII, dulu menghentikan aplikasi.
+- Berkas yang sengaja dibuat jahat tidak lagi menghabiskan memori atau waktu: miliaran kolom, rantai style tanpa akhir, nomor daftar raksasa, tabel dan gambar bersarang, dan gambar yang mengaku berukuran satu juta piksel. Ada dua belas uji untuk ini, masing-masing selesai di bawah satu detik.
+- Satu berkas yang menggagalkan pembacaan hanya menggagalkan berkas itu, bukan jendela lain yang terbuka.
+
+### Kabar yang jelas
+
+- Pesan galat menyebut langkah berikutnya. Berkas `.doc` lama, berkas bersandi, berkas rusak, dan berkas hanya-baca punya pesan masing-masing.
+- Bagian yang rusak di dalam dokumen (style, daftar, header) disebutkan saat dokumen dibuka.
+- `log.txt` di `~/.local/state/write-app` mencatat kejadian penting. Isi dan nama dokumen tidak ikut tercatat. `write-app --version` dan `--help` berfungsi tanpa layar.
+
+### Kecepatan
+
+Diukur pada dokumen 521 halaman.
+
+| Perintah | Sebelum | Sesudah |
+| --- | --- | --- |
+| Style baru untuk satu paragraf | 570 ms | 35 ms |
+| Mengubah sebuah style | 569 ms | 16 ms |
+| Nomor halaman | 698 ms | 121 ms |
+| Daftar baru di awal dokumen | 912 ms | 325 ms |
+
+Janji "di bawah 50 ms per ketukan pada 200 halaman" sekarang diuji di setiap perubahan. Hasil saat ini 10,5 ms pada 248 halaman.
+
+### Antarmuka
+
+Ribbon bisa digulir di jendela sempit, fokus papan ketik selalu terlihat, setiap bagian jendela terjangkau dengan `F6`, dan salinan yang tertinggal tidak dibuang tanpa bertanya.
+
+## Hasil ukur setelah perbaikan
+
+| Ukuran | Hasil |
+| --- | --- |
+| Simpan ulang berkas nyata | 10.453 dari 10.453 berkas Word yang utuh, tanpa kehilangan |
+| Berkas yang memang rusak, ditolak dengan pesan | 31, daftarnya di [riset/berkas-rusak.txt](riset/berkas-rusak.txt) |
+| Suntingan acak | 24.000 rangkaian, tanpa beda antara tata letak bertahap dan dari awal |
+| Jumlah halaman sama dengan acuan | 95,5% dari 1.375 berkas (berkas uji 98,3%, dokumen nyata 83,7%) |
+
+Untuk mengulang uji simpan:
+
+```bash
+cargo run --release --example roundtrip -p write-doc -- <folder> 1 docs/riset/berkas-rusak.txt
+```
+
+## Belum
+
+| Temuan | Berat | Dikerjakan di |
+| --- | --- | --- |
+| Pilihan yang melintasi sel tabel berarti lain bagi salin, hapus, dan format | Tinggi | 5c |
+| Klik di dekat batas baris tabel bisa memilih baris yang salah | Tinggi | 5c |
+| Belum setiap tombol ribbon punya uji yang menekannya dan memeriksa berkasnya | Tinggi | Navigasi Alt |
+| Aturan menggambar dokumen masih di lapisan jendela, padahal ekspor PDF membutuhkannya | Sedang | Tahap 6 |
+| Empat tempat membaca field Word dengan cara masing-masing | Sedang | Sebelum sitasi |
+| Skala teks dari pengaturan desktop belum diikuti | Sedang | Tahap 7 |
+| Tab ribbon memakai satu perhentian `Tab` masing-masing | Rendah | Navigasi Alt |
+| Label 11 px, dan judul dialog yang panjang terpotong | Rendah | Gelombang 2 |
+| Tinggi baris tabel dihitung ulang berulang kali pada tabel sangat panjang | Rendah | 5c |
+
+## Matriks risiko
+
+Diurutkan dari dampak kali kemungkinan. Yang sudah diperbaiki tetap dicantumkan karena ujinya menjaga agar tidak kembali.
+
+| Kejadian | Kemungkinan | Dampak | Status |
+| --- | --- | --- | --- |
+| *Replace All* merusak tautan di dokumen panjang tanpa terlihat | Tinggi | Tinggi | Diperbaiki, diuji acak |
+| Catatan kaki terhapus oleh *Replace* | Sedang | Tinggi | Diperbaiki |
+| Aplikasi berhenti saat mengetik di kotak kosong | Tinggi | Sedang | Diperbaiki |
+| Pemotongan lintas sel menyalin tetapi tidak menghapus | Sedang | Sedang | Belum, 5c |
+| Salinan pemulihan hilang saat desktop berhenti | Rendah | Tinggi | Diperbaiki |
+| Tidak ada portal berkas | Sedang | Tinggi | Diperbaiki |
+| Program lain menulis berkas yang sama | Rendah | Tinggi | Diperbaiki |
+| Berkas jahat menghabiskan memori | Rendah | Sedang | Diperbaiki |
+| Dua puluh detik terakhir hilang saat listrik padam | Rendah | Rendah | Diterima |
+
+## Putusan
+
+Fondasinya sehat: membaca dan menulis `.docx` terbukti tanpa kehilangan, dan tata letak bertahap terbukti sama dengan tata letak dari awal. Bahaya terbesar ada pada penggantian teks, karena kerusakannya tidak terlihat di layar. Itu sekarang dijaga uji acak. Bahaya berikutnya adalah tabel, dan itu dikerjakan lebih dulu di 5c.

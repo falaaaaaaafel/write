@@ -88,3 +88,75 @@ fn replaces_all_in_one_step() {
     assert_eq!(see(&s), "a   ca|¶");
     assert_eq!(s.replace_all(&q("cat"), "x").unwrap(), 0);
 }
+
+/// Some text around a word that something else encloses.
+fn around(open: &str, close: &str) -> String {
+    let run = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    format!("<w:p>{}{open}{}{close}{}</w:p>", run("see "), run("word"), run(" now"))
+}
+
+const WRAPS: [(&str, &str); 4] = [
+    ("<w:hyperlink w:anchor=\"there\">", "</w:hyperlink>"),
+    ("<w:ins w:id=\"7\" w:author=\"A\">", "</w:ins>"),
+    ("<w:hyperlink w:anchor=\"there\"><w:ins w:id=\"7\" w:author=\"A\">", "</w:ins></w:hyperlink>"),
+    ("<w:fldSimple w:instr=\"QUOTE word\">", "</w:fldSimple>"),
+];
+
+#[test]
+fn a_link_keeps_what_replaces_its_word() {
+    for (open_, close) in WRAPS {
+        let mut s = open(&around(open_, close));
+        assert_eq!(s.replace_all(&q("word"), "whole dog").unwrap(), 1);
+        assert_eq!(see(&s).replace('|', ""), "see whole dog now");
+        assert_eq!(saved(&s), saved(&open(&around(open_, close).replace(">word<", ">whole dog<"))));
+        // One by one it is the same, and the caret goes on behind it.
+        let mut s = open(&around(open_, close));
+        assert!(s.find_next(&q("word"), false));
+        s.replace(&q("word"), "dog").unwrap();
+        assert_eq!(see(&s), "see dog| now");
+        // Without its last word there is no link either.
+        let mut s = open(&around(open_, close));
+        s.replace_all(&q("word"), "").unwrap();
+        assert_eq!(saved(&s), "<p><r><t>see  now</t></r></p>");
+    }
+}
+
+#[test]
+fn typing_over_a_link_puts_the_text_in_its_place() {
+    for (open_, close) in WRAPS {
+        let mut s = open(&around(open_, close));
+        s.find_next(&q("word"), false);
+        s.input("dog").unwrap();
+        assert_eq!(see(&s), "see dog| now");
+        s.input("s").unwrap();
+        assert_eq!(see(&s), "see dogs| now");
+        while s.can_undo() {
+            s.undo().unwrap();
+        }
+        assert_eq!(saved(&s), saved(&open(&around(open_, close))));
+    }
+}
+
+#[test]
+fn an_empty_field_elsewhere_is_left_alone() {
+    let page = "<w:fldSimple w:instr=\"PAGE\"/>";
+    let body = p("one two").replace("</w:p>", &format!("{page}</w:p>")).replace("<w:p>", &format!("<w:p>{page}"));
+    let mut s = open(&body);
+    s.replace_all(&q("two"), "").unwrap();
+    s.go(write_session::Motion::Start, false);
+    s.go(write_session::Motion::Right, false);
+    s.erase(write_session::Motion::Right).unwrap();
+    assert_eq!(saved(&s).matches("PAGE").count(), 2, "{}", saved(&s));
+}
+
+#[test]
+fn notes_and_pictures_between_the_letters_stay() {
+    let body = "<w:p><w:r><w:t>the en</w:t></w:r><w:commentRangeStart w:id=\"1\"/><w:r><w:t>d</w:t></w:r>\
+                <w:r><w:footnoteReference w:id=\"2\"/></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:t>. The end.</w:t></w:r></w:p>";
+    let mut s = open(body);
+    assert_eq!(s.replace_all(&q("end."), "stop!").unwrap(), 2);
+    assert_eq!(see(&s).replace('|', ""), "the stop! The stop!");
+    for kept in ["<footnoteReference id=\"2\"/>", "<commentRangeStart", "<commentRangeEnd"] {
+        assert!(saved(&s).contains(kept), "{kept}: {}", saved(&s));
+    }
+}

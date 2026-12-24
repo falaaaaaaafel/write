@@ -503,6 +503,81 @@ fn typing_only_shapes_what_changed_and_ends_up_the_same() {
 }
 
 #[test]
+fn a_new_definition_only_shapes_the_text_that_uses_it() {
+    let style = |id: &str, kind: &str, look: &str| {
+        format!("<w:style w:type=\"{kind}\" w:styleId=\"{id}\"><w:name w:val=\"{id}\"/>{look}</w:style>")
+    };
+    let level = |text: &str, left: u32| {
+        format!(
+            "<w:abstractNum w:abstractNumId=\"3\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"{text}\"/><w:pPr><w:ind w:left=\"{left}\"/></w:pPr></w:lvl></w:abstractNum>"
+        )
+    };
+    let num = |id: u32| format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"3\"/></w:num>");
+    // Some of the text names definitions that are not there yet, each in another way.
+    let box_ = float("<wp:wrapNone/>", 0, 0, 300, 100);
+    let inside = p("<w:pStyle w:val=\"Boxed\"/>", "in a box");
+    let inside = format!("</wps:spPr><wps:txbx><w:txbxContent>{inside}</w:txbxContent></wps:txbx>");
+    let box_ = format!("<w:p>{}</w:p>", box_.replace("</wps:spPr>", &inside));
+    let named = [
+        p("<w:pStyle w:val=\"Quote\"/>", LONG),
+        "<w:p><w:r><w:rPr><w:rStyle w:val=\"Strong\"/></w:rPr><w:t>strong</w:t></w:r></w:p>".into(),
+        p("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"7\"/></w:numPr>", LONG),
+        p("<w:pStyle w:val=\"Listed\"/>", LONG),
+        table("<w:tblStyle w:val=\"Grid\"/>", &[("", vec![p("", "a cell"), p("", LONG)])]),
+        box_,
+    ];
+    let text: String = (0..200).map(|n| p("", &format!("{n} {LONG}"))).collect();
+    let mut d = open(&format!("{text}{}{text}", named.concat()));
+    let mut e = engine();
+    let first = e.layout(d.snapshot());
+    let all = e.shaped;
+    let steps: Vec<(&str, &str, Option<String>, usize)> = vec![
+        // Nothing uses this one.
+        ("styles", "Note", Some(style("Note", "paragraph", "<w:rPr><w:sz w:val=\"60\"/></w:rPr>")), 0),
+        ("styles", "Quote", Some(style("Quote", "paragraph", "<w:rPr><w:sz w:val=\"30\"/></w:rPr>")), 2),
+        ("styles", "Strong", Some(style("Strong", "character", "<w:rPr><w:sz w:val=\"48\"/></w:rPr>")), 2),
+        ("styles", "Boxed", Some(style("Boxed", "paragraph", "<w:rPr><w:sz w:val=\"30\"/></w:rPr>")), 2),
+        ("styles", "Grid", Some(style("Grid", "table", "<w:rPr><w:sz w:val=\"40\"/></w:rPr>")), 4),
+        ("numbering", "abstractNum:3", Some(level("%1.", 1440)), 0),
+        ("numbering", "num:7", Some(num(7)), 2),
+        ("numbering", "num:9", Some(num(9)), 2),
+        (
+            "styles",
+            "Listed",
+            Some(style("Listed", "paragraph", "<w:pPr><w:numPr><w:numId w:val=\"9\"/></w:numPr></w:pPr>")),
+            2,
+        ),
+        // The list behind both of them. The numbers read the same, but stand elsewhere.
+        ("numbering", "abstractNum:3", Some(level("%1.", 2880)), 4),
+        ("numbering", "abstractNum:3", Some(level("(%1)", 2880)), 4),
+        ("styles", "Quote", Some(style("Quote", "paragraph", "<w:basedOn w:val=\"Note\"/>")), 3),
+        ("styles", "Note", Some(style("Note", "paragraph", "<w:rPr><w:sz w:val=\"16\"/></w:rPr>")), 3),
+        ("settings", "zoom", Some("<w:zoom w:percent=\"90\"/>".into()), 0),
+        ("settings", "defaultTabStop", Some("<w:defaultTabStop w:val=\"100\"/>".into()), all),
+        ("settings", "mirrorMargins", Some("<w:mirrorMargins/>".into()), 0),
+        ("styles", "Quote", None, 3),
+    ];
+    let mut pages = first;
+    let count = steps.len();
+    for (sheet, key, xml, most) in steps {
+        d.edit(None, |e| e.define(sheet, key, xml.as_deref()).map(|_| None)).unwrap();
+        let now = e.layout(d.snapshot());
+        assert!(e.shaped <= most, "{} paragraphs shaped again for {sheet} {key}", e.shaped);
+        assert_eq!(lines(&now), lines(&lay(&d)), "after {sheet} {key}");
+        if key == "Note" && most == 0 {
+            let same = |(a, b)| std::sync::Arc::ptr_eq(a, b);
+            assert!(pages.pages.iter().zip(&now.pages).all(same), "no page is made again");
+        }
+        pages = now;
+    }
+    for n in 0..count {
+        d.undo().unwrap();
+        let now = e.layout(d.snapshot());
+        assert_eq!(lines(&now), lines(&lay(&d)), "undo {n}");
+    }
+}
+
+#[test]
 fn pages_after_a_change_are_taken_over_when_they_begin_as_before() {
     let chapter = |n: usize| p("<w:pageBreakBefore/>", &format!("{n}")) + &p("", LONG).repeat(30);
     let mut d = open(&(0..12).map(chapter).collect::<String>());

@@ -210,8 +210,10 @@ pub fn read_drawing(e: &El, snap: &Snapshot, part: &str) -> Option<Drawing> {
                 .find(|c| c.attr("Requires").is_some_and(|r| r.split_whitespace().all(|n| KNOWN.contains(&n))));
             let from = |c: &El| c.els().find_map(|k| read_drawing(k, snap, part));
             choice.and_then(from).or_else(|| e.get("mc:Fallback").and_then(from)).or_else(|| {
-                // A choice Write does not know can still tell its place and size.
-                e.els().filter(|c| c.name == "mc:Choice").find_map(from)
+                // A choice Write does not know can still tell its place and size. The one from above has
+                // had its turn: asking it again would double the work with every level.
+                let tried = |c: &El| choice.is_some_and(|t| std::ptr::eq(t, c));
+                e.els().filter(|c| c.name == "mc:Choice" && !tried(c)).find_map(from)
             })
         }
         "w:drawing" => {

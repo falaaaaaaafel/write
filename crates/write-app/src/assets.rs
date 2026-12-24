@@ -103,8 +103,23 @@ pub fn load_fonts(cx: &App) {
         std::fs::read(p).ok().map(|f| if shaky { steady(f) } else { f })
     });
     if let Err(e) = cx.text_system().add_fonts(fonts.map(Cow::Owned).collect()) {
-        eprintln!("The fonts that come with Write could not be loaded: {e}");
+        log::error!("the fonts that come with Write could not be loaded: {e:#}");
     }
+}
+
+/// What to tell the user when the fonts that come with Write are not there.
+pub(crate) fn font_problem() -> Option<SharedString> {
+    let folder = font_folder();
+    if folder.join("Carlito-Regular.ttf").is_file() {
+        return None;
+    }
+    log::error!("no fonts in {}", folder.display());
+    let text = format!(
+        "The fonts that come with Write are missing from {}, so lines and pages can end elsewhere than in \
+         Word. Install Write again to bring them back.",
+        folder.display()
+    );
+    Some(text.into())
 }
 
 #[cfg(test)]

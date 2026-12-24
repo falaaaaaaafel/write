@@ -30,13 +30,17 @@ pub use template::Paper;
 /// Why a document could not be read, written or edited.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("This file is not a Word document, or it is protected by a password.")]
+    #[error("It is not a Word document.")]
     NotDocx,
-    #[error("This file unpacks to more than Write can open safely.")]
+    #[error("It is of the kind that Word made before 2007. Save it as .docx in Word or LibreOffice first.")]
+    OldDoc,
+    #[error("It is protected by a password. Remove the password in Word or LibreOffice first.")]
+    Protected,
+    #[error("It unpacks to more than Write can open safely.")]
     TooLarge,
-    #[error("The file is damaged: {0}")]
+    #[error("It is damaged ({0}). If there is another copy of it, open that one.")]
     Xml(String),
-    #[error("The file's container is damaged: {0}")]
+    #[error("It is damaged or incomplete ({0}). If you downloaded or copied it, do that again.")]
     Zip(String),
     #[error("The document could not be changed: {0}")]
     Edit(String),

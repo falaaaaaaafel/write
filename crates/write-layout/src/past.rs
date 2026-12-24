@@ -57,11 +57,12 @@ pub(crate) struct Common {
 }
 
 impl Past {
-    /// Compares with a new version. `None` when something changed that all pages depend on.
+    /// Compares with a new version. `None` when something changed that all pages depend on. The
+    /// definitions are the same for all that was laid out, or else there is no past.
     pub fn common(&self, scene: &Scene, items: &[Item], sections: &[Section]) -> Option<Common> {
         let (was, is) = (&self.scene, scene);
         let counted = self.counts_pages && self.pages != self.done.len() as i32;
-        if counted || !Arc::ptr_eq(&was.formats, &is.formats) || self.sections.len() != sections.len() {
+        if counted || self.sections.len() != sections.len() {
             return None;
         }
         let part = |p: &Option<(Arc<_>, Arc<str>)>| p.as_ref().map(|(g, _)| Arc::as_ptr(g));

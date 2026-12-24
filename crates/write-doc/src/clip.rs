@@ -234,6 +234,9 @@ fn items_in(xml: &str) -> Result<Vec<Item>> {
 }
 
 /// Makes a copied piece fit the document it goes to.
+/// How many styles one style may build on. Reading them stops there as well.
+const MAX_CHAIN: usize = 64;
+
 struct Graft<'a, 'b> {
     to: &'a mut Editor<'b>,
     clip: &'a Clip,
@@ -241,6 +244,8 @@ struct Graft<'a, 'b> {
     here: Arc<Snapshot>,
     /// New names for what goes by another name here. `None` means that it has no place here.
     styles: HashMap<String, String>,
+    /// How many styles are being brought over that wait for one another.
+    depth: usize,
     lists: HashMap<String, String>,
     links: HashMap<String, Option<String>>,
     parts: HashMap<String, String>,
@@ -280,6 +285,7 @@ impl<'a, 'b> Graft<'a, 'b> {
             near,
             here,
             styles: HashMap::new(),
+            depth: 0,
             lists: HashMap::new(),
             links: HashMap::new(),
             parts: HashMap::new(),
@@ -424,11 +430,17 @@ impl<'a, 'b> Graft<'a, 'b> {
         self.styles.insert(id.into(), free.clone());
         new.set("w:styleId", &free);
         new.unset("w:default");
+        self.depth += 1;
         for k in ["w:basedOn", "w:next", "w:link"] {
             let Some(v) = new.get(k).and_then(El::val).map(str::to_string) else { continue };
+            if self.depth > MAX_CHAIN && !self.styles.contains_key(&v) {
+                new.kids.retain(|n| !matches!(n, Node::El(e) if e.name == k));
+                continue;
+            }
             let v = self.style(&v)?;
             new.get_mut(k).expect("found just now").set("w:val", v);
         }
+        self.depth -= 1;
         self.fit(&mut new)?;
         self.to.define("styles", &format!("style:{free}"), Some(&new.to_string()))?;
         Ok(free)
@@ -488,7 +500,13 @@ impl<'a, 'b> Graft<'a, 'b> {
             return Ok(l.clone());
         }
         let new = match self.clip.from.rel(&self.clip.part, id).cloned() {
-            Some(rel) if rel.external => Some(self.to.link_part(self.near, &rel.kind, &rel.target, true)?),
+            Some(rel) if rel.external && self.here.rel(&self.clip.part, id) == Some(&rel) => Some(id.to_string()),
+            // An address is followed when the user presses it. Other programs may ask for anything else on
+            // their own, which would tell a stranger who opens this document.
+            Some(rel) if rel.external && rel.kind == "hyperlink" => {
+                Some(self.to.link_part(self.near, &rel.kind, &rel.target, true)?)
+            }
+            Some(rel) if rel.external => None,
             // Headers belong to the pages of a document and not to a piece of its text.
             Some(rel) if matches!(rel.kind.as_str(), "header" | "footer") => {
                 let same = self.here.rel(&self.clip.part, id) == Some(&rel)

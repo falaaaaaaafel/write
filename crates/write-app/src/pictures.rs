@@ -1,14 +1,15 @@
 //! Pictures in the document, decoded in the background at the size they are shown.
 use gpui::{App, EntityId, RenderImage, Window};
-use image::{Frame, ImageReader, Limits, RgbaImage, imageops};
+use image::{Frame, RgbaImage, imageops};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    io::Cursor,
+    panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
     sync::Arc,
 };
 use write_doc::format::Edges;
+use write_session::{picture_pixels, read_picture};
 
 /// What is done to the pixels before they are drawn. Angles are in tenths of a degree, crops in
 /// thousandths, so that equal wishes compare equal.
@@ -60,7 +61,13 @@ struct Inner {
     slots: HashMap<Key, Slot>,
     sizes: HashMap<Arc<str>, Option<(u32, u32)>>,
     clock: u64,
+    /// What is to be read, and how many are being read.
+    waiting: Vec<(Key, Arc<[u8]>)>,
+    busy: usize,
 }
+
+/// How many pictures are read side by side.
+const AT_ONCE: usize = 3;
 
 type Files = dyn Fn(&str) -> Option<Arc<[u8]>>;
 
@@ -82,8 +89,7 @@ impl Pictures {
         let size = match inner.sizes.get(part) {
             Some(s) => *s,
             None => {
-                let s = (self.files)(part)
-                    .and_then(|b| ImageReader::new(Cursor::new(b)).with_guessed_format().ok()?.into_dimensions().ok());
+                let s = (self.files)(part).and_then(|b| picture_pixels(&b));
                 inner.sizes.insert(part.clone(), s);
                 s
             }
@@ -107,7 +113,8 @@ impl Pictures {
             None => {
                 let Some(bytes) = (self.files)(part) else { return Picture::Bad };
                 inner.slots.insert(key.clone(), Slot::Loading(vec![view]));
-                load(Rc::downgrade(&self.inner), key.clone(), bytes, cx);
+                inner.waiting.push((key.clone(), bytes));
+                inner.load(Rc::downgrade(&self.inner), cx);
             }
         }
         // Until then a smaller or larger one will do.
@@ -120,31 +127,46 @@ impl Pictures {
     }
 }
 
-fn load(inner: Weak<RefCell<Inner>>, key: Key, bytes: Arc<[u8]>, cx: &mut App) {
-    let (level, bake) = (key.level, key.bake.clone());
-    let work = cx.background_executor().spawn(async move { decode(&bytes, level, &bake) });
-    cx.spawn(async move |cx| {
-        let image = work.await;
-        cx.update(|cx| {
-            let Some(inner) = inner.upgrade() else { return };
-            let mut inner = inner.borrow_mut();
-            let used = inner.clock;
-            let slot = image.map_or(Slot::Bad, |i| {
-                let bytes = i.as_raw().len();
-                Slot::Ready { image: Arc::new(RenderImage::new(vec![Frame::new(i)])), bytes, used }
-            });
-            if let Some(Slot::Loading(views)) = inner.slots.insert(key, slot) {
-                views.into_iter().for_each(|v| cx.notify(v));
-            }
-            for image in inner.make_room() {
-                cx.drop_image(image, None);
-            }
-        });
-    })
-    .detach();
-}
-
 impl Inner {
+    /// Reads what waits, a few at a time, as each can take a lot of memory. What was asked for last is
+    /// most likely what is looked at now.
+    fn load(&mut self, me: Weak<RefCell<Inner>>, cx: &mut App) {
+        while self.busy < AT_ONCE
+            && let Some((key, bytes)) = self.waiting.pop()
+        {
+            self.busy += 1;
+            let (level, bake, me) = (key.level, key.bake.clone(), me.clone());
+            let work = cx
+                .background_executor()
+                .spawn(async move { catch_unwind(AssertUnwindSafe(|| decode(&bytes, level, &bake))).ok().flatten() });
+            cx.spawn(async move |cx| {
+                let image = work.await;
+                cx.update(|cx| {
+                    let Some(inner) = me.upgrade() else { return };
+                    let mut inner = inner.borrow_mut();
+                    inner.busy -= 1;
+                    inner.arrived(key, image, cx);
+                    inner.load(me, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn arrived(&mut self, key: Key, image: Option<RgbaImage>, cx: &mut App) {
+        let used = self.clock;
+        let slot = image.map_or(Slot::Bad, |i| {
+            let bytes = i.as_raw().len();
+            Slot::Ready { image: Arc::new(RenderImage::new(vec![Frame::new(i)])), bytes, used }
+        });
+        if let Some(Slot::Loading(views)) = self.slots.insert(key, slot) {
+            views.into_iter().for_each(|v| cx.notify(v));
+        }
+        for image in self.make_room() {
+            cx.drop_image(image, None);
+        }
+    }
+
     fn make_room(&mut self) -> Vec<Arc<RenderImage>> {
         let mut ready: Vec<(u64, usize, Key)> = self
             .slots
@@ -184,11 +206,7 @@ fn level(size: (u32, u32), width: f32) -> u8 {
 
 /// Reads a picture and turns it into what the window system draws: blue, green, red, alpha.
 fn decode(bytes: &[u8], level: u8, bake: &Bake) -> Option<RgbaImage> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(1 << 30);
-    reader.limits(limits);
-    let mut i = shrink(reader.decode().ok()?.into_rgba8(), 1 << level);
+    let mut i = shrink(read_picture(bytes).ok()?.into_rgba8(), 1 << level);
     if bake.flip.0 {
         imageops::flip_horizontal_in_place(&mut i);
     }

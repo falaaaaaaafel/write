@@ -25,7 +25,7 @@ use write_doc::{
     model::IdMap,
 };
 use write_layout::{Caret, Layout, Rect};
-use write_session::{Error, Motion, NewPicture, Query, Session, Unit};
+use write_session::{BadPicture, Error, Motion, NewPicture, Query, Session, Unit};
 
 /// How close to the edge of the desk the caret may come.
 const EDGE: (f32, f32) = (36.0, 28.0);
@@ -52,12 +52,24 @@ impl Source {
         match self {
             Source::Files(files) => {
                 let (good, bad): (Vec<_>, Vec<_>) = files.iter().map(|f| NewPicture::read(f)).partition(Result::is_ok);
-                let wrong = bad.into_iter().find_map(Result::err).map(|e| e.to_string().into());
+                let more = match bad.len().saturating_sub(1) {
+                    0 => String::new(),
+                    1 => " One more could not be used either.".to_string(),
+                    n => format!(" {n} more could not be used either."),
+                };
+                let wrong = bad.into_iter().find_map(Result::err).map(|e| format!("{e}{more}").into());
                 (good.into_iter().flatten().collect(), wrong)
             }
             Source::Clipboard(bytes) => match NewPicture::of(bytes) {
-                Some(p) => (vec![p], None),
-                None => (vec![], Some("The picture on the clipboard is of a kind that Write cannot read.".into())),
+                Ok(p) => (vec![p], None),
+                Err(e) => {
+                    let what = match e {
+                        BadPicture::Unknown => "is of a kind that Write cannot read",
+                        BadPicture::Damaged => "is damaged or incomplete",
+                        BadPicture::TooLarge => "has too many pixels for Write",
+                    };
+                    (vec![], Some(format!("The picture on the clipboard {what}.").into()))
+                }
             },
         }
     }
@@ -551,7 +563,8 @@ impl Desk {
                 Some(Taken::Clip(c)) => drop(self.edit(cx, |s| s.paste_text(c.text()))),
                 Some(Taken::Text(t)) => drop(self.edit(cx, |s| s.paste_text(&t))),
                 Some(Taken::Picture(p)) if *act == Act::Paste => self.bring(Source::Clipboard(p), false, cx),
-                Some(Taken::Picture(_)) | None => {}
+                Some(Taken::Picture(_)) => cx.emit(Event::Problem("There is no text on the clipboard.".into())),
+                None => cx.emit(Event::Problem("There is nothing on the clipboard that Write can paste.".into())),
             },
             Act::Menu => {
                 let at = if self.session.borrow().picture().is_some() {
@@ -575,9 +588,16 @@ impl Desk {
     /// the place of the selected picture.
     pub(crate) fn bring(&mut self, from: Source, replace: bool, cx: &mut Context<Self>) {
         let read = cx.background_spawn(async move { from.read() });
+        let place = |d: &Desk| d.session.borrow().picture().map(|p| p.at);
+        let old = place(self).filter(|_| replace);
         cx.spawn(async move |me, cx| {
             let (new, wrong) = read.await;
             let _ = me.update(cx, |d, cx| {
+                // Another picture may be selected by now, and that one is not to go.
+                if replace && place(d) != old {
+                    let text = "The picture was not changed, because it was not selected any more.";
+                    return cx.emit(Event::Problem(text.into()));
+                }
                 if let Some(first) = new.first() {
                     d.edit(cx, |s| if replace { s.replace_picture(first) } else { s.insert_pictures(&new) });
                     cx.emit(Event::Picture);
@@ -895,13 +915,13 @@ impl Desk {
     }
 
     /// The size that a picture would get, below it while its handle is pulled.
-    fn size_chip(&self) -> Option<AnyElement> {
+    fn size_chip(&self, cx: &App) -> Option<AnyElement> {
         self.grab.as_ref()?.side?;
         let (o, t) = (self.outcome()?, theme());
         let (r, k) = (self.spread.pages.get(o.page)?, self.spread.factor());
         let b = grips::extent(o.rect, self.grab.as_ref()?.picture.turn);
         let (x, y) = (r.x + b.middle().0 * k - self.scroll.0, r.y + b.bottom() * k - self.scroll.1 + 12.0);
-        let measure = Measure::with(paper_size());
+        let measure = Measure::with(paper_size(cx));
         const WIDE: f32 = 200.0;
         let chip = div()
             .debug_selector(|| "size".into())
@@ -1082,7 +1102,7 @@ impl Render for Desk {
                 .size_full(),
             )
             .children(self.chips())
-            .children(self.size_chip())
+            .children(self.size_chip(cx))
             .child(bar)
     }
 }

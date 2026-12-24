@@ -4,7 +4,7 @@
 //! Rule numbers such as ST-05 refer to `docs/riset/03-aturan-tata-letak-word.md`.
 use crate::{
     document::Snapshot,
-    model::{Group, GroupKind, IdMap, Para, Props, Story, key_of},
+    model::{Block, Group, GroupKind, IdMap, Para, Props, Story, key_of},
     numbering::{Label, Numbering},
     theme::Theme,
     xml::{El, Node},
@@ -273,7 +273,7 @@ pub struct CellText {
 
 type Map = BTreeMap<String, El>;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Style {
     ppr: Map,
     rpr: Map,
@@ -326,6 +326,47 @@ pub struct Formats {
     /// Left and right margins change places on even pages.
     pub mirrored: bool,
     pub auto_hyphenate: bool,
+}
+
+/// The definitions that are not what they were, by the names that text refers to them with.
+#[derive(Debug, Default)]
+pub struct Changed {
+    styles: Vec<Arc<str>>,
+    lists: Vec<i32>,
+}
+
+impl Changed {
+    /// Whether a paragraph may look different. It is said of too many rather than of too few.
+    pub fn in_para(&self, p: &Para) -> bool {
+        let props = |p: &Props| p.iter().any(|(k, v)| self.said(k, v));
+        props(&p.props) || p.runs.iter().any(|r| props(&r.props) || r.obj.as_ref().is_some_and(|o| self.in_xml(&o.xml)))
+    }
+
+    pub fn in_block(&self, b: &Block) -> bool {
+        match b {
+            Block::Para(p) => self.in_para(p),
+            Block::Group(g) => self.in_group(g),
+            Block::Raw(r) => self.in_xml(&r.xml),
+            Block::Section(_) => false,
+        }
+    }
+
+    pub fn in_group(&self, g: &Group) -> bool {
+        g.props.iter().any(|(k, v)| self.said(k, v)) || g.kids.iter().any(|k| self.in_block(k))
+    }
+
+    fn said(&self, key: &str, xml: &str) -> bool {
+        matches!(key, "pStyle" | "rStyle" | "tblStyle" | "rPr" | "numPr") && self.in_xml(xml)
+    }
+
+    /// A drawing can have text of its own.
+    fn in_xml(&self, xml: &str) -> bool {
+        self.styles.iter().any(|s| xml.contains(&**s)) || !self.lists.is_empty() && xml.contains("numId")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.lists.is_empty()
+    }
 }
 
 const TOGGLES: [&str; 13] = [
@@ -521,6 +562,31 @@ impl Formats {
             mirrored: on(snap.settings.get("mirrorMargins").as_ref()).unwrap_or(false),
             auto_hyphenate: on(snap.settings.get("autoHyphenation").as_ref()).unwrap_or(false),
         }
+    }
+
+    /// What text looks different with than it did with the definitions from before. `None` when that can be
+    /// all of it.
+    pub fn changed_since(&self, old: &Formats) -> Option<Changed> {
+        let all =
+            |f: &Formats| (f.default_para.clone(), f.default_table.clone(), f.mode, f.default_tab, f.auto_hyphenate);
+        if self.defaults != old.defaults || all(self) != all(old) || !Arc::ptr_eq(&self.theme, &old.theme) {
+            return None;
+        }
+        let lists = self.numbering.changed_since(&old.numbering);
+        let in_list = |s: &Style| {
+            let num = s.ppr.get("numPr").and_then(|e| e.get("w:numId")?.val()?.parse().ok());
+            num.is_some_and(|n: i32| lists.contains(&n))
+        };
+        let differs = |id: &&Arc<str>| {
+            let (a, b) = (self.styles.get(*id), old.styles.get(*id));
+            a != b || a.is_some_and(in_list)
+        };
+        let gone = old.styles.keys().filter(|id| !self.styles.contains_key(*id));
+        let styles: Vec<_> = self.styles.keys().filter(differs).chain(gone).cloned().collect();
+        let everywhere = |id: &Arc<str>| *id == self.default_para || Some(id) == self.default_table.as_ref();
+        // An id with a sign that XML writes in another way could not be found in it.
+        let odd = |id: &Arc<str>| id.is_empty() || id.contains(['&', '<', '>', '"', '\'']);
+        (!styles.iter().any(|id| everywhere(id) || odd(id))).then_some(Changed { styles, lists })
     }
 
     pub fn info(&self, id: &str) -> Option<&StyleInfo> {
@@ -919,7 +985,8 @@ impl Formats {
         let mut m = self.table_style(t).map_or_else(Map::new, |s| s.trpr.clone());
         lay(&mut m, &direct(&r.props));
         let height = m.get("trHeight").and_then(|e| Some((tw(e, "w:val")?, e.attr("w:hRule"))));
-        let count = |k: &str| m.get(k).and_then(|e| e.val()?.parse().ok()).unwrap_or(0);
+        // The number of columns decides how much memory a table takes, and a file can say anything.
+        let count = |k: &str| m.get(k).and_then(|e| e.val()?.parse().ok()).unwrap_or(0).min(1000);
         RowFormat {
             height: match height {
                 Some((h, Some("exact"))) => RowHeight::Exact(h),

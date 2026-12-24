@@ -14,12 +14,12 @@ mod session;
 mod typing;
 
 pub use caret::{Motion, Unit};
-pub use file::{Saved, Saving, with_extension};
+pub use file::{Saved, Saving, private_folder, with_extension};
 pub use find::Query;
 pub use format::{Numbers, StyleChoice};
 pub use look::{Look, Toggle};
 pub use pages::Margin;
-pub use picture_file::NewPicture;
+pub use picture_file::{BadPicture, NewPicture, picture_pixels, read_picture};
 pub use pictures::{Layer, Picture};
 pub use safety::{Lost, Safety};
-pub use session::{Error, Session, session_name};
+pub use session::{Error, Session, guarded, session_name};

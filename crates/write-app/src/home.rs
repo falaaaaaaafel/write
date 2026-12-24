@@ -562,7 +562,7 @@ impl Shell {
                 lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
             }
             Drop::Position | Drop::Wrap => picture_items(of, s),
-            Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size => self.page_items(of, s),
+            Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size => self.page_items(of, s, cx),
             Drop::Spacing => {
                 let now = look.para(|p| p.line);
                 let rows = [1.0, 1.15, 1.5, 2.0, 2.5, 3.0].map(|n: f32| {

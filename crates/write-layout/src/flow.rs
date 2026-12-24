@@ -337,7 +337,7 @@ impl<'a> Flow<'a> {
         // A last section with columns is not evened out: Word fills it column by column.
         self.end_page();
         while !self.s.carry.is_empty() {
-            let n = self.s.page.number + 1;
+            let n = self.s.page.number.saturating_add(1);
             self.start_page(n, false, Fresh::Overflow);
             self.end_page();
         }
@@ -682,7 +682,7 @@ impl<'a> Flow<'a> {
 
     fn next_page(&mut self, why: Fresh) {
         self.end_page();
-        let n = self.s.next_number.take().unwrap_or(self.s.page.number + 1);
+        let n = self.s.next_number.take().unwrap_or(self.s.page.number.saturating_add(1));
         self.start_page(n, false, why);
         self.columns_start = Some((self.s.clone(), self.done.len()));
     }
@@ -727,7 +727,8 @@ impl<'a> Flow<'a> {
             }
             Begin::NextPage | Begin::EvenPage | Begin::OddPage => {
                 self.end_page();
-                let mut number = new.number_start.or(self.s.next_number.take()).unwrap_or(self.s.page.number + 1);
+                let mut number =
+                    new.number_start.or(self.s.next_number.take()).unwrap_or(self.s.page.number.saturating_add(1));
                 self.s.next_number = None;
                 self.s.section = n;
                 let odd = number % 2 != 0;

@@ -231,7 +231,9 @@ impl Field {
     // --- The mouse ------------------------------------------------------------------------------
 
     fn at(&self, p: Point<Pixels>) -> usize {
-        self.line.as_ref().map_or(0, |(line, b)| line.closest_index_for_x(p.x - b.left() + self.shift))
+        // In an empty box the line is the hint, which has no places of its own.
+        let line = self.line.as_ref().filter(|_| !self.text.is_empty());
+        line.map_or(0, |(line, b)| line.closest_index_for_x(p.x - b.left() + self.shift).min(self.text.len()))
     }
 
     fn on_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {

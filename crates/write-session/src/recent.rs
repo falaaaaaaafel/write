@@ -1,19 +1,28 @@
 //! The files opened last, newest first. Kept as a plain list of paths.
+use crate::file::{private_folder, replace};
 use std::path::{Path, PathBuf};
 
 const MOST: usize = 12;
 
 pub struct Recent {
-    store: PathBuf,
+    /// Without a place for it, the list goes when the window does.
+    store: Option<PathBuf>,
     files: Vec<PathBuf>,
 }
 
 impl Recent {
     /// Reads the list kept in `folder`.
-    pub fn load(folder: &Path) -> Self {
-        let store = folder.join("recent.txt");
-        let files = std::fs::read_to_string(&store).unwrap_or_default().lines().map(PathBuf::from).collect();
-        Recent { store, files }
+    pub fn load(folder: Option<&Path>) -> Self {
+        let mut r = Recent { store: folder.map(|f| f.join("recent.txt")), files: vec![] };
+        r.refresh();
+        r
+    }
+
+    /// Reads the list anew, as other windows add to it too.
+    pub fn refresh(&mut self) {
+        if let Some(text) = self.store.as_ref().and_then(|s| std::fs::read_to_string(s).ok()) {
+            self.files = text.lines().map(PathBuf::from).collect();
+        }
     }
 
     /// The files that still exist.
@@ -26,13 +35,16 @@ impl Recent {
         let (Ok(path), true) = (std::path::absolute(path), path.to_str().is_some_and(|p| !p.contains('\n'))) else {
             return;
         };
+        self.refresh();
         self.files.retain(|p| *p != path);
         self.files.insert(0, path);
         self.files.truncate(MOST);
         let text: String = self.files.iter().filter_map(|p| p.to_str()).map(|p| format!("{p}\n")).collect();
         // Losing this list must never get in the way of writing.
-        let _ = self.store.parent().map_or(Ok(()), std::fs::create_dir_all);
-        let _ = std::fs::write(&self.store, text);
+        if let Some(store) = &self.store {
+            let _ = store.parent().map_or(Ok(()), private_folder);
+            let _ = replace(store, text.as_bytes(), true);
+        }
     }
 }
 
@@ -50,12 +62,14 @@ mod tests {
             p
         };
         let (a, b) = (file("a.docx"), file("b.docx"));
-        let mut r = Recent::load(&dir);
+        let mut r = Recent::load(Some(&dir));
+        let mut other = Recent::load(Some(&dir));
         r.add(&a);
-        r.add(&b);
+        // Another window adds one of its own.
+        other.add(&b);
         r.add(&a);
         r.add(&dir.join("gone.docx"));
-        let again = Recent::load(&dir);
+        let again = Recent::load(Some(&dir));
         assert_eq!(again.files().collect::<Vec<_>>(), [a.as_path(), b.as_path()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

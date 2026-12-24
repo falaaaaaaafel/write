@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Level {
     pub start: i32,
     pub format: String,
@@ -46,7 +46,7 @@ pub struct Numbering {
     nums: HashMap<i32, Num>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Num {
     list: String,
     /// Levels that this use of the list restarts at a given number (NU-02).
@@ -100,6 +100,17 @@ impl Numbering {
         out
     }
 
+    /// The lists that are not what they were, those that are new and those that are gone.
+    pub(crate) fn changed_since(&self, old: &Numbering) -> Vec<i32> {
+        let differs = |id: &&i32| {
+            let of = |n: &Self| n.nums.get(*id).map(|n| n.list.clone());
+            let levels = |n: &Self| of(n).and_then(|l| n.abstracts.get(&l).cloned());
+            self.nums.get(*id) != old.nums.get(*id) || levels(self) != levels(old)
+        };
+        let gone = old.nums.keys().filter(|id| !self.nums.contains_key(*id));
+        self.nums.keys().filter(differs).chain(gone).copied().collect()
+    }
+
     pub fn level(&self, num: i32, level: usize) -> Option<&Level> {
         let n = self.nums.get(&num)?;
         n.levels.get(&level).or_else(|| self.abstracts.get(&n.list)?.get(level)?.as_ref())
@@ -141,7 +152,8 @@ fn level(e: &El) -> Level {
     Level {
         start: val("w:start").and_then(|v| v.parse().ok()).unwrap_or(0),
         format: val("w:numFmt").unwrap_or("decimal").into(),
-        text: val("w:lvlText").unwrap_or_default().into(),
+        // Word has room for 31 characters. Every paragraph of the list gets a copy of this.
+        text: val("w:lvlText").unwrap_or_default().chars().take(255).collect(),
         suffix: match val("w:suff") {
             Some("space") => Suffix::Space,
             Some("nothing") => Suffix::Nothing,
@@ -177,7 +189,7 @@ impl Counters<'_> {
         let first_use = self.used.insert((num, at), ()).is_none();
         values[at] = match (n.starts.get(&at), values[at]) {
             (Some(s), _) if first_use => Some(*s),
-            (_, Some(v)) => Some(v + 1),
+            (_, Some(v)) => Some(v.saturating_add(1)),
             (s, None) => Some(s.copied().unwrap_or_else(|| self.numbering.level(num, at).map_or(1, |l| l.start))),
         };
         // Levels above that were never shown still count as started.
@@ -271,7 +283,10 @@ pub fn number(n: i32, format: &str) -> String {
                 'ش', 'ت', 'ث', 'خ', 'ذ', 'ض', 'ظ', 'غ',
             ];
             let set = if format == "arabicAlpha" { ALPHA } else { ABJAD };
-            usize::try_from(n - 1).ok().and_then(|i| set.get(i)).map_or_else(|| n.to_string(), char::to_string)
+            usize::try_from(n.saturating_sub(1))
+                .ok()
+                .and_then(|i| set.get(i))
+                .map_or_else(|| n.to_string(), char::to_string)
         }
         "hindiNumbers" => n
             .to_string()
@@ -279,8 +294,8 @@ pub fn number(n: i32, format: &str) -> String {
             .map(|c| c.to_digit(10).and_then(|d| char::from_u32(0x0660 + d)).unwrap_or(c))
             .collect(),
         "chicago" => {
-            let i = (n - 1).max(0) as usize;
-            ["*", "†", "‡", "§"][i % 4].repeat(i / 4 + 1)
+            let i = n.saturating_sub(1).max(0) as usize;
+            ["*", "†", "‡", "§"][i % 4].repeat((i / 4 + 1).min(20))
         }
         _ => n.to_string(),
     }
