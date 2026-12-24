@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Write
+GenericName=Word Processor
+Comment=Write and edit long documents
+Exec=write-app %F
+Icon=write-app
+Terminal=false
+Categories=Office;WordProcessor;
+Keywords=word;document;docx;text;letter;report;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.wordprocessingml.template;application/vnd.ms-word.document.macroEnabled.12;application/vnd.ms-word.template.macroEnabled.12;
+StartupWMClass=write-app

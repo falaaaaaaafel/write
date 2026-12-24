@@ -1,7 +1,7 @@
 //! Makes a PDF file of each `.docx` on standard input, one path on each line.
 //!
 //! `pdf <folder for the files, or -> [archive]`. Prints a line for each one that fails, was made slowly,
-//! or could not be made as it was wanted, and how many went well.
+//! or could not be made as it was wanted, and how many went well. A file that cannot be opened is named too.
 use std::{
     io::BufRead,
     path::{Path, PathBuf},
@@ -20,9 +20,15 @@ fn main() {
     let archive = args.get(1).is_some_and(|a| a == "archive");
     let files: Vec<String> = std::io::stdin().lock().lines().map_while(Result::ok).collect();
     let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
-    let (next, good, bad) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(0));
+    let (next, good, closed, bad) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(0));
     let one = |n: usize, file: &str, fonts: Fonts| {
-        let Ok(s) = Session::open(Path::new(file), fonts) else { return };
+        let s = match Session::open(Path::new(file), fonts) {
+            Ok(s) => s,
+            Err(e) => {
+                closed.fetch_add(1, Relaxed);
+                return println!("NOT OPENED {file}: {e}");
+            }
+        };
         let begun = Instant::now();
         let wishes = PdfWishes { archive, ..Default::default() };
         let made = match s.pdf(wishes).make() {
@@ -55,5 +61,5 @@ fn main() {
             });
         }
     });
-    println!("{} good, {} bad", good.into_inner(), bad.into_inner().unwrap());
+    println!("{} good, {} bad, {} not opened", good.into_inner(), bad.into_inner().unwrap(), closed.into_inner());
 }

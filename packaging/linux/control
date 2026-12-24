@@ -1,0 +1,15 @@
+Package: write-app
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: The Write authors <falaaaaaaafel@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= @LIBC@), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libvulkan1
+Recommends: mesa-vulkan-drivers, xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-backend, xdg-utils
+Section: editors
+Priority: optional
+Homepage: https://github.com/falaaaaaaafel/write
+Description: word processor for long documents
+ Write opens and saves Word documents (.docx), keeps the ribbon that people
+ already know, and shows the parts of a document that are usually hidden:
+ where sections begin, what a picture hangs from, and which headers belong
+ together. What it does not know yet stays in the file as it was.

@@ -35,6 +35,7 @@ jobs:
           key: ${{ runner.os }}-2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
       - run: cargo fmt --all --check
+      - run: packaging/linux/test-install.sh
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
       # Dates, papers and numbers must not depend on where the tests run. With `-p write-app` the libraries

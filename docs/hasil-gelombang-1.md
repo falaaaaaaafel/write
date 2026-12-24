@@ -7,12 +7,12 @@ Diukur pada 24 Desember 2026, sesudah tahap 7. Rencananya ada di [gelombang-1.md
 | Syarat | Hasil |
 |---|---|
 | Simpan ulang tanpa kehilangan isi: 100% file uji | **Lolos.** 10.453 dari 10.453 dokumen Word yang utuh. Dari 10.573 berkas, 89 ternyata bukan dokumen Word dan 31 memang rusak ([daftarnya](riset/berkas-rusak.txt)) |
-| Gagal buka atau macet: 0 | **Lolos.** Tidak ada, juga saat 10.427 dokumen diekspor ke PDF |
+| Gagal buka atau macet: 0 | **Lolos.** Tidak ada, juga saat ke-10.453 dokumen itu diekspor ke PDF |
 | Setiap perintah di ribbon punya uji yang menjalankannya dan memeriksa `.docx` hasilnya | **Lolos.** `crates/write-app/tests/ribbon.rs` gagal bila ada tombol yang belum diuji |
-| Mengetik di dokumen 200 halaman: di bawah 50 ms per ketikan | **Lolos.** 15 sampai 19 ms pada 248 halaman; 32 sampai 40 ms bila pembaca layar aktif |
+| Mengetik di dokumen 200 halaman: di bawah 50 ms per ketikan | **Lolos.** Nilai tengahnya 15 sampai 19 ms pada 248 halaman, dan 32 sampai 40 ms bila pembaca layar aktif. Yang paling lambat 63 ms |
 | Kecocokan halaman dengan Word: diukur dan ditulis apa adanya | Di bawah ini |
 
-Kecepatan diukur di mesin virtual dengan 4 inti dan versi teroptimasi. Angkanya nilai tengah dari 45 ketikan; ketikan paling lambat mencapai 63 ms.
+Kecepatan diukur di mesin virtual dengan 4 inti dan versi teroptimasi. Nilai tengahnya dari 45 ketikan.
 
 ## Kecocokan dengan Word
 

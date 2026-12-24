@@ -1,0 +1,23 @@
+# For Arch and what comes from it, such as CachyOS and EndeavourOS. Keep it next to the archive, and run: makepkg -sif
+pkgname=write-app
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Word processor for long documents that opens and saves .docx"
+arch=(x86_64)
+url="https://github.com/falaaaaaaafel/write"
+license=(GPL-3.0-or-later)
+depends=(glibc gcc-libs libxcb libxkbcommon libxkbcommon-x11 wayland libglvnd vulkan-icd-loader hicolor-icon-theme)
+optdepends=("xdg-utils: open exported PDF files"
+            "xdg-desktop-portal: choose files, and follow the settings of the desktop"
+            "xdg-desktop-portal-impl: the part of it that belongs to the desktop")
+source=("$pkgname-$pkgver-linux-x86_64.tar.gz")
+sha256sums=(@SHA256@)
+# It is stripped, and nothing in it should change.
+options=(!strip !debug)
+
+package() {
+    cd "$pkgname-$pkgver-linux-x86_64"
+    mkdir -p "$pkgdir/usr"
+    cp -r bin share "$pkgdir/usr/"
+    install -Dm644 share/doc/write-app/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

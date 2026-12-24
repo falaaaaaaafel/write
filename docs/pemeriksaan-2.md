@@ -1,4 +1,4 @@
-# Pemeriksaan 2: ekspor PDF, lapisan struktur, gambar, dan pergantian halaman
+# Pemeriksaan 2: ekspor PDF, lapisan struktur, gambar, pergantian halaman, dan paket
 
 Dilakukan setelah tahap 6. Dua pemeriksa terpisah membaca ekspor PDF, satu untuk aturan kode dan satu untuk janji fiturnya; satu pemeriksa menjalankan lapisan struktur dengan dokumen buatan sendiri. Setiap perbaikan diawali uji yang gagal di kode lama.
 
@@ -73,8 +73,23 @@ Dua pemeriksa membaca pekerjaan ini. Yang kedua menata sekitar 7.000 dokumen aca
 | Rantai judul yang lebih panjang dari satu halaman terputus di sembarang tempat | Setiap judul tetap bersama paragraf sesudahnya |
 | Paragraf terakhir di sel mengabaikan jarak sesudahnya | Dihitung, seperti di Word |
 
+## Paket Linux
+
+`packaging/linux/try.sh` memasang paketnya di Ubuntu yang kosong, membuka dokumen contoh, mengetik, menyimpan, memeriksa gambar jendela dan isi berkasnya, lalu mencopotnya. `.deb` dan arsipnya lolos di Ubuntu 24.04, dan di 22.04 lewat OpenGL; paket Arch lolos di Ubuntu 24.04 dengan `makepkg` dan `pacman`, tetapi belum dicoba di Arch sungguhan.
+
+| Temuan | Sekarang |
+| --- | --- |
+| Di Ubuntu 22.04 tanpa kartu grafis jendelanya hitam, dan ujinya tetap lolos | Ujinya gagal bila jendela gelap. Penyebabnya GPUI 0.3.0 bersama Vulkan perangkat lunak Mesa 23.2: jendela kosong 30 baris pun hitam. Jalan keluarnya ada di README |
+| Pemasang mengganti `~/.local/share` bila itu tautan, dan mengubah izin folder yang sudah ada | Berkas dipasang satu per satu; folder yang ada tidak disentuh |
+| `sh install.sh` yang kedua gagal, begitu pula `PREFIX` yang relatif atau berisi `&` dan `\|` | Bisa diulang; `PREFIX` yang relatif berfungsi, yang tidak mungkin ditolak sebelum menulis apa pun. Diuji di `test-install.sh` |
+| Program memuat alamat folder tempat ia dibuat | Tidak lagi, dan `package.sh` berhenti bila itu terjadi |
+| Lisensi beberapa pustaka terlewat, dan dua versi pustaka yang sama tertukar | Dicari sampai ke subfolder, per versi |
+| `.deb` tidak menyertakan bagian portal yang menampilkan dialog berkas | Disarankan kepada `apt` |
+
 ## Belum
 
+- Ukuran huruf yang diatur di desktop belum diikuti. Skala layar sudah.
+- Paket hanya dicoba tanpa kartu grafis sungguhan, dan baru dibuat untuk x86_64. Di glibc sebelum 2.39, membuka aplikasi dari terminal memunculkan satu baris peringatan yang tidak berpengaruh.
 - Teks header tidak melipat di samping bingkai atau tabel mengambang di header, dan teks isi tidak turun di bawah bingkai header yang tinggi.
 - Tinggi garis pemisah catatan kaki memakai satu nilai tetap. Paragraf dengan catatan kaki tidak ikut dibelah untuk menjaga judul bersama isinya.
 - Sekelompok sel gabungan yang lebih tinggi dari satu halaman, di dalam tabel bersarang, terbelah tanpa menyambung isinya.

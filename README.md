@@ -13,6 +13,35 @@ Try it (Linux, with [Rust](https://rustup.rs) and the headers of `fontconfig`, `
 cargo run --release -p write-app -- samples/coastal-restoration-handbook.docx
 ```
 
+## Installing
+
+`packaging/linux/package.sh` makes packages in `target/packages`, in about ten minutes. They need glibc 2.35 or later
+(Ubuntu 22.04, Debian 12, Fedora 36) and a graphics driver with Vulkan or OpenGL. On a computer
+without a graphics card, such as a virtual machine, the window stays black with Mesa 23.2 (Ubuntu 22.04). Start it as
+`VK_ICD_FILENAMES=/none write-app` there.
+
+On Arch and what comes from it, such as CachyOS:
+
+```bash
+cd target/packages && makepkg -sif
+```
+
+On Debian, Ubuntu and what comes from them:
+
+```bash
+sudo apt install ./target/packages/write-app_*.deb
+```
+
+Anywhere else, for one user, without `sudo`. `install.sh --remove` takes it away again:
+
+```bash
+tar xf target/packages/write-app-0.1.0-linux-x86_64.tar.gz && ./write-app-0.1.0-linux-x86_64/install.sh
+```
+
+`packaging/linux/try.sh` tries all of them in a clean Ubuntu, with Docker.
+
+## More
+
 - Decisions so far: [docs/keputusan.md](docs/keputusan.md) (Indonesian)
 - First milestone: [docs/gelombang-1.md](docs/gelombang-1.md), and [how it did](docs/hasil-gelombang-1.md) (Indonesian)
 - Research: [docs/riset](docs/riset) (Indonesian)

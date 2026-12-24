@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- icons/*.png are pictures of this one, and up to 32 pixels of write-app-small.svg, which has less in it. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6d9bff"/>
+      <stop offset="1" stop-color="#2f56dc"/>
+    </linearGradient>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eef2ff"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#10257a" flood-opacity=".38"/>
+    </filter>
+  </defs>
+  <!-- A page with three sections, each with the colour that Write gives it. -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#tile)"/>
+  <rect x="121" y="72" width="270" height="368" rx="34" fill="url(#sheet)" filter="url(#soft)"/>
+  <g stroke-linecap="round" fill="none">
+    <g stroke-width="19">
+      <path d="M160 123V183" stroke="#3b6cf0"/>
+      <path d="M160 228V288" stroke="#22a565"/>
+      <path d="M160 333V393" stroke="#f08a24"/>
+    </g>
+    <path d="M200 122H312" stroke="#33447f" stroke-width="19"/>
+    <path d="M200 153H352M200 184H334M200 227H352M200 258H352M200 289H292M200 332H352M200 363H352M200 394H262" stroke="#8b99c4" stroke-width="16"/>
+  </g>
+</svg>

@@ -59,9 +59,12 @@ pub fn font_folder() -> PathBuf {
     if let Some(p) = std::env::var_os("WRITE_FONTS") {
         return p.into();
     }
-    let installed =
-        std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("share/write-app/fonts")));
-    installed.filter(|p| p.is_dir()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"))
+    let program = std::env::current_exe().unwrap_or_default();
+    let installed = program.ancestors().nth(2).map(|p| p.join("share/write-app/fonts"));
+    // While it is being developed. Where it was built must not be in the program.
+    let run_by_cargo = std::env::var_os("CARGO_MANIFEST_DIR").map(|p| Path::new(&p).join("../../assets/fonts"));
+    let built = program.ancestors().map(|p| p.join("assets/fonts"));
+    installed.into_iter().chain(run_by_cargo).chain(built).find(|p| p.is_dir()).unwrap_or_default()
 }
 
 /// The window system runs the hinting of this font wrongly: full stops land up to a pixel too high.
