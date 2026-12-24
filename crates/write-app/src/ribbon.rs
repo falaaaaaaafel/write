@@ -19,6 +19,7 @@ impl Shell {
             Tab::Insert => self.insert_tab(cx),
             Tab::Layout => self.layout_tab(cx),
             Tab::Margin => self.margin_tab(cx),
+            Tab::Picture => self.picture_tab(cx),
             Tab::View => self.view_tab(cx),
         };
         div()

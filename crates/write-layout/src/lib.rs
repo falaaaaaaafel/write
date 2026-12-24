@@ -15,7 +15,8 @@ mod table;
 
 pub use engine::Engine;
 pub use flow::readable;
-pub use page::{Area, Caret, Layout, LineAt, Page, Placed, What};
+pub use object::Rect;
+pub use page::{Area, Caret, DrawingAt, Layout, LineAt, Origin, Page, Placed, What};
 
 use std::sync::Arc;
 use write_doc::Snapshot;

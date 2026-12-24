@@ -25,7 +25,8 @@ icons! {
     "magnifying-glass-duo" "swap-duo" "arrow-line-up-duo" "arrow-line-down-duo" "paint-brush-duo"
     "page-header-duo" "page-footer-duo" "page-number-duo" "page-margins-duo" "page-turn-duo" "page-size-duo"
     "page-break-duo" "x-circle-duo" "arrow-circle-left-duo" "arrow-circle-right-duo" "sliders-horizontal-duo"
-    "hash-duo" "trash-duo"
+    "hash-duo" "trash-duo" "image-duo" "images-duo" "arrow-counter-clockwise-duo" "subtitles-duo"
+    "picture-in-picture-duo" "arrows-vertical-duo" "wrap-text-duo" "bring-forward-duo" "send-backward-duo"
 }
 
 /// Whether there is an icon with this name.

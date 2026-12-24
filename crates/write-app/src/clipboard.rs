@@ -1,5 +1,5 @@
 //! The clipboard. Other programs get plain text. Between documents of Write everything is kept.
-use gpui::{App, ClipboardItem, Global};
+use gpui::{App, ClipboardEntry, ClipboardItem, Global};
 use std::{
     rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
@@ -17,6 +17,8 @@ impl Global for Shelf {}
 pub enum Taken {
     Clip(Rc<Clip>),
     Text(String),
+    /// The bytes of a picture file.
+    Picture(Vec<u8>),
 }
 
 pub fn put(clip: Clip, cx: &mut App) {
@@ -29,8 +31,14 @@ pub fn put(clip: Clip, cx: &mut App) {
 pub fn take(cx: &App) -> Option<Taken> {
     let item = cx.read_from_clipboard()?;
     let shelf = cx.try_global::<Shelf>().filter(|s| item.metadata() == Some(&s.mark));
-    match shelf {
-        Some(s) => Some(Taken::Clip(s.clip.clone())),
-        None => item.text().filter(|t| !t.is_empty()).map(Taken::Text),
+    if let Some(s) = shelf {
+        return Some(Taken::Clip(s.clip.clone()));
     }
+    if let Some(text) = item.text().filter(|t| !t.is_empty()) {
+        return Some(Taken::Text(text));
+    }
+    item.into_entries().find_map(|e| match e {
+        ClipboardEntry::Image(i) => Some(Taken::Picture(i.bytes)),
+        _ => None,
+    })
 }

@@ -79,3 +79,29 @@ pub fn saved(s: &Session) -> String {
     let body = &xml[xml.find("<w:body>").unwrap() + 8..xml.rfind("<w:sectPr").unwrap()];
     body.replace("w:", "").replace(" xml:space=\"preserve\"", "")
 }
+
+/// A picture file. Without a word about its size, 96 pixels are an inch.
+pub fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(w, h).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// Two rows with two cells each.
+pub fn table() -> String {
+    let cell = |t: &str| {
+        format!(
+            "<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>",
+            t.split('/').map(p).collect::<String>()
+        )
+    };
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b));
+    let grid = "<w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>";
+    format!(
+        "{}<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/></w:tblPr>{grid}{}{}</w:tbl>{}",
+        p("before"),
+        row("a1", "b1/b1 too"),
+        row("a2", "b2"),
+        p("after")
+    )
+}

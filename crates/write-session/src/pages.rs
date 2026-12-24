@@ -161,6 +161,7 @@ impl Session {
         if !self.can_break() {
             return Ok(());
         }
+        self.let_go();
         let formats = self.layout().formats.clone();
         self.change(|e, mut at| {
             for _ in 0..times {
@@ -364,6 +365,7 @@ impl Session {
             true => l.pages.len().to_string(),
             false => l.pages.get(self.near).map_or("1".into(), |p| p.label.clone()),
         };
+        self.let_go();
         self.change(|e, at| e.insert_field(at, if total { "NUMPAGES" } else { "PAGE" }, &shown, None))
     }
 

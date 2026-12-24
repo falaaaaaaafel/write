@@ -106,6 +106,29 @@ pub struct LineAt {
     pub height: f32,
 }
 
+/// A drawing on a page, with all of its parts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawingAt {
+    pub page: usize,
+    /// Before it is turned.
+    pub rect: Rect,
+    /// Clockwise, in degrees.
+    pub turn: f32,
+    pub anchored: bool,
+}
+
+/// Where a paragraph begins on a page: the top left corner and width of its column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Origin {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+/// How far beside a thin drawing, such as a line, a point still counts as being on it.
+const SLACK: f32 = 3.0;
+
 impl Layout {
     pub(crate) fn new(
         pages: Vec<Arc<Page>>,
@@ -245,6 +268,74 @@ impl Layout {
             }
         }
         best.map(|(_, id, at, end)| (id, at, end))
+    }
+
+    /// Where a paragraph begins. One that shows more than once counts where it is on the page `near`.
+    pub fn origin(&self, id: NodeId, near: usize) -> Option<Origin> {
+        let place = *self.places(id, near).first()?;
+        let (para, _, x, y) = self.text(place);
+        Some(Origin { page: place.0, x, y, width: para.width })
+    }
+
+    /// Where the drawing at character `at` of a paragraph shows. One that shows more than once, such
+    /// as in a header, counts where it is on the page `near`.
+    pub fn drawing(&self, id: NodeId, at: usize, near: usize) -> Option<DrawingAt> {
+        let on = |page: usize| -> Option<DrawingAt> {
+            let mut found: Option<DrawingAt> = None;
+            for item in &self.pages.get(page)?.items {
+                let What::Art { rect, art, owner, anchored } = &item.what else { continue };
+                if *owner != (id, at as u32) {
+                    continue;
+                }
+                let turn = match &**art {
+                    Art::Image { turn, .. } => *turn,
+                    Art::Shape(s) => s.turn,
+                    _ => 0.0,
+                };
+                found = Some(match found {
+                    // The parts of a group are drawn one by one.
+                    Some(f) => DrawingAt { rect: f.rect.around(rect), turn: 0.0, ..f },
+                    None => DrawingAt { page, rect: *rect, turn, anchored: *anchored },
+                });
+            }
+            found
+        };
+        let pages = self.index.get(&id)?.iter().map(|p| p.0);
+        on(near).or_else(|| pages.clone().find_map(on))
+    }
+
+    /// The drawing at a point on a page: its paragraph and the character there. One behind the text
+    /// counts only where there is no text.
+    pub fn drawing_under(&self, page: usize, x: f32, y: f32, areas: &[Area]) -> Option<(NodeId, usize)> {
+        let items = &self.pages.get(page)?.items;
+        let on_text = |item: &Placed| match &item.what {
+            What::Text { para, lines, x: px, y: py } => lines.clone().any(|n| {
+                let l = &para.lines[n];
+                y >= py + l.top
+                    && y < py + l.top + l.height
+                    && para.spans(n, &l.chars).iter().any(|(a, z)| x >= px + a && x < px + z)
+            }),
+            _ => false,
+        };
+        for item in items.iter().rev().filter(|i| areas.contains(&i.area)) {
+            match &item.what {
+                What::Art { rect, art, owner, .. } => {
+                    let turn = match &**art {
+                        Art::Image { turn, .. } => *turn,
+                        Art::Shape(s) => s.turn,
+                        _ => 0.0,
+                    };
+                    let (x, y) = rect.turned_back(turn, x, y);
+                    let (sx, sy) = ((SLACK - rect.w / 2.0).max(0.0), (SLACK - rect.h / 2.0).max(0.0));
+                    if Rect::new(rect.x - sx, rect.y - sy, rect.w + 2.0 * sx, rect.h + 2.0 * sy).contains(x, y) {
+                        return Some((owner.0, owner.1 as usize));
+                    }
+                }
+                _ if on_text(item) => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Rectangles that cover characters `range` of a paragraph, by page.

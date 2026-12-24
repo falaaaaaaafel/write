@@ -598,9 +598,18 @@ impl Editor<'_> {
         let part = self.doc.part_of(near).ok_or_else(|| Error::Edit("the document has no such place".into()))?;
         let folder = part.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
         self.doc.change_package(|p| {
-            let name = p.add_part(&format!("{folder}media/image"), ext, content_type, data)?;
+            // The same picture twice is one file.
+            let name = match p.find(&data).filter(|n| n.ends_with(&format!(".{ext}"))) {
+                Some(n) => n.to_string(),
+                None => p.add_part(&format!("{folder}media/image"), ext, content_type, data)?,
+            };
             p.add_rel(&part, "image", &name, false)
         })
+    }
+
+    /// Whether the file is of the strict kind, which has names of its own for many things.
+    pub(crate) fn is_strict(&self, near: NodeId) -> bool {
+        self.doc.head_of(near).is_some_and(|h| h.contains("http://purl.oclc.org/ooxml/"))
     }
 
     /// Stores a web address and returns the link id to use from the story that holds `near`.
@@ -620,7 +629,7 @@ impl Editor<'_> {
 /// The formatting that text typed at `at` takes on: that of the text before it, else after it,
 /// else that of the paragraph mark.
 pub fn typing_props(p: &Para, at: usize) -> Props {
-    let wide = |r: &Run| r.obj.as_ref().is_none_or(|o| o.kind == ObjKind::InRun);
+    let wide = |r: &Run| r.obj.as_ref().is_none_or(Obj::is_letter);
     let mut left_link = false;
     let mut before = None;
     for (_, r) in p.spans().take_while(|(s, _)| *s < at) {

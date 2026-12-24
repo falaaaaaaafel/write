@@ -99,6 +99,11 @@ impl Obj {
             ObjKind::Close => None,
         }
     }
+    /// Whether this takes up room in the text like a letter. Bookmarks and the like do not, and
+    /// neither does a picture that has a place of its own on the page.
+    pub fn is_letter(&self) -> bool {
+        self.kind == ObjKind::InRun && !self.xml.contains("<wp:anchor") && !self.xml.contains("position:absolute")
+    }
     /// The name of the element this object is or opens.
     pub fn name(&self) -> &str {
         let s = self.xml.trim_start_matches(['<', '/']);

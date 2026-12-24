@@ -329,7 +329,9 @@ impl Engine {
                 if let Some(l) = scene.labels.get(&p.id) {
                     labels.push((p.id, l.clone()));
                 }
-                let seen = self.paras.get(&(p.id, i32::MIN)).or_else(|| self.paras.get(&(p.id, at.values.page)));
+                // The other one may be from before a page number was put in or taken out.
+                let keys = [(p.id, i32::MIN), (p.id, at.values.page)];
+                let seen = keys.iter().filter_map(|k| self.paras.get(k)).find(|e| Arc::ptr_eq(&e.para, p));
                 if let Some(e) = seen {
                     paged |= e.values.is_some();
                     let notes =

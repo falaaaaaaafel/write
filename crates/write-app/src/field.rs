@@ -214,7 +214,7 @@ impl Field {
                 let text = match clipboard::take(cx) {
                     Some(Taken::Clip(c)) => c.text().to_string(),
                     Some(Taken::Text(t)) => t,
-                    None => return,
+                    Some(Taken::Picture(_)) | None => return,
                 };
                 self.put(self.chosen(), text.trim_end_matches('\n'), cx);
             }

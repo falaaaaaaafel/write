@@ -183,7 +183,7 @@ impl Shell {
         .detach();
     }
 
-    fn no_chooser(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn no_chooser(&mut self, cx: &mut Context<Self>) {
         self.problem = Some(
             "The window for choosing a file could not be shown. This needs a desktop portal, \
              such as xdg-desktop-portal-kde or xdg-desktop-portal-gtk."

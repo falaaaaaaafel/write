@@ -276,6 +276,9 @@ impl Session {
             let at = if motion == Motion::Left { from } else { to };
             return self.stand(at, at, false);
         }
+        if !extend {
+            self.let_go();
+        }
         let (goal, near) = (self.goal, self.near);
         let Some((to, at_end)) = self.target(motion) else { return };
         self.stand(if extend { self.selection.anchor } else { to }, to, at_end);
@@ -287,7 +290,11 @@ impl Session {
     /// Selects from `anchor` to `head`.
     pub(crate) fn stand(&mut self, anchor: Pos, head: Pos, at_end: bool) {
         // With nothing to see between them, nothing is selected.
-        let same = anchor != head && anchor.para == head.para && self.snap(anchor) == self.snap(head);
+        let first = if anchor.at < head.at { anchor } else { head };
+        let same = anchor != head
+            && anchor.para == head.para
+            && self.snap(anchor) == self.snap(head)
+            && !(anchor.at.abs_diff(head.at) == 1 && self.floats(first));
         let anchor = if same { head } else { anchor };
         self.selection = Selection { anchor, head };
         self.at_end = at_end;
@@ -448,7 +455,7 @@ impl Session {
     }
 
     /// Where in the text a point on a page is, or in the header or footer that is being written.
-    fn under(&self, page: usize, x: f32, y: f32) -> Option<(Pos, bool)> {
+    pub(crate) fn under(&self, page: usize, x: f32, y: f32) -> Option<(Pos, bool)> {
         let (page, areas): (usize, &[Area]) = match self.margin() {
             Some(m) => (m.page, if m.footer { &[Area::Footer] } else { &[Area::Header] }),
             None => (page, &[Area::Body, Area::Note]),
@@ -509,6 +516,11 @@ impl Session {
     pub fn press(&mut self, page: usize, x: f32, y: f32, unit: Unit, extend: bool) -> Result<(), Error> {
         self.doc.break_typing();
         self.grab = None;
+        if !extend && let Some(at) = self.picture_under(page, x, y) {
+            self.near = page;
+            self.take_picture(at);
+            return Ok(());
+        }
         let twice = unit == Unit::Word;
         let mut unit = unit;
         match (self.margin(), self.margin_at(page, y)) {

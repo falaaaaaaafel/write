@@ -2,10 +2,10 @@
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 use write_doc::{
-    CharChange, Document, PageChange, ParaChange, Pos, format::*, lists::ListKind, model::*, theme::Paint,
+    CharChange, Document, PageChange, ParaChange, Pos, Wrapping, format::*, lists::ListKind, model::*, theme::Paint,
 };
-use write_layout::{Engine, Layout, What};
-use write_session::{Error, Look, Motion, Motion::*, Query, Safety, Session, Unit, with_extension};
+use write_layout::{Engine, Layout, Rect, What};
+use write_session::{Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Session, Unit, with_extension};
 
 mod util;
 use util::*;
@@ -113,24 +113,6 @@ fn lines_keep_the_column_and_both_ends_of_a_wrapped_line() {
         s.go(Up, false);
     }
     assert_eq!(s.selection().head, Pos { para: s.snapshot().body().paras()[0].id, at: 10 });
-}
-
-fn table() -> String {
-    let cell = |t: &str| {
-        format!(
-            "<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>",
-            t.split('/').map(p).collect::<String>()
-        )
-    };
-    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b));
-    let grid = "<w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>";
-    format!(
-        "{}<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/></w:tblPr>{grid}{}{}</w:tbl>{}",
-        p("before"),
-        row("a1", "b1/b1 too"),
-        row("a2", "b2"),
-        p("after")
-    )
 }
 
 #[test]
@@ -522,6 +504,24 @@ enum Op {
     Numbers(bool, Align),
     Number(bool),
     NoNumbers,
+    Insert(bool),
+    Take(usize),
+    Picture(Change),
+}
+
+/// What is done with a picture.
+#[derive(Clone, Debug)]
+enum Change {
+    Wrap(Wrapping),
+    Size(f32),
+    Fit(f32, f32, f32, f32),
+    Drop(usize, f32, f32),
+    Nudge(Motion),
+    Spot(Align, VAlign),
+    Layer(Layer),
+    Alt(String),
+    Replace,
+    Reset,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -571,7 +571,24 @@ fn op() -> impl Strategy<Value = Op> {
         (0..7usize).prop_map(|n| Some(ListKind::number(n))),
         (0..3usize).prop_map(|n| Some(ListKind::Outline(n))),
     ];
+    let far = || -50.0f32..700.0;
+    let wraps = vec![Wrapping::Inline, Wrapping::Square, Wrapping::TopBottom, Wrapping::Behind, Wrapping::InFront];
+    let picture = prop_oneof![
+        4 => prop::sample::select(wraps).prop_map(Change::Wrap),
+        1 => (0.0f32..700.0).prop_map(Change::Size),
+        1 => (far(), far(), 0.0f32..300.0, 0.0f32..300.0).prop_map(|(x, y, w, h)| Change::Fit(x, y, w, h)),
+        3 => (0..3usize, far(), far()).prop_map(|(p, x, y)| Change::Drop(p, x, y)),
+        1 => motion.clone().prop_map(Change::Nudge),
+        1 => (side.clone(), prop::sample::select(vec![VAlign::Top, VAlign::Bottom])).prop_map(|(a, v)| Change::Spot(a, v)),
+        1 => prop::sample::select(vec![Layer::Forward, Layer::Front, Layer::Backward, Layer::Back]).prop_map(Change::Layer),
+        1 => "[a-z<&\" ]{0,5}".prop_map(Change::Alt),
+        1 => Just(Change::Replace),
+        1 => Just(Change::Reset),
+    ];
     prop_oneof![
+        2 => on().prop_map(Op::Insert),
+        2 => any::<usize>().prop_map(Op::Take),
+        5 => picture.prop_map(Op::Picture),
         2 => (on(), pages).prop_map(|(b, c)| Op::Pages(b, c)),
         2 => (0..4usize, on()).prop_map(|(p, f)| Op::Margin(p, f)),
         2 => Just(Op::Leave),
@@ -610,6 +627,10 @@ fn mixed() -> String {
     link.to_string() + &table() + item + &p(&"some words to wrap ".repeat(12)) + page + "<w:p/>"
 }
 
+fn picture(wide: bool) -> NewPicture {
+    NewPicture::of(if wide { png_bytes(900, 90) } else { png_bytes(60, 80) }).unwrap()
+}
+
 /// `CASES=5000` looks harder than there is time for on every run.
 fn config() -> ProptestConfig {
     let cases = std::env::var("CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(60);
@@ -629,6 +650,28 @@ fn took(look: &Look, c: &CharChange) -> bool {
         CharChange::Highlight(h) => look.letter(|f| f.highlight.is_some()) == Some(h.is_some()),
         _ => true,
     }
+}
+
+/// A letter that its own font does not have comes from the same other font, whatever was drawn before.
+#[test]
+fn borrowed_letters() {
+    let mut s = open("<w:p/>");
+    s.format(&CharChange::Font("Georgia".into())).unwrap();
+    s.input("אx").unwrap();
+    assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
+}
+
+/// A page number that is put in a table goes along when the numbers begin somewhere else.
+#[test]
+fn page_numbers_in_tables() {
+    let mut s = open(&table());
+    s.go(Down, false);
+    assert!(see(&s).contains("|a1"));
+    s.number_here(false).unwrap();
+    s.change_pages(false, &[PageChange::Numbers("upperRoman".into(), Some(2))]).unwrap();
+    s.change_pages(false, &[PageChange::HeaderFrom(0.0)]).unwrap();
+    s.undo().unwrap();
+    assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
 }
 
 proptest! {
@@ -662,7 +705,9 @@ proptest! {
                 Op::Click(x, y, u, e) => s.press(0, x, y, u, e).unwrap(),
                 Op::Letters(c) => {
                     s.format(&c).unwrap();
-                    prop_assert!(took(&s.look(), &c), "{} is not to be seen: {}", what, see(&s));
+                    // A picture beside the text has no letters.
+                    let beside = s.picture().is_some_and(|p| p.floats);
+                    prop_assert!(beside || took(&s.look(), &c), "{} is not to be seen: {}", what, see(&s));
                 }
                 Op::Paras(c) => {
                     let deeper = matches!(c, ParaChange::Deeper(_));
@@ -717,6 +762,36 @@ proptest! {
                     s.remove_numbers().unwrap();
                     prop_assert!(!s.has_numbers());
                 }
+                Op::Insert(wide) => {
+                    s.insert_pictures(&[picture(wide)]).unwrap();
+                    prop_assert!(s.picture().is_some(), "the new picture is selected: {}", see(&s));
+                }
+                Op::Take(n) => {
+                    let all: Vec<Pos> = s.snapshot().body().paras().iter().flat_map(|p| {
+                        let at = p.text.char_indices().map(|c| c.1).enumerate().filter(|c| c.1 == OBJECT);
+                        at.map(|(at, _)| Pos { para: p.id, at }).collect::<Vec<_>>()
+                    }).filter(|at| s.layout().drawing(at.para, at.at, 0).is_some()).collect();
+                    if !all.is_empty() {
+                        s.take_picture(all[n % all.len()]);
+                        prop_assert!(s.picture().is_some(), "{} is not selected: {}", n % all.len(), see(&s));
+                    }
+                }
+                Op::Picture(c) => {
+                    let was = s.picture();
+                    match c {
+                        Change::Wrap(w) => s.wrap_picture(w).unwrap(),
+                        Change::Size(w) => s.size_picture(Some(w), None).unwrap(),
+                        Change::Fit(x, y, w, h) => s.fit_picture(Rect::new(x, y, w, h)).unwrap(),
+                        Change::Drop(page, x, y) => s.drop_picture(page, x, y, (3.0, 3.0)).unwrap(),
+                        Change::Nudge(m) => { s.nudge_picture(m).unwrap(); }
+                        Change::Spot(a, v) => s.spot_picture(a, v).unwrap(),
+                        Change::Layer(l) => s.layer_picture(l).unwrap(),
+                        Change::Alt(t) => s.describe_picture(&t).unwrap(),
+                        Change::Replace => s.replace_picture(&picture(false)).unwrap(),
+                        Change::Reset => s.reset_picture().unwrap(),
+                    }
+                    prop_assert_eq!(was.is_some(), s.picture().is_some(), "{} keeps it: {}", what, see(&s));
+                }
                 Op::Replace(text, with) => {
                     s.replace_all(&Query { text, case: true, whole: false }, &with).unwrap();
                 }
@@ -728,6 +803,10 @@ proptest! {
         // What was laid out change by change is the same as when it is done at once.
         prop_assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
         let again = Document::open(&s.draft().save().unwrap()).unwrap();
+        // A header that nothing shows any more, because adding it was undone, is not in the file.
+        let margins = s.layout().sections.iter().flat_map(|x| x.headers.values().chain(x.footers.values()));
+        let shown: Vec<String> =
+            margins.chain(again.snapshot().stories.iter().map(|s| &s.part)).cloned().collect();
         // The text, and all that is said about how it looks.
         let say = |d: &write_doc::Snapshot| {
             let f = Formats::new(d);
@@ -738,7 +817,7 @@ proptest! {
                 (p.plain(), labels.get(&p.id).map(|l| l.text.clone()), format!("{format:?}{runs:?}"))
             };
             // The body first, and the others in the order of their names.
-            let mut rest: Vec<_> = d.stories[1..].iter().collect();
+            let mut rest: Vec<_> = d.stories[1..].iter().filter(|s| shown.contains(&s.part)).collect();
             rest.sort_by(|a, b| a.part.cmp(&b.part));
             let all = [&d.stories[0]].into_iter().chain(rest);
             all.map(|s| s.paras().iter().map(para).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect::<Vec<_>>()

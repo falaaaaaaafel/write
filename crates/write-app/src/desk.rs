@@ -1,7 +1,10 @@
 //! The desk: pages lying below each other, which can be scrolled, zoomed and written on.
 use crate::{
     act::Act,
+    amount::Measure,
     clipboard::{self, Taken},
+    files::paper as paper_size,
+    grips::{self, Grab, Outcome},
     kit::{Blink, icon, press, scroll_bar},
     pages::margin_name,
     paint::{Painter, View, stroke},
@@ -10,19 +13,19 @@ use crate::{
     theme::{paper, theme},
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
-    Hitbox, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Corners, CursorStyle, DragMoveEvent, ElementInputHandler, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollDelta, ScrollEvent,
+    SharedString, Subscription, Task, Window, canvas, div, fill, point, prelude::*, px, size,
 };
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use write_doc::{
     ParaChange, Pos,
     format::{Align, LineStyle},
     model::IdMap,
 };
-use write_layout::{Layout, object::Rect};
-use write_session::{Error, Motion, Query, Session, Unit};
+use write_layout::{Caret, Layout, Rect};
+use write_session::{Error, Motion, NewPicture, Query, Session, Unit};
 
 /// How close to the edge of the desk the caret may come.
 const EDGE: (f32, f32) = (36.0, 28.0);
@@ -32,6 +35,32 @@ pub enum Event {
     Problem(SharedString),
     /// The menu is asked for at a place in the window.
     Menu(Point<Pixels>),
+    /// There is a new picture, or one was pressed twice: what can be done with it is wanted.
+    Picture,
+}
+
+/// Where new pictures come from.
+pub(crate) enum Source {
+    Files(Vec<PathBuf>),
+    /// The bytes of a file.
+    Clipboard(Vec<u8>),
+}
+
+impl Source {
+    /// Reads the pictures, and tells what was wrong with others.
+    fn read(self) -> (Vec<NewPicture>, Option<SharedString>) {
+        match self {
+            Source::Files(files) => {
+                let (good, bad): (Vec<_>, Vec<_>) = files.iter().map(|f| NewPicture::read(f)).partition(Result::is_ok);
+                let wrong = bad.into_iter().find_map(Result::err).map(|e| e.to_string().into());
+                (good.into_iter().flatten().collect(), wrong)
+            }
+            Source::Clipboard(bytes) => match NewPicture::of(bytes) {
+                Some(p) => (vec![p], None),
+                None => (vec![], Some("The picture on the clipboard is of a kind that Write cannot read.".into())),
+            },
+        }
+    }
 }
 
 /// A place on a page that must stay where it is in the window while the scale changes.
@@ -63,6 +92,10 @@ pub struct Desk {
     blink: Blink,
     /// Where the mouse is while its button is held down to select.
     held: Option<Point<Pixels>>,
+    /// The picture that the mouse has hold of instead.
+    grab: Option<Grab>,
+    /// Files that are held over the text, and where they would go.
+    landing: Option<(Caret, Vec<PathBuf>)>,
     /// Scrolls on while the mouse is held above or below the desk.
     pull: Option<Task<()>>,
     /// How far from the left the caret stays while it goes by whole screens.
@@ -111,6 +144,8 @@ impl Desk {
             fresh: false,
             blink: Blink::default(),
             held: None,
+            grab: None,
+            landing: None,
             pull: None,
             column: None,
             cursor: CursorStyle::IBeam,
@@ -142,7 +177,7 @@ impl Desk {
     /// The page that is being worked on: the one with the caret or, when that is out of sight, the
     /// one that is looked at.
     pub fn current(&self) -> usize {
-        if let Some((page, r)) = self.caret_at()
+        if let Some((page, r)) = self.focus_at()
             && r.bottom() > self.scroll.1
             && r.y < self.scroll.1 + self.room.1
         {
@@ -163,7 +198,7 @@ impl Desk {
     /// Changes the scale. `at` is what stays in place. Without it that is the caret when it shows,
     /// or else the middle of the desk.
     pub fn set_zoom(&mut self, zoom: Zoom, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
-        let caret = self.caret_at().map(|(_, r)| (r.x - self.scroll.0, r.y - self.scroll.1));
+        let caret = self.focus_at().map(|(_, r)| (r.x - self.scroll.0, r.y - self.scroll.1));
         let caret = caret.filter(|c| (0.0..self.room.0).contains(&c.0) && (0.0..self.room.1).contains(&c.1));
         let at = at.or(caret).unwrap_or((self.room.0 / 2.0, self.room.1 / 2.0));
         self.hold = self.place(at);
@@ -280,6 +315,14 @@ impl Desk {
         Some((c.page, Rect::new(r.x + c.x * k, r.y + c.top * k, 0.0, c.height * k)))
     }
 
+    /// The same for what is being worked on, which may be a picture.
+    fn focus_at(&self) -> Option<(usize, Rect)> {
+        let Some(p) = self.session.borrow().picture() else { return self.caret_at() };
+        let (r, k) = (self.spread.pages.get(p.page)?, self.spread.factor());
+        let b = grips::extent(p.rect, p.turn);
+        Some((p.page, Rect::new(r.x + b.x * k, r.y + b.y * k, b.w * k, b.h * k)))
+    }
+
     /// Where the caret is in the window.
     pub fn caret_bounds(&self) -> Option<Bounds<Pixels>> {
         let (_, r) = self.caret_at()?;
@@ -325,14 +368,14 @@ impl Desk {
         }
     }
 
-    /// Scrolls no further than needed to show the caret.
+    /// Scrolls no further than needed to show the caret or the selected picture.
     fn follow(&mut self) {
-        let Some((_, r)) = self.caret_at() else { return };
+        let Some((_, r)) = self.focus_at() else { return };
         let near = |at: f32, from: f32, to: f32, room: f32, edge: f32, cover: f32| {
             let edge = edge.min((room - cover - (to - from)).max(0.0) / 2.0);
             at.max(to + edge - room).min(from - edge - cover)
         };
-        self.scroll.0 = near(self.scroll.0, r.x, r.x, self.room.0, EDGE.0, 0.0);
+        self.scroll.0 = near(self.scroll.0, r.x, r.right(), self.room.0, EDGE.0, 0.0);
         self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1, EDGE.1, self.cover);
         self.keep_inside();
     }
@@ -360,7 +403,7 @@ impl Desk {
     /// Goes to something that may be far away, and shows it with what is around it.
     pub(crate) fn go_far<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
         let out = self.show(false, cx, f);
-        if let Some((_, r)) = self.caret_at() {
+        if let Some((_, r)) = self.focus_at() {
             let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - EDGE.1);
             if r.y < top || r.bottom() > bottom {
                 self.scroll.1 = r.y - self.cover - (self.room.1 - self.cover) * 0.35;
@@ -421,7 +464,15 @@ impl Desk {
             Act::Zoom(z) => self.set_zoom(*z, None, cx),
             Act::NextPage => self.go_to_page((self.current() + 1).min(self.pages().saturating_sub(1)), cx),
             Act::PreviousPage => self.go_to_page(self.current().saturating_sub(1), cx),
-            Act::Go(motion, extend) => self.show(true, cx, |s| s.go(*motion, *extend)),
+            Act::Go(motion, extend) => {
+                self.edit(cx, |s| {
+                    // The arrow keys move a picture that has a place of its own.
+                    if *extend || !s.nudge_picture(*motion)? {
+                        s.go(*motion, *extend);
+                    }
+                    Ok(())
+                });
+            }
             Act::Screen(down, extend) => self.go_screen(*down, *extend, cx),
             // What is seen stays, as in Word.
             Act::SelectAll => self.show(false, cx, Session::select_all),
@@ -464,6 +515,11 @@ impl Desk {
                     self.edit(cx, |s| s.enter_margin(page, footer));
                 }
             }
+            Act::Escape if self.grab.take().is_some() => {
+                self.pull = None;
+                cx.notify();
+            }
+            Act::Escape if self.session.borrow().picture().is_some() => self.show(false, cx, Session::leave_picture),
             Act::LeaveMargin | Act::Escape => {
                 if self.session.borrow().margin().is_none() {
                     return false;
@@ -473,6 +529,12 @@ impl Desk {
             Act::Numbers(footer, align) => drop(self.edit(cx, |s| s.number_pages(*footer, *align))),
             Act::NumberHere(total) => drop(self.edit(cx, |s| s.number_here(*total))),
             Act::RemoveNumbers => drop(self.edit(cx, Session::remove_numbers)),
+            Act::ResetPicture => drop(self.edit(cx, Session::reset_picture)),
+            Act::Wrap(to) => drop(self.edit(cx, |s| s.wrap_picture(*to))),
+            Act::Spot(across, down) => drop(self.edit(cx, |s| s.spot_picture(*across, *down))),
+            Act::Layer(to) => drop(self.edit(cx, |s| s.layer_picture(*to))),
+            Act::PictureWidth(v) => drop(self.edit(cx, |s| s.size_picture(Some(*v), None))),
+            Act::PictureHeight(v) => drop(self.edit(cx, |s| s.size_picture(None, Some(*v)))),
             Act::Copy => {
                 if let Some(clip) = self.session.borrow().copy() {
                     clipboard::put(clip, cx);
@@ -487,16 +549,145 @@ impl Desk {
                 Some(Taken::Clip(c)) if *act == Act::Paste => drop(self.edit(cx, |s| s.paste(&c))),
                 Some(Taken::Clip(c)) => drop(self.edit(cx, |s| s.paste_text(c.text()))),
                 Some(Taken::Text(t)) => drop(self.edit(cx, |s| s.paste_text(&t))),
-                None => {}
+                Some(Taken::Picture(p)) if *act == Act::Paste => self.bring(Source::Clipboard(p), false, cx),
+                Some(Taken::Picture(_)) | None => {}
             },
             Act::Menu => {
-                if let Some(b) = self.caret_bounds() {
-                    cx.emit(Event::Menu(point(b.left(), b.bottom() + px(4.0))));
+                let at = if self.session.borrow().picture().is_some() {
+                    let middle = self.focus_at().map(|(_, r)| r.middle());
+                    middle.map(|(x, y)| self.origin + point(px(x - self.scroll.0), px(y - self.scroll.1)))
+                } else {
+                    self.caret_bounds().map(|b| point(b.left(), b.bottom() + px(4.0)))
+                };
+                if let Some(at) = at {
+                    cx.emit(Event::Menu(at));
                 }
             }
             _ => return false,
         }
         true
+    }
+
+    // --- Pictures -------------------------------------------------------------------------------
+
+    /// Reads pictures while the window goes on, and then puts them where the caret is, or one of them in
+    /// the place of the selected picture.
+    pub(crate) fn bring(&mut self, from: Source, replace: bool, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async move { from.read() });
+        cx.spawn(async move |me, cx| {
+            let (new, wrong) = read.await;
+            let _ = me.update(cx, |d, cx| {
+                if let Some(first) = new.first() {
+                    d.edit(cx, |s| if replace { s.replace_picture(first) } else { s.insert_pictures(&new) });
+                    cx.emit(Event::Picture);
+                }
+                if let Some(wrong) = wrong {
+                    cx.emit(Event::Problem(wrong));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Takes hold of a handle or of a picture at the mouse. Tells whether there is one.
+    fn take_hold(&mut self, e: &MouseDownEvent, (page, x, y): (usize, f32, f32), cx: &mut Context<Self>) -> bool {
+        let mut picture = self.session.borrow().picture();
+        let side = self.handle_under(e.position);
+        if side.is_none() {
+            if self.session.borrow().picture_under(page, x, y).is_none() {
+                return false;
+            }
+            self.tell(cx, |s| s.press(page, x, y, Unit::Char, false));
+            picture = self.session.borrow().picture();
+            if e.click_count == 2 {
+                cx.emit(Event::Picture);
+            }
+        }
+        // What older versions of Word made has a place on the page that cannot be changed.
+        let picture = picture.filter(|p| p.changeable || !p.floats);
+        let (from, down) = (self.local(e.position), e.position);
+        let from = (from.0 + self.scroll.0, from.1 + self.scroll.1);
+        self.grab = picture.map(|picture| Grab { picture, side, from, down, now: down, going: false });
+        true
+    }
+
+    /// The handle of the selected picture at a place in the window.
+    fn handle_under(&self, at: Point<Pixels>) -> Option<grips::Side> {
+        let p = self.session.borrow().picture().filter(|p| p.changeable)?;
+        grips::handle_at(&p, self.spread.factor(), self.over(p.page, at)?)
+    }
+
+    /// A place in the window as seen from a page, which it may be beside.
+    fn over(&self, page: usize, at: Point<Pixels>) -> Option<(f32, f32)> {
+        let ((x, y), r, k) = (self.local(at), self.spread.pages.get(page)?, self.spread.factor());
+        Some(((x + self.scroll.0 - r.x) / k, (y + self.scroll.1 - r.y) / k))
+    }
+
+    /// What would come of letting go of the picture now.
+    fn outcome(&self) -> Option<Outcome> {
+        let g = self.grab.as_ref().filter(|g| g.going)?;
+        let (p, k) = (&g.picture, self.spread.factor());
+        let (x, y) = self.local(g.now);
+        let way = ((x + self.scroll.0 - g.from.0) / k, (y + self.scroll.1 - g.from.1) / k);
+        if let Some(side) = g.side {
+            let rect = grips::resized(p, side, way);
+            return Some(Outcome { page: p.page, rect, guides: (None, None), landing: None });
+        }
+        let session = self.session.borrow();
+        let (page, ..) = self.under(g.now)?;
+        // Another page has a header of its own, or shows the same one.
+        let page = if session.margin().is_some() { p.page } else { page };
+        let (x, y) = self.over(page, g.now)?;
+        let grip = self.grip(g)?;
+        let rect = Rect { x: x - grip.0, y: y - grip.1, ..p.rect };
+        if !p.floats {
+            let landing = session.place_under(page, x, y);
+            return Some(Outcome { page, rect, guides: (None, None), landing });
+        }
+        let (rect, guides) = match p.turn {
+            0.0 => grips::guided(rect, session.layout().pages.get(page)?.body, k),
+            _ => (rect, (None, None)),
+        };
+        Some(Outcome { page, rect, guides, landing: None })
+    }
+
+    /// Where a picture was taken hold of, from its top left corner.
+    fn grip(&self, g: &Grab) -> Option<(f32, f32)> {
+        let (r, k) = (self.spread.pages.get(g.picture.page)?, self.spread.factor());
+        let from = ((g.from.0 - r.x) / k, (g.from.1 - r.y) / k);
+        Some((from.0 - g.picture.rect.x, from.1 - g.picture.rect.y))
+    }
+
+    /// Lets go of a picture, which takes the size or the place that it was given.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let done = self.outcome();
+        let Some(g) = self.grab.take() else { return };
+        cx.notify();
+        let (Some(o), Some(grip)) = (done, self.grip(&g)) else { return };
+        self.edit(cx, |s| match g.side {
+            Some(_) => s.fit_picture(o.rect),
+            None => s.drop_picture(o.page, o.rect.x + grip.0, o.rect.y + grip.1, grip),
+        });
+    }
+
+    /// Files are held over the text: shows where a picture would go.
+    fn on_files(&mut self, e: &DragMoveEvent<ExternalPaths>, _: &mut Window, cx: &mut Context<Self>) {
+        let at = Some(e.event.position).filter(|p| e.bounds.contains(p)).and_then(|p| self.under(p));
+        let at = at.and_then(|(page, x, y)| self.session.borrow().place_under(page, x, y));
+        self.landing = at.map(|at| (at, e.drag(cx).paths().to_vec()));
+        cx.notify();
+    }
+
+    /// Files were dropped on the text.
+    fn on_drop(&mut self, files: Vec<PathBuf>, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((page, x, y)) = self.under(at) else { return };
+        self.edit(cx, |s| {
+            s.press(page, x, y, Unit::Char, false)?;
+            s.leave_picture();
+            Ok(())
+        });
+        w.focus(&self.focus, cx);
+        self.bring(Source::Files(files), false, cx);
     }
 
     // --- The mouse ------------------------------------------------------------------------------
@@ -524,6 +715,7 @@ impl Desk {
         window.focus(&self.focus, cx);
         let Some((page, x, y)) = self.under(e.position) else { return };
         match e.button {
+            MouseButton::Left if !e.modifiers.shift && self.take_hold(e, (page, x, y), cx) => {}
             MouseButton::Left => {
                 let unit = match (self.beside(page, x), e.click_count) {
                     (true, 1) if e.modifiers.control => return self.show(false, cx, Session::select_all),
@@ -558,11 +750,19 @@ impl Desk {
     }
 
     fn on_move(&mut self, e: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
-        if self.held.is_some() {
+        if self.held.is_some() || self.grab.is_some() {
             if e.pressed_button != Some(MouseButton::Left) {
                 return self.on_up(cx);
             }
-            self.held = Some(e.position);
+            if let Some(g) = &mut self.grab {
+                g.now = e.position;
+                g.going |= f32::from(g.now.x - g.down.x).hypot(f32::from(g.now.y - g.down.y)) > 4.0;
+                if g.going && g.side.is_none() {
+                    self.cursor = CursorStyle::ClosedHand;
+                }
+            } else {
+                self.held = Some(e.position);
+            }
             self.drag(cx);
             if self.beyond() != 0.0 && self.pull.is_none() {
                 self.pull = Some(cx.spawn(async move |me, cx| {
@@ -572,11 +772,7 @@ impl Desk {
                 }));
             }
         } else if over {
-            let writable = |s: &Session, page, y| s.margin().is_none() || s.margin_at(page, y).is_some();
-            let text = self
-                .under(e.position)
-                .is_some_and(|(page, x, y)| !self.beside(page, x) && writable(&self.session.borrow(), page, y));
-            let cursor = if text { CursorStyle::IBeam } else { CursorStyle::Arrow };
+            let cursor = self.cursor_at(e.position);
             if self.cursor != cursor {
                 self.cursor = cursor;
                 cx.notify();
@@ -584,7 +780,24 @@ impl Desk {
         }
     }
 
+    /// How the mouse looks at a place.
+    fn cursor_at(&self, at: Point<Pixels>) -> CursorStyle {
+        let session = self.session.borrow();
+        if let (Some(p), Some(side)) = (session.picture(), self.handle_under(at)) {
+            return grips::cursor(&p, side);
+        }
+        let Some((page, x, y)) = self.under(at) else { return CursorStyle::Arrow };
+        if session.picture_under(page, x, y).is_some() {
+            return CursorStyle::OpenHand;
+        }
+        let writable = session.margin().is_none() || session.margin_at(page, y).is_some();
+        if writable && !self.beside(page, x) { CursorStyle::IBeam } else { CursorStyle::Arrow }
+    }
+
     fn drag(&mut self, cx: &mut Context<Self>) {
+        if self.grab.is_some() {
+            return cx.notify();
+        }
         if let Some((page, x, y)) = self.held.and_then(|p| self.under(p)) {
             self.show(false, cx, |s| s.drag(page, x, y));
         }
@@ -592,7 +805,8 @@ impl Desk {
 
     /// How far above or below the desk the mouse is held.
     fn beyond(&self) -> f32 {
-        self.held.map_or(0.0, |p| {
+        let grabbed = self.grab.as_ref().filter(|g| g.going).map(|g| g.now);
+        self.held.or(grabbed).map_or(0.0, |p| {
             let y = self.local(p).1;
             y.min(0.0) + (y - self.room.1).max(0.0)
         })
@@ -612,6 +826,7 @@ impl Desk {
 
     fn on_up(&mut self, cx: &mut Context<Self>) {
         self.pull = None;
+        self.let_go(cx);
         if self.held.take().is_none() {
             return;
         }
@@ -678,14 +893,43 @@ impl Desk {
         [false, true].into_iter().filter_map(chip).collect()
     }
 
+    /// The size that a picture would get, below it while its handle is pulled.
+    fn size_chip(&self) -> Option<AnyElement> {
+        self.grab.as_ref()?.side?;
+        let (o, t) = (self.outcome()?, theme());
+        let (r, k) = (self.spread.pages.get(o.page)?, self.spread.factor());
+        let b = grips::extent(o.rect, self.grab.as_ref()?.picture.turn);
+        let (x, y) = (r.x + b.middle().0 * k - self.scroll.0, r.y + b.bottom() * k - self.scroll.1 + 12.0);
+        let measure = Measure::with(paper_size());
+        const WIDE: f32 = 200.0;
+        let chip = div()
+            .debug_selector(|| "size".into())
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(9.0))
+            .bg(t.text)
+            .text_color(t.on_accent)
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .whitespace_nowrap()
+            .child(format!("{} × {}", measure.write(o.rect.w), measure.write(o.rect.h)));
+        let place = div().absolute().left(px(x - WIDE / 2.0)).top(px(y.min(self.room.1 - 34.0))).w(px(WIDE));
+        Some(place.flex().justify_center().child(chip).into_any_element())
+    }
+
     fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.seek();
+        if !cx.has_active_drag() {
+            self.landing = None;
+        }
         let none = IdMap::default();
         let found = self.found.as_ref().map_or(&none, |f| &f.1);
         let session = self.session.borrow();
         let layout: &Arc<Layout> = session.layout();
         let mut painter = self.painter.borrow_mut();
-        let (selected, nothing, margin) = (session.selected(), IdMap::default(), session.margin());
+        let (nothing, margin, picture) = (IdMap::default(), session.margin(), session.picture());
+        // A picture has a frame instead.
+        let selected = if picture.is_some() { IdMap::default() } else { session.selected() };
         let round = Corners::all(px(5.0));
         let place = |n: usize| {
             let r = self.spread.pages[n];
@@ -734,6 +978,22 @@ impl Desk {
                 }
             });
         }
+        let outcome = self.outcome();
+        window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
+            let view = |n: usize| {
+                let (origin, sheet) = place(n);
+                let (scale, found) = (self.spread.factor(), found);
+                View { layout, page: n, origin, scale, clip: sheet, selected: &nothing, found, margins: None }
+            };
+            if let Some(o) = &outcome {
+                grips::ghost(&view(o.page), o, picture.as_ref().map_or(0.0, |p| p.turn), w);
+            } else if let Some(p) = picture.as_ref().filter(|p| p.page < self.spread.pages.len()) {
+                grips::frame(&view(p.page), p, w);
+            }
+            for c in outcome.iter().filter_map(|o| o.landing.as_ref()).chain(self.landing.iter().map(|l| &l.0)) {
+                grips::landing(&view(c.page), c, w);
+            }
+        });
         drop((session, painter));
         // Input methods show their choices next to the caret.
         let at = self.caret_bounds();
@@ -760,9 +1020,13 @@ impl Desk {
             }
         });
         let desk = me.clone();
-        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
             if phase.bubble() && e.button == MouseButton::Left {
-                desk.update(cx, |d, cx| d.on_up(cx));
+                desk.update(cx, |d, cx| match d.landing.take() {
+                    // The library tells of a drop only when the mouse was used last, and not a key.
+                    Some((_, files)) => d.on_drop(files, e.position, w, cx),
+                    None => d.on_up(cx),
+                });
             }
         });
         let input = ElementInputHandler::new(b, me.clone());
@@ -789,6 +1053,7 @@ impl Render for Desk {
             .size_full()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_drag_move(cx.listener(Self::on_files))
             .on_pinch(cx.listener(|d, e: &PinchEvent, _, cx| {
                 let at = d.local(e.position);
                 d.set_zoom(Zoom::Free((d.spread.scale * (1.0 + e.delta)).clamp(LEAST, MOST)), Some(at), cx);
@@ -816,6 +1081,7 @@ impl Render for Desk {
                 .size_full(),
             )
             .children(self.chips())
+            .children(self.size_chip())
             .child(bar)
     }
 }

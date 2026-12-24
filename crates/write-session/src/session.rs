@@ -22,6 +22,8 @@ pub enum Error {
     Changed(String),
     #[error("“{0}” could not be saved: {1}")]
     NotSaved(String, std::io::Error),
+    #[error("“{0}” is not a picture that Write can read. PNG, JPEG, GIF, BMP, TIFF and WebP files work.")]
+    NotPicture(String),
     #[error("There is already a style called “{0}”. Choose another name.")]
     Named(String),
     #[error("A style needs a name.")]
@@ -84,15 +86,19 @@ pub fn session_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
+    let name = session_name(path);
+    std::fs::read(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::Missing(name),
+        std::io::ErrorKind::PermissionDenied => Error::Denied(name),
+        _ => Error::Unreadable(name, e),
+    })
+}
+
 impl Session {
     pub fn open(path: &Path, fonts: Fonts) -> Result<Session, Error> {
-        let name = session_name(path);
-        let bytes = std::fs::read(path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Error::Missing(name.clone()),
-            std::io::ErrorKind::PermissionDenied => Error::Denied(name.clone()),
-            _ => Error::Unreadable(name.clone(), e),
-        })?;
-        let doc = Document::open(&bytes).map_err(|e| Error::Damaged(name, e))?;
+        let bytes = read_file(path)?;
+        let doc = Document::open(&bytes).map_err(|e| Error::Damaged(session_name(path), e))?;
         Ok(Self::start(doc, fonts, Some(path.to_path_buf())))
     }
 

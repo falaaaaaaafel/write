@@ -18,6 +18,7 @@ const CONTENT_TYPES: &str = "[Content_Types].xml";
 const TYPES_NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+const STRICT_BASE: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 
 /// A link from one part to another part or to an outside address.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +36,8 @@ pub struct Package {
     /// In archive order, which is kept when saving.
     parts: Vec<(String, Arc<[u8]>)>,
     index: HashMap<String, usize>,
+    /// Links added since the file was read, by the part they start at and their id.
+    added: Vec<(String, Rel)>,
 }
 
 impl Package {
@@ -88,6 +91,10 @@ impl Package {
     pub fn get(&self, name: &str) -> Option<&Arc<[u8]>> {
         self.index.get(&name.to_lowercase()).map(|i| &self.parts[*i].1)
     }
+    /// The name of a part that holds exactly this.
+    pub fn find(&self, data: &[u8]) -> Option<&str> {
+        self.parts.iter().find(|(_, d)| **d == *data).map(|(n, _)| n.as_str())
+    }
     pub fn set(&mut self, name: &str, data: impl Into<Arc<[u8]>>) {
         let data = data.into();
         match self.index.get(&name.to_lowercase()) {
@@ -136,15 +143,52 @@ impl Package {
         };
         let taken: Vec<_> = root.els().filter_map(|e| e.attr("Id").map(str::to_string)).collect();
         let id = (1..).map(|i| format!("rId{i}")).find(|id| !taken.contains(id)).expect("numbers do not run out");
+        let rel = Rel { id: id.clone(), kind: kind.into(), target: target.into(), external };
+        self.added.push((part.into(), rel));
         let target = if external { target.to_string() } else { format!("/{target}") };
+        let strict = root.els().any(|e| e.attr("Type").is_some_and(|t| t.starts_with(STRICT_BASE)));
+        let base = if strict { STRICT_BASE } else { REL_BASE };
         let mut rel =
-            El::new("Relationship").with("Id", &id).with("Type", format!("{REL_BASE}{kind}")).with("Target", target);
+            El::new("Relationship").with("Id", &id).with("Type", format!("{base}{kind}")).with("Target", target);
         if external {
             rel.set("TargetMode", "External");
         }
         root = root.child(rel);
         self.set(&name, part_bytes(&root));
         Ok(id)
+    }
+
+    /// Leaves out pictures, headers and addresses that were added since the file was read and that
+    /// nothing shows any more, because adding them was undone.
+    pub(crate) fn tidy(&mut self) -> Result<()> {
+        for (part, rel) in std::mem::take(&mut self.added) {
+            let known = matches!(rel.kind.as_str(), "image" | "header" | "footer" | "hyperlink");
+            let id = format!("\"{}\"", rel.id);
+            let uses = |b: &Arc<[u8]>| b.windows(id.len()).any(|w| w == id.as_bytes());
+            // A header that is not needed takes its own pictures with it.
+            if !known || self.get(&part).is_some_and(uses) {
+                continue;
+            }
+            let name = rels_name(&part);
+            if let Some(mut root) = self.get(&name).and_then(|b| parse_part(b).ok()).map(|p| p.root) {
+                root.kids.retain(|k| !matches!(k, Node::El(e) if e.attr("Id") == Some(&rel.id)));
+                self.set(&name, part_bytes(&root));
+            }
+            if !rel.external && !self.is_linked(&rel.target) {
+                let own = [rel.target.clone(), rels_name(&rel.target), format!("/{}", rel.target)];
+                self.remove(|n| own.iter().any(|o| o.eq_ignore_ascii_case(n)))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_linked(&self, name: &str) -> bool {
+        let lists: Vec<_> = self.names().filter(|n| n.ends_with(".rels")).collect();
+        lists.into_iter().any(|list| {
+            // `a/_rels/b.rels` belongs to `a/b`.
+            let from = list.replacen("_rels/", "", 1);
+            self.rels(from.trim_end_matches(".rels")).iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(name))
+        })
     }
 
     /// Adds a part under a free name such as `word/media/image3.png` and declares its type.

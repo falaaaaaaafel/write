@@ -3,11 +3,11 @@ use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::PathBuf;
 use write_doc::{
-    CharChange, PageChange, ParaChange,
-    format::{Align, LineHeight},
+    CharChange, PageChange, ParaChange, Wrapping,
+    format::{Align, LineHeight, VAlign},
     lists::ListKind,
 };
-use write_session::{Motion, Toggle};
+use write_session::{Layer, Motion, Toggle};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,8 @@ pub enum Drop {
     Margins,
     Orientation,
     Size,
+    Position,
+    Wrap,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +123,21 @@ pub enum Act {
     /// Dialogs: for the pages, opened at one of its tabs, and for how pages are numbered.
     PageSetup(usize),
     PageNumbers,
+
+    /// Lets the user choose files for new pictures, or one instead of the selected picture.
+    InsertPicture,
+    ChangePicture,
+    /// Gives the selected picture the size it came with.
+    ResetPicture,
+    /// The dialog for what the picture shows.
+    AltText,
+    /// How the text goes around the selected picture, and one of nine places on the page for it.
+    Wrap(Wrapping),
+    Spot(Align, VAlign),
+    Layer(Layer),
+    /// The width or the height of the selected picture.
+    PictureWidth(f32),
+    PictureHeight(f32),
 
     Find,
     Replace,

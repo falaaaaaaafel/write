@@ -7230,6 +7230,7 @@ dependencies = [
 name = "write-session"
 version = "0.1.0"
 dependencies = [
+ "image",
  "proptest",
  "thiserror 2.0.24",
  "unicode-segmentation",

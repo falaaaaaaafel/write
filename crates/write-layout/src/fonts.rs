@@ -294,16 +294,23 @@ impl Fonts {
         Some(new)
     }
 
+    fn draws(&self, id: fontdb::ID, c: char) -> bool {
+        let glyph = |d: &[u8], i| FontRef::from_index(d, i).ok().and_then(|f| f.charmap().map(c));
+        self.db.with_face_data(id, glyph).flatten().is_some_and(|g| g.to_u32() != 0)
+    }
+
     /// A face that can draw `c`, for when the chosen one cannot.
     pub fn fallback(&mut self, c: char, bold: bool, italic: bool) -> Option<FaceId> {
         if let Some(f) = self.fallback.get(&(c, bold, italic)) {
             return *f;
         }
-        // Faces in use first, since they are loaded and suit the document.
-        let mut found = (0..self.faces.len()).map(|i| FaceId(i as u16)).find(|f| {
-            let face = self.face(*f);
-            (face.weight >= 600) == bold && face.italic == italic && face.has(c)
-        });
+        // Which fonts were in use before makes no difference: a letter looks the same whenever it is
+        // drawn.
+        let mut found = ["Liberation Sans", "Carlito", "DejaVu Sans", SIGNS]
+            .iter()
+            .filter_map(|n| self.query(n, bold, italic))
+            .find(|id| self.draws(*id, c))
+            .and_then(|id| self.load(id));
         if found.is_none() {
             let groups = self.groups.get_or_insert_with(|| groups(&self.db));
             let near = groups.get(&(c as u32 >> 8)).map(Vec::as_slice).unwrap_or_default();
@@ -317,12 +324,7 @@ impl Fonts {
                 })
                 .collect();
             ids.sort_by_key(|(s, m, _)| (*s, *m));
-            let hit = ids.into_iter().map(|(.., id)| id).find(|id| {
-                let has = |d: &[u8], i| {
-                    FontRef::from_index(d, i).ok().and_then(|f| f.charmap().map(c)).is_some_and(|g| g.to_u32() != 0)
-                };
-                self.db.with_face_data(*id, has) == Some(true)
-            });
+            let hit = ids.into_iter().map(|(.., id)| id).find(|id| self.draws(*id, c));
             found = hit.and_then(|id| self.load(id));
         }
         self.fallback.insert((c, bold, italic), found);

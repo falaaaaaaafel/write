@@ -538,6 +538,7 @@ impl Draft {
             let body: String = now.entries.iter().map(|(_, x)| &**x).collect();
             package.set(&s.frame.part, s.frame.around(&body));
         }
+        package.tidy()?;
         package.write()
     }
 }

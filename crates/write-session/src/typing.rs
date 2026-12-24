@@ -97,6 +97,7 @@ impl Session {
     /// Types text where the caret is, in place of what is selected.
     pub fn input(&mut self, text: &str) -> Result<(), Error> {
         let before = self.selection;
+        self.let_go();
         self.spare_mark();
         if self.any_selected() {
             self.doc.break_typing();
@@ -157,6 +158,7 @@ impl Session {
 
     /// Ends the paragraph and begins the next.
     pub fn enter(&mut self) -> Result<(), Error> {
+        self.let_go();
         self.spare_mark();
         let here = self.selection.head;
         let (first, last) = self.edges(here);
@@ -198,6 +200,7 @@ impl Session {
 
     /// A new line in the same paragraph.
     pub fn line_break(&mut self) -> Result<(), Error> {
+        self.let_go();
         self.spare_mark();
         let letters = self.letters();
         self.change(|e, at| e.insert_text(at, "\n", letters.as_ref()))
@@ -280,6 +283,12 @@ impl Session {
         let Some((to, _)) = self.target(motion) else { return Ok(()) };
         // Letters deleted one by one come back together.
         let step = if matches!(motion, Motion::Left | Motion::Right) { Step::Erasing } else { Step::Other };
+        if let Some(parts) = self.erase_beside_pictures(to) {
+            let start = if to.at < here.at { to } else { here };
+            return self.step(step, self.selection, |e, _| {
+                parts.iter().rev().try_for_each(|(a, z)| e.delete(*a, *z).map(drop)).map(|()| start)
+            });
+        }
         let before = std::mem::replace(&mut self.selection, Selection { anchor: here, head: to });
         let done = self.step(step, before, |_, at| Ok(at));
         if done.is_err() {
@@ -305,11 +314,13 @@ impl Session {
     }
 
     pub fn paste(&mut self, clip: &Clip) -> Result<(), Error> {
+        self.let_go();
         self.change(|e, at| e.paste(at, clip))
     }
 
     /// Pastes plain text. Each line becomes a paragraph.
     pub fn paste_text(&mut self, text: &str) -> Result<(), Error> {
+        self.let_go();
         let letters = self.letters();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.change(|e, mut at| {

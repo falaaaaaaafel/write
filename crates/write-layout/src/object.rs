@@ -30,6 +30,24 @@ impl Rect {
     pub fn moved(self, dx: f32, dy: f32) -> Self {
         Rect { x: self.x + dx, y: self.y + dy, ..self }
     }
+    /// The smallest rectangle with both in it.
+    pub fn around(&self, o: &Rect) -> Self {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect { x, y, w: self.right().max(o.right()) - x, h: self.bottom().max(o.bottom()) - y }
+    }
+    pub fn middle(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+    /// Where a point of this rectangle is once that is turned clockwise around its middle.
+    pub fn turned(&self, degrees: f32, x: f32, y: f32) -> (f32, f32) {
+        let ((cx, cy), (sin, cos)) = (self.middle(), degrees.to_radians().sin_cos());
+        let (dx, dy) = (x - cx, y - cy);
+        (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+    }
+    /// Where a point on the page is in this rectangle, when that is turned.
+    pub fn turned_back(&self, degrees: f32, x: f32, y: f32) -> (f32, f32) {
+        self.turned(-degrees, x, y)
+    }
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }

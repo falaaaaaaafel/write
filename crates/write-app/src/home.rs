@@ -7,6 +7,7 @@ use crate::{
     field::{Field, Typed},
     kit::{bare, big, group, icon, mark, press, small, split, unfolder},
     paint::stroke,
+    picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
     theme::{color, theme},
     window::Shell,
@@ -557,6 +558,7 @@ impl Shell {
                 };
                 lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
             }
+            Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size => self.page_items(of, s),
             Drop::Spacing => {
                 let now = look.para(|p| p.line);

@@ -11,6 +11,7 @@ use crate::{
     nav::{self, Nav},
     page_form::{NumberForm, PageForm},
     pages::Boxes,
+    picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
     spread::{LEAST, MOST},
     theme::{raised, theme},
@@ -22,7 +23,7 @@ use gpui::{
     div, point, prelude::*, px, size,
 };
 use std::path::PathBuf;
-use write_session::recent::Recent;
+use write_session::{Session, recent::Recent};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Tab {
@@ -33,23 +34,29 @@ pub(crate) enum Tab {
     View,
     /// Headers and footers. It is there while one is being written.
     Margin,
+    /// The same for a picture, while one is selected.
+    Picture,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::File, "File"),
     (Tab::Home, "Home"),
     (Tab::Insert, "Insert"),
     (Tab::Layout, "Layout"),
     (Tab::View, "View"),
     (Tab::Margin, "Header & Footer"),
+    (Tab::Picture, "Picture Format"),
 ];
 
 pub struct Shell {
     pub(crate) focus: FocusHandle,
     pub(crate) tab: Tab,
     tabs: [FocusHandle; TABS.len()],
-    /// The tab to go back to when the caret leaves a header.
-    before: Option<Tab>,
+    /// The last of the tabs that are always there, to go back to when another one goes.
+    back: Tab,
+    /// Whether a header is being written, and whether a picture is selected.
+    in_margin: bool,
+    on_picture: bool,
     pub(crate) show_nav: bool,
     pub(crate) desk: Option<(Entity<Desk>, Entity<Nav>)>,
     /// The name of the file that is being opened.
@@ -106,7 +113,9 @@ impl Shell {
             focus: cx.focus_handle(),
             tab: Tab::Home,
             tabs: [(); TABS.len()].map(|()| cx.focus_handle()),
-            before: None,
+            back: Tab::Home,
+            in_margin: false,
+            on_picture: false,
             show_nav: true,
             desk: None,
             opening: None,
@@ -230,7 +239,9 @@ impl Shell {
             Act::ToggleNav => self.show_nav = !self.show_nav,
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
             Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
-            Act::PageSetup(_) | Act::PageNumbers => self.ask(act, w, cx),
+            Act::PageSetup(_) | Act::PageNumbers | Act::AltText => self.ask(act, w, cx),
+            Act::InsertPicture => self.ask_for_pictures(false, w, cx),
+            Act::ChangePicture => self.ask_for_pictures(true, w, cx),
             // It has closed something else.
             Act::Escape if menu.is_some() || asked || finding => {}
             _ => {
@@ -263,6 +274,10 @@ impl Shell {
             Act::PageNumbers => {
                 let form = cx.new(|cx| NumberForm::new(&session.borrow(), w, cx));
                 Dialog::of("Page Number Format", form, 0, desk, w, cx)
+            }
+            Act::AltText => {
+                let form = cx.new(|cx| AltForm::new(&session.borrow(), w, cx));
+                Dialog::of("Alt Text", form, 0, desk, w, cx)
             }
             Act::NewStyle | Act::ModifyStyle(_) => {
                 let (draft, title) = {
@@ -299,12 +314,18 @@ impl Shell {
     pub(crate) fn on_desk(&mut self, _: &Entity<Desk>, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
             Event::Problem(text) => self.problem = Some(text.clone()),
+            Event::Picture => {
+                self.follow_caret(cx);
+                if self.offers(Tab::Picture) {
+                    self.tab = Tab::Picture;
+                }
+            }
             Event::Menu(at) => {
                 let t = theme();
                 let Some((desk, _)) = &self.desk else { return };
-                let (some, numbers) = {
+                let (some, numbers, picture) = {
                     let s = desk.read(cx).session().borrow();
-                    (s.any_selected(), s.numbers())
+                    (s.any_selected(), s.numbers(), picture_menu(&s))
                 };
                 let mut items = vec![
                     Item::act("scissors-duo", t.blue, "Cut", Act::Cut, some),
@@ -312,9 +333,14 @@ impl Shell {
                     Item::act("clipboard-duo", t.blue, "Paste", Act::Paste, true),
                     Item::act("clipboard-text-duo", t.blue, "Paste Text Only", Act::PasteText, true),
                     Item::Line,
-                    Item::act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true),
-                    Item::Line,
                 ];
+                if !picture.is_empty() {
+                    items.extend(picture);
+                    self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
+                    return cx.notify();
+                }
+                items
+                    .extend([Item::act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true), Item::Line]);
                 if let Some(n) = numbers {
                     let act = |image, name, act, on| Item::act(image, t.green, name, act, on);
                     items.extend([
@@ -332,24 +358,27 @@ impl Shell {
 
     /// Whether a tab is there now.
     fn offers(&self, tab: Tab) -> bool {
-        tab != Tab::Margin || self.before.is_some()
+        match tab {
+            Tab::Margin => self.in_margin,
+            Tab::Picture => self.on_picture,
+            _ => true,
+        }
     }
 
-    /// Turns to the tab for headers when the caret comes into one, and back when it goes.
+    /// Turns to the tab for headers when the caret comes into one. When what a tab is about goes, the
+    /// one before it is back.
     pub(crate) fn follow_caret(&mut self, cx: &App) {
-        let within = self.session(cx, |s| s.margin().is_some()).unwrap_or(false);
-        match (within, self.before) {
-            (true, None) => {
-                self.before = Some(self.tab);
-                self.tab = Tab::Margin;
-            }
-            (false, Some(back)) => {
-                self.before = None;
-                if self.tab == Tab::Margin {
-                    self.tab = back;
-                }
-            }
-            _ => {}
+        let now = |s: &mut Session| (s.margin().is_some(), s.picture().is_some_and(|p| p.changeable));
+        let (margin, picture) = self.session(cx, now).unwrap_or_default();
+        if !matches!(self.tab, Tab::Margin | Tab::Picture) {
+            self.back = self.tab;
+        }
+        if margin && !self.in_margin {
+            self.tab = Tab::Margin;
+        }
+        (self.in_margin, self.on_picture) = (margin, picture);
+        if !self.offers(self.tab) {
+            self.tab = if margin { Tab::Margin } else { self.back };
         }
     }
 

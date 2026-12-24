@@ -27,6 +27,8 @@ pub(crate) struct Boxes {
     after: Entity<Amount>,
     header: Entity<Amount>,
     footer: Entity<Amount>,
+    pub height: Entity<Amount>,
+    pub width: Entity<Amount>,
 }
 
 /// Which box it is.
@@ -38,6 +40,8 @@ enum Of {
     After,
     Header,
     Footer,
+    Height,
+    Width,
 }
 
 impl Boxes {
@@ -60,10 +64,12 @@ impl Boxes {
             after: amount("Spacing After", Measure::Points, (0.0, 1584.0), Of::After),
             header: amount("Header from Top", long, (0.0, 1584.0), Of::Header),
             footer: amount("Footer from Bottom", long, (0.0, 1584.0), Of::Footer),
+            height: amount("Height", long, (1.0, 1584.0), Of::Height),
+            width: amount("Width", long, (1.0, 1584.0), Of::Width),
         }
     }
 
-    fn all(&self) -> [(Of, &Entity<Amount>); 6] {
+    fn all(&self) -> [(Of, &Entity<Amount>); 8] {
         [
             (Of::Left, &self.left),
             (Of::Right, &self.right),
@@ -71,6 +77,8 @@ impl Boxes {
             (Of::After, &self.after),
             (Of::Header, &self.header),
             (Of::Footer, &self.footer),
+            (Of::Height, &self.height),
+            (Of::Width, &self.width),
         ]
     }
 }
@@ -123,12 +131,12 @@ pub(crate) fn margin_name(m: &Margin) -> &'static str {
     }
 }
 
-fn column() -> Div {
+pub(crate) fn column() -> Div {
     div().flex().flex_col().justify_center().gap(px(6.0))
 }
 
 /// A box of the ribbon with a picture and its name in front.
-fn row_of(image: &'static str, name: &'static str, a: &Entity<Amount>) -> Div {
+pub(crate) fn row_of(image: &'static str, name: &'static str, a: &Entity<Amount>) -> Div {
     let t = theme();
     div()
         .flex()
@@ -144,7 +152,7 @@ impl Shell {
         self.menu.as_ref().is_some_and(|m| m.of == Some(of))
     }
 
-    fn opener(&self, image: &'static str, tone: gpui::Hsla, name: &'static str, of: Drop) -> Div {
+    pub(crate) fn opener(&self, image: &'static str, tone: gpui::Hsla, name: &'static str, of: Drop) -> Div {
         opener(image, tone, name, of, &self.home.spots, self.is_open(of))
     }
 
@@ -168,6 +176,7 @@ impl Shell {
                     can_break,
                 )),
             ))
+            .child(group("Pictures", false, big("image-duo", t.amber, "Picture…", Act::InsertPicture, true)))
             .child(group(
                 "Header & Footer",
                 true,
@@ -443,7 +452,8 @@ impl Shell {
                 look.para(|p| p.before),
                 look.para(|p| p.after),
             ];
-            (paras, [Some(section.header), Some(section.footer)])
+            let size = s.picture().map(|p| p.rect);
+            (paras, [Some(section.header), Some(section.footer), size.map(|r| r.h), size.map(|r| r.w)])
         };
         for ((_, a), v) in self.boxes.all().into_iter().zip(paras.into_iter().chain(from)) {
             a.update(cx, |a, cx| a.follow(v, cx));
@@ -491,6 +501,8 @@ impl Shell {
                 Of::After => Act::Paras(vec![ParaChange::After(v)]),
                 Of::Header => Act::Pages(vec![PageChange::HeaderFrom(v)]),
                 Of::Footer => Act::Pages(vec![PageChange::FooterFrom(v)]),
+                Of::Height => Act::PictureHeight(v),
+                Of::Width => Act::PictureWidth(v),
             };
             d.run(&act, cx);
         });
