@@ -180,3 +180,85 @@ fn moved_text_keeps_its_look() {
     s.move_selection(there, false).unwrap();
     assert_eq!(saved(&s), line("<keepNext/>", &[("<b/>", "two"), ("", "one ")]));
 }
+
+/// Notes, comments and bookmarks go along with the text around them, to a place before it or after it.
+#[test]
+fn what_belongs_to_moved_text_goes_along() {
+    let reference = |name: &str| format!("<w:r><w:{name}Reference w:id=\"2\"/></w:r>");
+    let marked = format!(
+        "<w:p><w:r><w:t xml:space=\"preserve\">one </w:t></w:r><w:bookmarkStart w:id=\"7\" w:name=\"_Ref1\"/>\
+         <w:commentRangeStart w:id=\"2\"/><w:r><w:t>two</w:t></w:r><w:commentRangeEnd w:id=\"2\"/>{}{}{}\
+         <w:bookmarkEnd w:id=\"7\"/><w:r><w:t xml:space=\"preserve\"> three</w:t></w:r></w:p>",
+        reference("comment"),
+        reference("footnote"),
+        reference("endnote"),
+    );
+    let body = p("before") + &marked + &p("after");
+    let [note, end, said] = ["footnote", "endnote", "comment"].map(|n| format!("<w:{n} w:id=\"2\">{}</w:{n}>", p(n)));
+    let more = [("footnotes", &*note), ("endnotes", &*end), ("comments", &*said)];
+    let kept = [
+        "<bookmarkStart ",
+        "name=\"_Ref1\"",
+        "<bookmarkEnd ",
+        "<commentRangeStart ",
+        "<commentRangeEnd ",
+        "<commentReference ",
+        "<footnoteReference ",
+        "<endnoteReference ",
+    ];
+    // In the same paragraph and in others, and with the end of the paragraph.
+    for (to, at) in [((1, 14), (0, 3)), ((1, 14), (2, 3)), ((1, 14), (1, 0)), ((1, 14), (1, 18)), ((2, 2), (0, 0))] {
+        for copy in [false, true] {
+            let mut s = open_with(&body, &more);
+            select(&mut s, (1, 4), to);
+            let (there, was) = (place(&s, at.0, at.1), chosen(&s));
+            s.move_selection(there, copy).unwrap();
+            assert_eq!(chosen(&s), was, "{to:?} {at:?} {copy}");
+            let count = |s: &Session, n: usize| {
+                for k in kept {
+                    assert_eq!(saved(s).matches(k).count(), n, "{k} {to:?} {at:?} {copy}: {}", saved(s));
+                }
+            };
+            count(&s, 1);
+            // They are where the text is now, and stay where they were when that was only copied.
+            s.cut().unwrap();
+            count(&s, usize::from(copy));
+        }
+    }
+}
+
+/// Whoever selects all of a link has the link, and all of what a comment is about the comment.
+#[test]
+fn what_is_around_the_text_moves_as_well() {
+    let part = "<w:commentRangeStart w:id=\"2\"/><w:hyperlink w:anchor=\"there\"><w:r><w:t>two</w:t></w:r></w:hyperlink>\
+                <w:commentRangeEnd w:id=\"2\"/><w:r><w:commentReference w:id=\"2\"/></w:r>";
+    let body = p("one ").replace("</w:p>", part) + "<w:r><w:t xml:space=\"preserve\"> three</w:t></w:r></w:p>";
+    let said = format!("<w:comment w:id=\"2\">{}</w:comment>", p("Why?"));
+    let open = || open_with(&body, &[("comments", &said)]);
+    let mut s = open();
+    s.find_next(&write_session::Query { text: "two".into(), ..Default::default() }, false);
+    assert_eq!(chosen(&s), "two");
+    let there = place(&s, 0, 0);
+    s.move_selection(there, false).unwrap();
+    let now = saved(&s);
+    let order = [
+        "<commentRangeStart",
+        "<hyperlink ",
+        "two",
+        "</hyperlink>",
+        "<commentRangeEnd",
+        "<commentReference",
+        "one ",
+        " three",
+    ];
+    let places: Vec<_> = order.iter().map(|o| now.find(o).unwrap_or(usize::MAX)).collect();
+    assert!(places.is_sorted() && places[7] < usize::MAX, "{places:?} {now}");
+    assert_eq!(now.matches("<hyperlink").count(), 1, "{now}");
+    // A part of the link is only text.
+    let mut s = open();
+    select(&mut s, (0, 6), (0, 8));
+    let was = s.copy().unwrap().text().to_string();
+    let there = place(&s, 0, 0);
+    s.move_selection(there, false).unwrap();
+    assert!(saved(&s).starts_with(&format!("<p><r><t>{was}one ")), "{was} {}", saved(&s));
+}

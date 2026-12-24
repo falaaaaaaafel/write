@@ -223,33 +223,79 @@ impl Snapshot {
     pub fn para(&self, id: NodeId) -> Option<&Arc<Para>> {
         self.stories.iter().find_map(|s| s.para(id))
     }
+
+    /// The selection with the links, bookmarks and the like that are around exactly what is in it.
+    pub fn with_pairs(&self, s: Selection) -> Selection {
+        let Some((from, to)) = self.ordered(s).filter(|_| !s.is_caret()) else { return s };
+        let (Some(first), Some(last)) = (self.para(from.para), self.para(to.para)) else { return s };
+        let (start, end) = if from.para == to.para {
+            let r = with_pairs(first, from.at..to.at);
+            (r.start, r.end)
+        } else {
+            (with_pairs(first, from.at..first.len()).start, with_pairs(last, 0..to.at).end)
+        };
+        let (from, to) = (Pos { at: start, ..from }, Pos { at: end, ..to });
+        let forward = self.ordered(s).is_some_and(|(first, _)| first == s.anchor);
+        if forward { Selection { anchor: from, head: to } } else { Selection { anchor: to, head: from } }
+    }
+}
+
+/// `range` with the links, bookmarks, comments and the like around exactly this part of a paragraph.
+/// Nobody can see on which side of them a selection ends.
+fn with_pairs(p: &Para, range: Range<usize>) -> Range<usize> {
+    let objects: HashMap<usize, &Obj> = p.spans().filter_map(|(at, r)| Some((at, r.obj.as_ref()?))).collect();
+    let unseen = |at: &usize| objects.get(at).is_some_and(|o| half(o).is_some() || o.name() == "w:commentReference");
+    let before = (0..range.start).rev().take_while(unseen).count();
+    let after = (range.end..p.len()).take_while(unseen).count();
+    let reach = range.start - before..range.end + after;
+    let mut out = range.clone();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    for at in reach {
+        let Some(o) = objects.get(&at) else { continue };
+        match half(o) {
+            Some(Half::Open(k)) => open.push((k, at)),
+            Some(Half::Close(k)) => {
+                let Some(i) = open.iter().rposition(|(o, _)| *o == k) else { continue };
+                let start = open.remove(i).1;
+                if start < range.end && at >= range.start {
+                    out = out.start.min(start)..out.end.max(at + 1);
+                }
+            }
+            // This stands after what the comment is about.
+            None if o.name() == "w:commentReference" && at == out.end && out.end > range.end => out.end += 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Which pair an object belongs to, and whether it opens or closes it.
+enum Half {
+    Open(String),
+    Inner,
+    Close(String),
+}
+
+fn half(o: &Obj) -> Option<Half> {
+    let id = || o.el().and_then(|e| e.attr("w:id").map(str::to_string)).unwrap_or_default();
+    match (o.kind, o.name()) {
+        (ObjKind::Open, _) => Some(Half::Open("wrap".into())),
+        (ObjKind::Close, _) => Some(Half::Close("wrap".into())),
+        (_, "w:fldChar") => Some(match o.el()?.attr("w:fldCharType")? {
+            "begin" => Half::Open("field".into()),
+            "end" => Half::Close("field".into()),
+            _ => Half::Inner,
+        }),
+        (_, "w:instrText") => Some(Half::Inner),
+        (ObjKind::Beside, n) if n.ends_with("Start") => Some(Half::Open(format!("{}{}", &n[..n.len() - 5], id()))),
+        (ObjKind::Beside, n) if n.ends_with("End") => Some(Half::Close(format!("{}{}", &n[..n.len() - 3], id()))),
+        _ => None,
+    }
 }
 
 /// The pairs inside a paragraph that must stay whole: links, fields, bookmarks and the like.
 /// Returns the parts of `range` that can go without breaking one.
 pub(crate) fn deletable(p: &Para, range: Range<usize>) -> Vec<Range<usize>> {
-    /// Which pair an object belongs to, and whether it opens or closes it.
-    enum Half {
-        Open(String),
-        Inner,
-        Close(String),
-    }
-    let half = |o: &Obj| -> Option<Half> {
-        let id = || o.el().and_then(|e| e.attr("w:id").map(str::to_string)).unwrap_or_default();
-        match (o.kind, o.name()) {
-            (ObjKind::Open, _) => Some(Half::Open("wrap".into())),
-            (ObjKind::Close, _) => Some(Half::Close("wrap".into())),
-            (_, "w:fldChar") => Some(match o.el()?.attr("w:fldCharType")? {
-                "begin" => Half::Open("field".into()),
-                "end" => Half::Close("field".into()),
-                _ => Half::Inner,
-            }),
-            (_, "w:instrText") => Some(Half::Inner),
-            (ObjKind::Beside, n) if n.ends_with("Start") => Some(Half::Open(format!("{}{}", &n[..n.len() - 5], id()))),
-            (ObjKind::Beside, n) if n.ends_with("End") => Some(Half::Close(format!("{}{}", &n[..n.len() - 3], id()))),
-            _ => None,
-        }
-    };
     let mut keep: HashSet<usize> = HashSet::new();
     let mut open: Vec<(String, usize)> = Vec::new();
     // Field internals wait for the field to end inside the range.

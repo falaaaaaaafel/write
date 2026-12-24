@@ -1,7 +1,10 @@
 //! Colours of the window: frosted islands on a ground that takes the colour of the section, one blue
 //! for what is chosen, and a few colours that tell kinds of commands apart. All of it is there twice, for
 //! a bright window and for a dark one.
-use crate::night::{NIGHT, night};
+use crate::{
+    night::{NIGHT, night},
+    size,
+};
 use gpui::{Background, BoxShadow, Hsla, Rgba, linear_color_stop, linear_gradient, px};
 use std::{cell::Cell, sync::LazyLock};
 use write_doc::format::Rgb;
@@ -343,8 +346,10 @@ pub fn tile_ground(tone: Hsla) -> Background {
 pub fn raised() -> Vec<BoxShadow> {
     let c = theme().shade;
     vec![
-        BoxShadow::new(px(0.), px(1.), c.opacity(0.07)).blur_radius(px(2.)),
-        BoxShadow::new(px(0.), px(4.), c.opacity(0.11)).blur_radius(px(14.)).spread_radius(px(-5.)),
+        BoxShadow::new(size::px(0.), size::px(1.), c.opacity(0.07)).blur_radius(size::px(2.)),
+        BoxShadow::new(size::px(0.), size::px(4.), c.opacity(0.11))
+            .blur_radius(size::px(14.))
+            .spread_radius(size::px(-5.)),
     ]
 }
 
@@ -352,8 +357,8 @@ pub fn raised() -> Vec<BoxShadow> {
 pub fn knob() -> Vec<BoxShadow> {
     let c = theme().shade;
     vec![
-        BoxShadow::new(px(0.), px(0.), c.opacity(0.08)).spread_radius(px(0.5)),
-        BoxShadow::new(px(0.), px(1.5), c.opacity(0.22)).blur_radius(px(4.)),
+        BoxShadow::new(size::px(0.), size::px(0.), c.opacity(0.08)).spread_radius(size::px(0.5)),
+        BoxShadow::new(size::px(0.), size::px(1.5), c.opacity(0.22)).blur_radius(size::px(4.)),
     ]
 }
 
@@ -370,8 +375,10 @@ pub fn paper() -> Vec<BoxShadow> {
 pub fn floating() -> Vec<BoxShadow> {
     let c = theme().shade;
     vec![
-        BoxShadow::new(px(0.), px(0.), c.opacity(0.1)).spread_radius(px(1.)),
-        BoxShadow::new(px(0.), px(14.), c.opacity(0.26)).blur_radius(px(40.)).spread_radius(px(-8.)),
+        BoxShadow::new(size::px(0.), size::px(0.), c.opacity(0.1)).spread_radius(size::px(1.)),
+        BoxShadow::new(size::px(0.), size::px(14.), c.opacity(0.26))
+            .blur_radius(size::px(40.))
+            .spread_radius(size::px(-8.)),
     ]
 }
 

@@ -1,5 +1,6 @@
 //! Pictures in the document, and what else has to be painted before the window can draw it: blends, and pictures
 //! that are turned or cut out along an outline. It happens in the background, at the size they are shown.
+use crate::theme::on_page;
 use gpui::{App, EntityId, RenderImage, Window};
 use image::{Frame, RgbaImage, imageops};
 use std::{
@@ -81,7 +82,13 @@ type Size = u32;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Of {
-    Picture { part: Arc<str>, flip: (bool, bool), tone: Tone },
+    /// `lit` puts white paper behind what is see-through, for pages that are dark.
+    Picture {
+        part: Arc<str>,
+        flip: (bool, bool),
+        tone: Tone,
+        lit: bool,
+    },
     Blend(Arc<Blend>),
 }
 
@@ -139,7 +146,7 @@ impl Pictures {
     /// drawn is told once it is.
     pub fn whole(&self, i: &Image, width: f32, window: &mut Window, cx: &mut App) -> Picture {
         let Some(size) = self.size(&i.part) else { return Picture::Bad };
-        let of = Of::Picture { part: i.part.clone(), flip: i.flip, tone: i.tone };
+        let of = Of::Picture { part: i.part.clone(), flip: i.flip, tone: i.tone, lit: on_page().dark };
         let key = Key { of, exactly: [].into() };
         self.get(key, level(size, width), || Some(Job { bytes: Some((self.files)(&i.part)?), cut: None }), window, cx)
     }
@@ -148,7 +155,10 @@ impl Pictures {
     pub fn cut(&self, cut: Cut, width: f32, window: &mut Window, cx: &mut App) -> Picture {
         let (of, part) = match &cut.what {
             Ink::Picture(i) if self.size(&i.part).is_none() => return Picture::Bad,
-            Ink::Picture(i) => (Of::Picture { part: i.part.clone(), flip: i.flip, tone: i.tone }, Some(i.part.clone())),
+            Ink::Picture(i) => (
+                Of::Picture { part: i.part.clone(), flip: i.flip, tone: i.tone, lit: on_page().dark },
+                Some(i.part.clone()),
+            ),
             Ink::Blend(b) => (Of::Blend(b.clone()), None),
         };
         let key = Key { of, exactly: cut.exactly() };
@@ -304,10 +314,13 @@ fn next_width(width: f32) -> Size {
 fn make(key: &Key, size: Size, job: &Job) -> Option<RgbaImage> {
     let bytes = job.bytes.as_deref();
     let mut image = match (&job.cut, &key.of) {
-        (Some(cut), _) => painted(cut, size, bytes)?,
-        (None, Of::Picture { flip, tone, .. }) => {
+        (Some(cut), of) => painted(cut, size, bytes, matches!(of, Of::Picture { lit: true, .. }))?,
+        (None, Of::Picture { flip, tone, lit, .. }) => {
             let mut i = shrink(read_picture(bytes?).ok()?.into_rgba8(), 1 << size);
             tone.apply(&mut i);
+            if *lit {
+                on_white(&mut i);
+            }
             if flip.0 {
                 imageops::flip_horizontal_in_place(&mut i);
             }
@@ -322,8 +335,16 @@ fn make(key: &Key, size: Size, job: &Job) -> Option<RgbaImage> {
     Some(image)
 }
 
+fn on_white(i: &mut RgbaImage) {
+    for p in i.pixels_mut().filter(|p| p.0[3] < 255) {
+        let part = f32::from(p.0[3]) / 255.0;
+        let [r, g, b] = [p.0[0], p.0[1], p.0[2]].map(|v| (f32::from(v) * part + 255.0 * (1.0 - part)).round() as u8);
+        p.0 = [r, g, b, 255];
+    }
+}
+
 /// Paints something `width` pixels wide.
-fn painted(cut: &Cut, width: u32, bytes: Option<&[u8]>) -> Option<RgbaImage> {
+fn painted(cut: &Cut, width: u32, bytes: Option<&[u8]>, lit: bool) -> Option<RgbaImage> {
     let (area, box_) = (cut.area(), cut.bounds());
     if box_.w <= 0.0 || box_.h <= 0.0 {
         return None;
@@ -366,6 +387,9 @@ fn painted(cut: &Cut, width: u32, bytes: Option<&[u8]>) -> Option<RgbaImage> {
             let halve = level(pixels.dimensions(), own_w * scale);
             pixels = shrink(pixels, 1 << halve);
             i.tone.apply(&mut pixels);
+            if lit {
+                on_white(&mut pixels);
+            }
             let (pw, ph) = pixels.dimensions();
             let source = Pixmap::from_vec(premultiplied(pixels.into_raw()), IntSize::from_wh(pw, ph)?)?;
             let (kx, ky) = (own_w / pw as f32, own_h / ph as f32);
@@ -511,10 +535,10 @@ mod tests {
 
     #[test]
     fn a_turned_picture_is_turned_with_its_outline() {
-        let i = painted(&picture(Outline::Rect, 90.0), 20, Some(&two_halves())).unwrap();
+        let i = painted(&picture(Outline::Rect, 90.0), 20, Some(&two_halves()), false).unwrap();
         assert_eq!(i.dimensions(), (20, 40));
         assert_eq!((i.get_pixel(10, 5).0, i.get_pixel(10, 35).0), (RED, BLUE), "what was left is at the top");
-        let i = painted(&picture(Outline::Rect, 30.0), 100, Some(&two_halves())).unwrap();
+        let i = painted(&picture(Outline::Rect, 30.0), 100, Some(&two_halves()), false).unwrap();
         let (w, h) = write_layout::draw::around((40.0, 20.0), 30.0);
         assert!((i.width() as f32 / i.height() as f32 - w / h).abs() < 0.03);
         assert_eq!(i.get_pixel(0, 0).0[3], 0, "the corners are empty");
@@ -523,13 +547,24 @@ mod tests {
     #[test]
     fn a_picture_is_cut_out_flipped_and_cropped() {
         let mut round = picture(Outline::Ellipse, 0.0);
-        let i = painted(&round, 80, Some(&two_halves())).unwrap();
+        let i = painted(&round, 80, Some(&two_halves()), false).unwrap();
         assert_eq!((i.get_pixel(1, 1).0[3], i.get_pixel(20, 20).0, i.get_pixel(60, 20).0), (0, RED, BLUE));
         let Ink::Picture(image) = &mut round.what else { panic!() };
         (image.flip.0, image.crop.top) = (true, -1.0);
-        let i = painted(&round, 80, Some(&two_halves())).unwrap();
+        let i = painted(&round, 80, Some(&two_halves()), false).unwrap();
         assert_eq!((i.get_pixel(20, 30).0, i.get_pixel(60, 30).0), (BLUE, RED));
         assert_eq!(i.get_pixel(40, 10).0[3], 0, "nothing is above a picture that takes the lower half");
+    }
+
+    /// Black lines on nothing are still to be seen on a dark page.
+    #[test]
+    fn a_picture_on_a_dark_page_lies_on_white() {
+        let half = RgbaImage::from_fn(40, 20, |x, _| Rgba(if x < 20 { [0, 0, 0, 255] } else { [0, 0, 0, 0] }));
+        let mut bytes = std::io::Cursor::new(vec![]);
+        half.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let round = painted(&picture(Outline::Ellipse, 0.0), 80, Some(bytes.get_ref()), true).unwrap();
+        let at = |x, y| round.get_pixel(x, y).0;
+        assert_eq!((at(20, 20), at(60, 20), at(79, 1)[3]), ([0, 0, 0, 255], [255; 4], 0));
     }
 
     #[test]
@@ -538,7 +573,7 @@ mod tests {
         let Ink::Picture(image) = &mut all.what else { panic!() };
         // At 96 pixels to an inch, 40 pixels are 30 points; so are a quarter of them 7.5.
         image.tiles = Some((0.25, 0.25));
-        let i = painted(&all, 400, Some(&two_halves())).unwrap();
+        let i = painted(&all, 400, Some(&two_halves()), false).unwrap();
         let at = |points: f32| i.get_pixel((points * 10.0) as u32, 5).0;
         assert_eq!((at(1.9), at(5.6), at(9.4), at(13.1)), (RED, BLUE, RED, BLUE));
     }
@@ -547,7 +582,7 @@ mod tests {
     fn blends_go_from_one_colour_to_the_other() {
         let stop = |at, v| Stop { at, color: Rgb(v, v, v), alpha: 255 };
         let along = |run| Ink::Blend(Arc::new(Blend::new(vec![stop(0, 0), stop(1000, 200)], run, true).unwrap()));
-        let shown = |run, turn| painted(&cut(along(run), &Outline::Rect, turn), 40, None).unwrap();
+        let shown = |run, turn| painted(&cut(along(run), &Outline::Rect, turn), 40, None, false).unwrap();
         let near = |i: &RgbaImage, x: u32, y: u32, v: u8| {
             let p = i.get_pixel(x, y).0;
             // A pixel is measured in its middle.

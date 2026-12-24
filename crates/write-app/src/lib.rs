@@ -1,6 +1,7 @@
 //! The window of Write.
 pub mod act;
 mod amount;
+mod appearance;
 pub mod assets;
 mod border_form;
 mod borders;
@@ -22,7 +23,6 @@ pub mod journal;
 pub mod keytips;
 mod kit;
 mod lines;
-mod look;
 pub mod motion;
 mod nav;
 mod night;

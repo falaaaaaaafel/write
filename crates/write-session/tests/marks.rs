@@ -87,3 +87,16 @@ fn hidden_letters_show_when_asked_for() {
     assert!([5, 10, 11].contains(&s.selection().head.at), "{:?}", s.selection());
     assert_eq!(find(&s), 0);
 }
+
+/// With hidden letters in sight there can be more pages than in the file.
+#[test]
+fn pages_are_counted_as_on_paper() {
+    let end = |t: &str| p(t).replace("</w:t>", "</w:t><w:br w:type=\"page\"/>");
+    let secret = end("secret").replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>");
+    let mut s = open(&(end("one") + &secret + &end("two") + &p("three")));
+    assert_eq!((s.layout().pages.len(), s.on_paper(1)), (3, (1, 3)));
+    s.reveal(true);
+    assert_eq!(s.layout().pages.len(), 4);
+    let there = [0, 1, 2, 3].map(|n| s.on_paper(n));
+    assert_eq!(there, [(0, 3), (1, 3), (1, 3), (2, 3)]);
+}

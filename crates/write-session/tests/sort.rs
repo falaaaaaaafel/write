@@ -266,3 +266,36 @@ fn cells_that_were_merged_over_rows_are_in_the_way() {
     assert!(matches!(s.sort(&by(SortAs::Text)), Err(Error::Merged)));
     assert!(!s.can_undo());
 }
+
+#[test]
+fn what_was_put_in_order_stays_selected() {
+    let mut down = by(SortAs::Text);
+    down.keys[0].down = true;
+    // The end of the last paragraph may be a part of it or not.
+    for to in [(2, 1), (3, 0)] {
+        let mut s = open(&paras(&["c", "b", "a", "z"]));
+        select(&mut s, (0, 0), to);
+        s.sort(&by(SortAs::Text)).unwrap();
+        assert_eq!(texts(&s), ["a", "b", "c", "z"], "{to:?}");
+        s.sort(&down).unwrap();
+        assert_eq!(texts(&s), ["c", "b", "a", "z"], "{to:?}");
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(texts(&s), ["c", "b", "a", "z"]);
+    }
+    // The same for rows.
+    let row = |t: &str| format!("<w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>", p(t), p("x"));
+    let grid = "<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>";
+    let table = format!("<w:tbl><w:tblPr/>{grid}{}</w:tbl>{}", ["c", "b", "a", "z"].map(row).concat(), p("end"));
+    let mut s = open(&table);
+    select(&mut s, (0, 0), (5, 0));
+    s.sort(&by(SortAs::Text)).unwrap();
+    s.sort(&down).unwrap();
+    let first: Vec<String> = texts(&s).into_iter().step_by(2).collect();
+    assert_eq!(first, ["c", "b", "a", "z", "end"]);
+    // With only a caret nothing gets selected.
+    let mut s = open(&paras(&["b", "a"]));
+    select(&mut s, (0, 1), (0, 1));
+    s.sort(&by(SortAs::Text)).unwrap();
+    assert!(s.selection().is_caret() && !s.any_selected());
+}

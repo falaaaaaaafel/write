@@ -4,7 +4,7 @@ use crate::{
     combo::{Combo, Leaving},
     desk::Desk,
     dialog::{Deed, Form},
-    home::{font_choices, kind_of, read_size, size_name},
+    home::{UNDERLINES, font_choices, kind_of, read_size, size_name},
     inks::{Inks, Row},
     kit::{card, line, mark_box, pair, switch, switch_line},
     preview::preview,
@@ -31,16 +31,6 @@ const EFFECTS: [[(&str, Toggle); 2]; 3] = [
 const HIDDEN: (&str, Toggle) = ("Hidden", Toggle::Hidden);
 
 const NO_LINE: &str = "None";
-const LINES: [(&str, &str); 8] = [
-    ("Single", "single"),
-    ("Words only", "words"),
-    ("Double", "double"),
-    ("Thick", "thick"),
-    ("Dotted", "dotted"),
-    ("Dashed", "dash"),
-    ("Dot-dash", "dotDash"),
-    ("Wave", "wave"),
-];
 
 const TABS: [&str; 2] = ["Font", "Advanced"];
 
@@ -76,7 +66,7 @@ impl Focusable for FontForm {
 fn line_name(now: Option<(LineStyle, bool)>, words: bool) -> &'static str {
     let Some(now) = now else { return NO_LINE };
     let same = |value| (value == "words") == words && kind_of(value) == now;
-    LINES.iter().find(|l| same(l.1)).map_or("", |l| l.0)
+    UNDERLINES.iter().find(|l| same(l.2)).map_or("", |l| l.1)
 }
 
 impl FontForm {
@@ -93,7 +83,7 @@ impl FontForm {
         let font = choice("Font", vec![], true, name.into());
         let sizes = SIZES.iter().map(|s| size_name(*s).into()).collect();
         let size = choice("Font Size", sizes, true, was.letter(|f| f.size).map_or("".into(), |s| size_name(s).into()));
-        let names = std::iter::once(NO_LINE).chain(LINES.map(|l| l.0)).map(Into::into).collect();
+        let names = std::iter::once(NO_LINE).chain(UNDERLINES.map(|l| l.1)).map(Into::into).collect();
         let now = was.letter(|f| (f.underline, f.underline_words)).map_or("", |(line, words)| line_name(line, words));
         let below = choice("Underline", names, false, now.into());
         let (fonts, face) = font_choices(&desk, cx);
@@ -176,7 +166,7 @@ impl FontForm {
         if now.is_empty() || was.is_some_and(|(line, words)| line_name(line, words) == &*now) {
             return None;
         }
-        Some(LINES.iter().find(|l| *l.0 == *now).map(|l| l.1))
+        Some(UNDERLINES.iter().find(|l| *l.1 == *now).map(|l| l.2))
     }
 
     /// What the user changed, or what is wrong with it.

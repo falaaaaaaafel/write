@@ -1,14 +1,14 @@
 //! The Home tab: how letters, paragraphs and lists look, styles, and finding text.
 use crate::{
     act::{Act, Do, Drop},
+    appearance::appearance_items,
     assets::known_as,
     borders::{EDGES, Pen, alike, border_items, frames, turn},
     choices::settings,
-    combo::{Chosen, Combo, Face, Leaving},
+    combo::{Combo, Face, Leaving, Picked},
     desk::Desk,
     field::{Field, Typed},
     kit::{bare, big, group, group_with, icon, mark, press, shelf, small, split, unfolder},
-    look::look_items,
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
@@ -53,16 +53,16 @@ pub(crate) struct Home {
     pub pen: Pen,
 }
 
-/// The kinds of lines below letters, by name.
-const UNDERLINES: [(&str, &str); 8] = [
-    ("Underline", "single"),
-    ("Words Only", "words"),
-    ("Double Underline", "double"),
-    ("Thick Underline", "thick"),
-    ("Dotted Underline", "dotted"),
-    ("Dashed Underline", "dash"),
-    ("Dot-Dash Underline", "dotDash"),
-    ("Wave Underline", "wave"),
+/// The kinds of lines below letters: by name, by the short one that a list of them has, and in the file.
+pub(crate) const UNDERLINES: [(&str, &str, &str); 8] = [
+    ("Underline", "Single", "single"),
+    ("Words Only", "Words only", "words"),
+    ("Double Underline", "Double", "double"),
+    ("Thick Underline", "Thick", "thick"),
+    ("Dotted Underline", "Dotted", "dotted"),
+    ("Dashed Underline", "Dashed", "dash"),
+    ("Dot-Dash Underline", "Dot-dash", "dotDash"),
+    ("Wave Underline", "Wave", "wave"),
 ];
 
 /// The least width of a style in the ribbon.
@@ -220,11 +220,11 @@ impl Home {
         let font = cx.new(|cx| Combo::new("Font", vec![], true, Leaving::Forgets, w, cx));
         let size = cx.new(|cx| Combo::new("Font Size", sizes, true, Leaving::Forgets, w, cx));
         let hex = cx.new(|cx| Field::new("Color code", "1F3FA8", w, cx));
-        cx.subscribe_in(&font, w, |me, _, Chosen(name), w, cx| {
+        cx.subscribe_in(&font, w, |me, _, Picked(name), w, cx| {
             me.run(&Do(Act::Letters(CharChange::Font(name.to_string().into()))), w, cx);
         })
         .detach();
-        cx.subscribe_in(&size, w, |me, _, Chosen(text), w, cx| match read_size(text) {
+        cx.subscribe_in(&size, w, |me, _, Picked(text), w, cx| match read_size(text) {
             Some(size) => me.run(&Do(Act::Letters(CharChange::Size(size))), w, cx),
             None => me.leave(w, cx),
         })
@@ -417,7 +417,7 @@ impl Shell {
                         mark("arrows-down-up", t.text, "Line Spacing", Act::Drop(Drop::Spacing), false),
                     ))
                     .child(split(
-                        Drop::Ground,
+                        Drop::ParaShading,
                         ink(
                             "paint-bucket",
                             t.amber,
@@ -426,7 +426,7 @@ impl Shell {
                             self.home.ground.map(|p| p.rgb),
                         ),
                     ))
-                    .child(split(Drop::Lines, self.border_button(&s))),
+                    .child(split(Drop::ParaBorders, self.border_button(&s))),
             );
         let styles = self.gallery(&s, cards);
         let edit = |image, name, act| match matches!(fits, Fits::All | Fits::Editing) {
@@ -565,11 +565,11 @@ impl Shell {
                 };
                 CASES.into_iter().map(row).collect()
             }
-            Drop::Lines => border_items(s, &self.home.pen),
-            Drop::Ground => self.colors(of, "No Color", s.frame(s.framed()).shade, s, cx),
+            Drop::ParaBorders => border_items(s, &self.home.pen),
+            Drop::ParaShading => self.colors(of, "No Color", s.frame(s.framed()).shade, s, cx),
             Drop::Underline => {
                 let now = look.letter(|f| (f.underline, f.underline_words)).filter(|u| u.0.is_some());
-                let rows = UNDERLINES.iter().map(|(name, value)| {
+                let rows = UNDERLINES.iter().map(|(name, _, value)| {
                     let kind = kind_of(value);
                     Item::Row(Pick {
                         more: None,
@@ -638,7 +638,7 @@ impl Shell {
                 };
                 lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
             }
-            Drop::Appearance => look_items(cx),
+            Drop::Appearance => appearance_items(cx),
             Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::Table
             | Drop::SelectCells
@@ -813,7 +813,7 @@ fn painted(of: Drop, paint: Option<Paint>) -> Act {
     match of {
         Drop::Shading => Act::Table(TableChange::Shade(paint)),
         Drop::PenColor => Act::PenColor(paint),
-        Drop::Ground => Act::Ground(paint),
+        Drop::ParaShading => Act::Ground(paint),
         _ => Act::Letters(CharChange::Color(paint)),
     }
 }

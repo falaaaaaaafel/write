@@ -47,7 +47,7 @@ tetap di gelombang sesudahnya.
 Cara kerjanya sama dengan gelombang 1: uji lebih dulu, dua peninjau terpisah, lalu commit di `main`
 dan tangkapan layar.
 
-1. **Harian dan mode gelap.**
+1. **Harian dan mode gelap.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 2. **Section dan kolom.**
 3. **Bab.** Penomoran bertingkat dan daftar judul.
 4. **Field dan rujukan.** Satu mesin field, menggantikan tiga pembaca yang ada sekarang; lalu caption,

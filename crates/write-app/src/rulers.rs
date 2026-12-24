@@ -6,10 +6,10 @@ use crate::{
     amount::Measure,
     desk::Desk,
     files::paper,
-    kit::{FONT, press},
+    kit::{FONT, chip, press},
     paint::{stroke, trace},
     size::{px, ratio, usual},
-    theme::theme,
+    theme::{on_page, theme},
 };
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, Hitbox, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
@@ -347,13 +347,13 @@ impl Rulers {
             (point(x, at.y.max(b.top())), point(x, (at.y + gpui::px(r.paper.1 * k)).min(b.bottom())))
         };
         if b.contains(&a) || b.contains(&z) {
-            stroke(a, z, px(1.0), LineStyle::Dashed, theme().accent, w);
+            stroke(a, z, px(1.0), LineStyle::Dashed, on_page().accent, w);
         }
     }
 
     /// What is pulled, and how far it is from where it counts from.
     fn chip(&self, cx: &App) -> Option<AnyElement> {
-        let (t, d) = (theme(), self.drag.as_ref().filter(|d| d.moved)?);
+        let d = self.drag.as_ref().filter(|d| d.moved)?;
         let r = self.now(cx)?;
         let write = |v: f32| Measure::with(paper(cx)).write(v);
         let text = match d.grip {
@@ -380,19 +380,8 @@ impl Rulers {
         } else {
             (at.x - origin.x + gpui::px(d.to * k) + px(ROOM.1 - WIDE / 2.0), px(ROOM.0 + 6.0))
         };
-        let chip = div()
-            .debug_selector(|| "size".into())
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(9.0))
-            .bg(t.chip)
-            .text_color(t.on_chip)
-            .text_size(px(12.0))
-            .line_height(px(16.0))
-            .whitespace_nowrap()
-            .child(text);
         let place = div().absolute().left(x).top(y).w(px(WIDE)).flex();
-        Some(place.when(!down, |d| d.justify_center()).child(chip).into_any_element())
+        Some(place.when(!down, |d| d.justify_center()).child(chip(text)).into_any_element())
     }
 
     /// One of the two rulers.

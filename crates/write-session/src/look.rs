@@ -139,6 +139,11 @@ impl Session {
         chosen.paras.into_iter().map(|(p, r)| self.part(&p, r)).collect()
     }
 
+    /// Whether more than one paragraph is selected. In a long text that is known long before all its parts are.
+    pub(crate) fn several(&self) -> bool {
+        self.selection.anchor.para != self.selection.head.para || self.parts().len() > 1
+    }
+
     /// The properties that text typed at the caret gets.
     pub(crate) fn typing(&self) -> Props {
         let head = self.selection.head;

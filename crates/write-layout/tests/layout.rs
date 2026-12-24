@@ -218,6 +218,24 @@ fn sp12_one_frame_leaves_room_for_the_line_between_its_paragraphs() {
     assert_eq!(l.pages[0].items.iter().filter(|i| across(i)).count(), 3);
 }
 
+/// A line between paragraphs needs no frame around them, but both have to ask for it.
+#[test]
+fn sp12_a_line_between_paragraphs_can_stand_alone() {
+    let line = "<w:pBdr><w:between w:val=\"single\" w:sz=\"6\" w:space=\"8\" w:color=\"112233\"/></w:pBdr>";
+    let lines = |props: [&str; 3]| {
+        let l = lay(&open(&props.map(|x| p(x, "text")).concat()));
+        let across = |i: &&Placed| matches!(i.what, What::Rule { from, to, .. } if from.1 == to.1);
+        let b = body(&l);
+        let room = b[1].top - b[0].top - b[0].height;
+        (l.pages[0].items.iter().filter(across).count(), room)
+    };
+    let (all, room) = lines([line; 3]);
+    assert_eq!(all, 2);
+    near(room, 16.75);
+    assert_eq!(lines([line, line, ""]).0, 1);
+    assert_eq!(lines([line, "", line]), (0, 0.0));
+}
+
 #[test]
 fn sp06_pages_start_without_the_space_before() {
     let text: String = (0..60).map(|n| p("<w:spacing w:before=\"200\"/>", &format!("line {n}"))).collect();

@@ -683,6 +683,22 @@ fn face(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool)
         .child(tile(image, tone, 36.).when(on, |d| d.group_active(name, |s| s.size(px(34.)).m(px(1.)))))
 }
 
+/// What something that is pulled would be, next to it.
+pub fn chip(text: String) -> Div {
+    let t = theme();
+    div()
+        .debug_selector(|| "size".into())
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(9.0))
+        .bg(t.chip)
+        .text_color(t.on_chip)
+        .text_size(px(12.0))
+        .line_height(px(16.0))
+        .whitespace_nowrap()
+        .child(text)
+}
+
 /// A frosted surface that lies on the ground of the window.
 pub fn island(round: f32) -> Div {
     let t = theme();

@@ -5,7 +5,7 @@ use crate::{
     dialog::{Deed, Form},
     kit::{card, icon, labelled, line, pair, radio, segments, switch_line},
     size::{px, usual},
-    theme::theme,
+    theme::{on_page, theme},
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -35,7 +35,7 @@ pub struct Sheet {
 impl Sheet {
     /// Draws the page as large as there is room for.
     pub fn draw(self, b: Bounds<Pixels>, w: &mut Window) {
-        let t = theme();
+        let t = on_page();
         let k = (usual(b.size.width) / self.size.0).min(usual(b.size.height) / self.size.1);
         let (wide, high) = (self.size.0 * k, self.size.1 * k);
         let corner = b.center() - point(px(wide / 2.0), px(high / 2.0));

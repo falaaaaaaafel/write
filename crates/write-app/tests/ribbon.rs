@@ -623,8 +623,8 @@ fn view(cx: &mut TestAppContext) {
         ("Appearance > 150 Percent", 1.5),
         ("Appearance > 175 Percent", 1.75),
         ("Appearance > 200 Percent", 2.0),
-        ("Appearance > 100 Percent", 1.0),
         ("Appearance > As in System", 1.0),
+        ("Appearance > 100 Percent", 1.0),
     ] {
         h.press(choice);
         assert!((high(&mut h) / usual - much).abs() < 0.02, "{choice}");

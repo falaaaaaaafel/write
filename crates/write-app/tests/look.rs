@@ -52,11 +52,15 @@ fn the_next_start_looks_the_same(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_pdf_stays_as_the_document_is(cx: &mut TestAppContext) {
     let mut app = start(Some(sample()), cx);
-    let made = |app: &mut App| app.session(|s| s.pdf(PdfWishes::default()).make().unwrap());
+    let made = |app: &mut App| {
+        let mut job = app.session(|s| s.pdf(PdfWishes::default()));
+        job.time = std::time::UNIX_EPOCH;
+        job.make().unwrap()
+    };
     let bright = made(&mut app);
     app.run(Act::Appearance(Appearance::Dark));
     app.run(Act::DarkPage);
-    assert_eq!(made(&mut app).bytes.len(), bright.bytes.len());
+    assert!(made(&mut app).bytes == bright.bytes);
 }
 
 #[gpui::test]

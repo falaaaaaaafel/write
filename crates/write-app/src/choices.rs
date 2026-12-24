@@ -7,6 +7,11 @@ pub(crate) struct Chosen(Settings);
 
 impl Global for Chosen {}
 
+/// Whether the desktop is dark, as a window heard it last.
+struct Desktop(WindowAppearance);
+
+impl Global for Desktop {}
+
 /// Reads what was chosen the last time, unless that was done already.
 pub fn load(cx: &mut App) {
     if !cx.has_global::<Chosen>() {
@@ -29,10 +34,17 @@ pub fn choose(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     show(cx);
 }
 
-/// Makes the windows look as was chosen. This is needed again when the desktop gets dark or bright.
-pub fn show(cx: &mut App) {
+/// The desktop got dark or bright.
+pub fn follow(desktop: WindowAppearance, cx: &mut App) {
+    cx.set_global(Desktop(desktop));
+    show(cx);
+}
+
+/// Makes the windows look as was chosen.
+fn show(cx: &mut App) {
     let now = settings(cx);
-    darken(is_dark(now.appearance, cx.window_appearance()), now.dark_page);
+    let desktop = cx.try_global::<Desktop>().map_or_else(|| cx.window_appearance(), |d| d.0);
+    darken(is_dark(now.appearance, desktop), now.dark_page);
     cx.refresh_windows();
 }
 
@@ -46,6 +58,25 @@ fn is_dark(look: Appearance, desktop: WindowAppearance) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::theme;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_desktop_gets_dark_and_bright_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let folder = std::env::temp_dir().join(format!("write-choices-{}", std::process::id()));
+            cx.set_global(crate::files::State(folder.clone()));
+            follow(WindowAppearance::Dark, cx);
+            assert!(theme().dark);
+            choose(cx, |s| s.appearance = Appearance::Light);
+            assert!(!theme().dark);
+            choose(cx, |s| s.appearance = Appearance::System);
+            assert!(theme().dark);
+            follow(WindowAppearance::Light, cx);
+            assert!(!theme().dark);
+            let _ = std::fs::remove_dir_all(folder);
+        });
+    }
 
     #[test]
     fn the_window_is_as_the_desktop_unless_told_otherwise() {

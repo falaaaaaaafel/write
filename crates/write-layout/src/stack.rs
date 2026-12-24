@@ -153,9 +153,10 @@ impl Joint {
     pub fn of(a: &ParaFormat, b: &ParaFormat) -> Option<Joint> {
         let Edges { top, left, bottom, right } = a.borders;
         let lined = top.or(left).or(bottom).or(right).is_some();
-        let joined = framed(a)
+        // Lines between paragraphs can be all that there is.
+        let ruled = a.between.is_some() && b.between.is_some();
+        let joined = (ruled || framed(a) && (lined || b.shade.is_some()))
             && a.borders == b.borders
-            && (lined || b.shade.is_some())
             && (a.left + a.first.min(0.0) - b.left - b.first.min(0.0)).abs() < 0.05
             && (a.right - b.right).abs() < 0.05;
         let space = |f: &ParaFormat| f.between.map_or(0.0, |b| b.space);

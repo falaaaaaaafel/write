@@ -4,6 +4,7 @@ use icu_collator::{Collator, CollatorPreferences, options::CollatorOptions, opti
 use icu_locale_core::Locale;
 use std::{cmp::Ordering, collections::HashSet, sync::Arc};
 use write_doc::{
+    Pos, Selection,
     format::Merge,
     model::*,
     table::{Grid, GridRow, Parts, Reach},
@@ -408,7 +409,9 @@ impl Session {
         let ends: Vec<Option<String>> =
             old.iter().map(|id| snap.para(*id).and_then(|p| p.props.get("sectPr").map(str::to_string))).collect();
         let moved: HashSet<NodeId> = old.iter().zip(&ends).filter(|(_, e)| e.is_some()).map(|(id, _)| *id).collect();
-        self.dress(|e| {
+        let selection = self.in_order_again(&old, &new);
+        self.dress_near(|e, after| {
+            *after = selection;
             e.arrange(&new)?;
             for (id, end) in new.iter().zip(&ends) {
                 if end.is_some() || moved.contains(id) {
@@ -417,5 +420,22 @@ impl Session {
             }
             Ok(())
         })
+    }
+
+    /// The selection from the first to the last of what is put in order. A caret or a word in a table stays
+    /// where it is.
+    fn in_order_again(&self, old: &[NodeId], new: &[NodeId]) -> Selection {
+        let (snap, now) = (self.snapshot(), self.selection());
+        let ends = |id: &NodeId| -> Option<(Pos, Pos)> {
+            let paras = snap.table(*id).map_or_else(|| snap.para(*id).into_iter().collect(), |row| row.paras());
+            let (first, last) = (paras.first()?, paras.last()?);
+            Some((Pos { para: first.id, at: 0 }, Pos { para: last.id, at: last.len() }))
+        };
+        let rows = new.first().is_some_and(|id| snap.table(*id).is_some());
+        let whole = if rows { matches!(snap.reach(now), Some(Reach::Cells(_))) } else { self.any_selected() };
+        let (Some(first), Some(last)) = (new.first().and_then(ends), new.last().and_then(ends)) else { return now };
+        // The selection may go on to the start of what comes next.
+        let next = snap.ordered(now).map(|o| o.1).filter(|to| !rows && !old.contains(&to.para));
+        if whole { Selection { anchor: first.0, head: next.unwrap_or(last.1) } } else { now }
     }
 }

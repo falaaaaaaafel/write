@@ -143,6 +143,19 @@ fn lines_around_a_paragraph(cx: &mut TestAppContext) {
     let props =
         format!("<pBdr>{}{}{}</pBdr>", thin("top", 1), side("bottom", "double", 12, "C00000", 1), thin("right", 4));
     assert_eq!(app.xml(), para(&props, "Tide"));
+    // A colour that is not one draws nothing. The caret goes to it, so that it can be put right.
+    frame(&mut app);
+    app.tap("None");
+    app.tap("Color code");
+    app.typed("12z");
+    app.tap("Bottom");
+    app.keys("ctrl-a");
+    app.typed("12A0C8");
+    app.tap("Bottom");
+    app.tap("Done");
+    let under = format!("<pBdr>{}</pBdr>", side("bottom", "single", 4, "12A0C8", 1));
+    assert_eq!(app.xml(), para(&under, "Tide"));
+    app.keys("ctrl-z");
     // The dialog shows what there is, and “None” takes it all away.
     frame(&mut app);
     app.tap("None");

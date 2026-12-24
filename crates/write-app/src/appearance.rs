@@ -14,7 +14,7 @@ const LOOKS: [(&str, Appearance); 3] =
     [("System", Appearance::System), ("Light", Appearance::Light), ("Dark", Appearance::Dark)];
 
 /// What the list holds.
-pub(crate) fn look_items(cx: &App) -> Vec<Item> {
+pub(crate) fn appearance_items(cx: &App) -> Vec<Item> {
     let now = settings(cx);
     let pick = |(name, look): (&'static str, Appearance)| Pick {
         name: name.into(),

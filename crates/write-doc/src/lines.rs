@@ -70,18 +70,10 @@ impl Edge {
     }
 
     pub(crate) fn has(self, side: &str) -> bool {
-        let inside = side.starts_with("w:inside") || side == "w:between";
-        match self {
-            Edge::All => true,
-            Edge::Outside => !inside,
-            Edge::Inside => inside,
-            Edge::InsideH => matches!(side, "w:insideH" | "w:between"),
-            Edge::InsideV => side == "w:insideV",
-            Edge::Top => side == "w:top",
-            Edge::Bottom => side == "w:bottom",
-            Edge::Left => side == "w:left",
-            Edge::Right => side == "w:right",
-        }
+        let of = [Edge::Top, Edge::Left, Edge::Bottom, Edge::Right, Edge::InsideH, Edge::InsideV];
+        // Paragraphs have another name for the lines between them.
+        let side = if side == "w:between" { "w:insideH" } else { side };
+        SIDES.iter().zip(of).any(|(name, one)| *name == side && self.has_side(one))
     }
 }
 

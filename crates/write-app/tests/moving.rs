@@ -133,6 +133,22 @@ fn selected_text_is_dragged_along(cx: &mut TestAppContext) {
     assert_eq!((app.text().as_str(), app.chosen().as_str()), ("one two three\ntwo four", "two "));
     app.keys("ctrl-z");
 
+    // The key counts when the mouse lets go.
+    let (button, none) = (MouseButton::Left, Modifiers::none());
+    for (while_moving, then, want) in
+        [(none, Modifiers::control(), "one two three\ntwo four"), (Modifiers::control(), none, "one three\ntwo four")]
+    {
+        select(&mut app);
+        let down = MouseDownEvent { position: two, button, modifiers: none, click_count: 1, first_mouse: false };
+        app.cx.simulate_event(down);
+        app.cx.simulate_event(MouseMoveEvent { position: four, pressed_button: Some(button), modifiers: while_moving });
+        app.cx.simulate_modifiers_change(then);
+        app.cx.simulate_event(MouseUpEvent { position: four, button, modifiers: then, click_count: 1 });
+        app.cx.run_until_parked();
+        assert_eq!(app.text(), want);
+        app.keys("ctrl-z");
+    }
+
     // Without going anywhere it is a click, which puts the caret there.
     select(&mut app);
     app.click(two, MouseButton::Left, 1, Modifiers::none());

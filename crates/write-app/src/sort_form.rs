@@ -1,7 +1,7 @@
 //! Asks in what order paragraphs or the rows of a table are to stand.
 use crate::{
     amount::Confirmed,
-    combo::{Chosen, Combo, Leaving},
+    combo::{Combo, Leaving, Picked},
     desk::Desk,
     dialog::{Deed, Form},
     kit::{card, icon, line, pair, radio, segments, switch_line},
@@ -71,8 +71,8 @@ impl SortForm {
         let levels = NAMES.iter().enumerate().map(|(i, names)| {
             let by = cx.new(|cx| Combo::new(names.by, vec![], false, Leaving::Keeps, w, cx));
             let kind = cx.new(|cx| Combo::new(names.kind, kinds.clone(), false, Leaving::Keeps, w, cx));
-            watch.push(cx.subscribe(&by, move |f: &mut Self, _, _: &Chosen, cx| f.guess(i, cx)));
-            watch.push(cx.subscribe(&kind, |f, _, _: &Chosen, cx| f.look(cx)));
+            watch.push(cx.subscribe(&by, move |f: &mut Self, _, _: &Picked, cx| f.guess(i, cx)));
+            watch.push(cx.subscribe(&kind, |f, _, _: &Picked, cx| f.look(cx)));
             for c in [&by, &kind] {
                 watch.push(cx.subscribe(c, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
             }

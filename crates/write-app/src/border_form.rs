@@ -126,12 +126,12 @@ impl BorderForm {
         }
     }
 
-    /// The line that a side gets when it is pressed.
-    fn pen(&self, cx: &App) -> Line {
+    /// The line that a side gets when it is pressed, unless its colour is written wrong.
+    fn pen(&self, cx: &App) -> Option<Line> {
         let name = self.width.read(cx).value(cx);
         let width = WIDTHS.iter().find(|w| *w.1 == *name).map_or(0.5, |w| w.0);
-        let color = self.ink.read(cx).changed(cx).ok().flatten().flatten();
-        Line { style: self.style, width, color }
+        let color = self.ink.read(cx).changed(cx).ok()?.flatten();
+        Some(Line { style: self.style, width, color })
     }
 
     /// The line at a side, as it will be. `None` stands for different ones.
@@ -150,15 +150,15 @@ impl BorderForm {
     }
 
     /// Draws the line at a side, or takes it away when it is there.
-    fn turn(&mut self, side: Edge, cx: &mut Context<Self>) {
-        let pen = self.pen(cx);
+    fn turn(&mut self, side: Edge, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(pen) = self.pen(cx) else { return w.focus(&self.ink.focus_handle(cx), cx) };
         let there = alike(self.at(side), &pen);
         self.put(side, (!there).then_some(pen));
         cx.notify();
     }
 
-    fn put_all(&mut self, [around, inside]: [bool; 2], cx: &mut Context<Self>) {
-        let pen = self.pen(cx);
+    fn put_all(&mut self, [around, inside]: [bool; 2], w: &mut Window, cx: &mut Context<Self>) {
+        let Some(pen) = self.pen(cx) else { return w.focus(&self.ink.focus_handle(cx), cx) };
         for (side, ..) in self.sides().collect::<Vec<_>>() {
             let on = if Edge::Inside.has_side(side) { inside } else { around };
             self.put(side, on.then_some(pen));
@@ -233,7 +233,7 @@ impl BorderForm {
                 .border_color(gpui::transparent_black())
                 .focus_visible(|s| s.border_color(t.accent))
                 .when(on, |d| d.bg(t.chosen))
-                .on_click(cx.listener(move |f, _, _, cx| f.put_all(which, cx)))
+                .on_click(cx.listener(move |f, _, w, cx| f.put_all(which, w, cx)))
                 .child(icon(image, 18.0, if on { t.accent } else { t.text }))
                 .child(name)
         };
@@ -242,7 +242,7 @@ impl BorderForm {
         let sets = SETS.into_iter().take(if several { 3 } else { 2 }).map(set).collect::<Vec<_>>();
         let side = |(side, image, name)| {
             let on = self.at(side) != Some(None);
-            mark_box(image, name, on).on_click(cx.listener(move |f, _, _, cx| f.turn(side, cx)))
+            mark_box(image, name, on).on_click(cx.listener(move |f, _, w, cx| f.turn(side, w, cx)))
         };
         let sides = if self.what == Framed::Letters { vec![] } else { self.sides().map(side).collect::<Vec<_>>() };
         let mut sides = sides.into_iter();
@@ -333,7 +333,6 @@ impl BorderForm {
 
 /// Draws lines around a little of what they are for.
 fn show(what: Framed, lines: &[(Edge, Option<Option<Border>>)], shade: Option<Rgb>, b: Bounds<Pixels>, w: &mut Window) {
-    let t = theme();
     let has = |side: Edge| lines.iter().any(|l| l.0 == side);
     let (rows, columns) = (1 + usize::from(has(Edge::InsideH)), 1 + usize::from(has(Edge::InsideV)));
     let wide = if what == Framed::Letters { 0.45 } else { 0.86 };
@@ -369,7 +368,7 @@ fn show(what: Framed, lines: &[(Edge, Option<Option<Border>>)], shade: Option<Rg
             Some(None) => {}
             // There are several different ones.
             None => {
-                crate::paint::stroke(from, to, px(3.0), LineStyle::Single, t.faint.opacity(0.4), w);
+                crate::paint::stroke(from, to, px(3.0), LineStyle::Single, on_page().box_edge, w);
             }
         }
     }

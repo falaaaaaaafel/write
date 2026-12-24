@@ -197,8 +197,9 @@ impl Engine {
         anew
     }
 
+    /// Whether hidden letters show that are not on paper.
     pub fn reveals(&self) -> bool {
-        self.reveals
+        self.reveals && self.hides
     }
 
     /// Another one, which has the fonts and the definitions of this one from now on.

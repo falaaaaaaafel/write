@@ -64,7 +64,7 @@ pub fn marks(v: &View, s: &Structure, w: &mut Window) {
         let (from, to) = (v.at(b.from, b.y), v.at(b.to, b.y));
         // Away from the text and past the edge, on whichever side that is.
         let way = if b.to < b.from { -1.0 } else { 1.0 };
-        let ends = [point(from.x + px(4.0 * way), from.y), point(to.x + px(APART * way), to.y)];
+        let ends = [point(from.x + px(4.0 * way), from.y), point(to.x + size::px(APART * way), to.y)];
         let [a, z] = if way < 0.0 { [ends[1], ends[0]] } else { ends };
         stroke(a, z, px(1.5), LineStyle::Dashed, ink, w);
     }

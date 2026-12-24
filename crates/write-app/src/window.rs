@@ -161,7 +161,7 @@ impl Shell {
         .detach();
         // What is chosen in one window holds for all.
         cx.observe_global_in::<Chosen>(w, |me, _, cx| me.heed(cx)).detach();
-        cx.observe_window_appearance(w, |_, _, cx| choices::show(cx)).detach();
+        cx.observe_window_appearance(w, |_, w, cx| choices::follow(w.appearance(), cx)).detach();
         let id = w.window_handle().window_id();
         cx.on_release(move |_, cx| Controls::forget(id, cx)).detach();
         Shell {
@@ -465,7 +465,7 @@ impl Shell {
         let pen = self.home.pen.clone();
         let dialog = cx.new(|cx| match act {
             Act::Export => {
-                let (current, count) = (desk.read(cx).current(), desk.read(cx).pages());
+                let (current, count) = session.borrow().on_paper(desk.read(cx).current());
                 let form = cx.new(|cx| ExportForm::new(current, count, w, cx));
                 Dialog::of("Export PDF", form, 0, desk, w, cx)
             }
@@ -940,7 +940,7 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        size::follow(settings(cx).size, window, cx);
+        size::follow(window, cx);
         self.show_look(window, cx);
         self.show_numbers(cx);
         cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some()));
@@ -1033,6 +1033,7 @@ impl Render for Shell {
             .text_color(t.text)
             .bg(t.back)
             .cursor(CursorStyle::Arrow)
+            .child(size::keeper().absolute())
             .child(self.ground(window, cx))
             .child(self.title_bar(window, cx))
             .child(self.ribbon(window, cx))

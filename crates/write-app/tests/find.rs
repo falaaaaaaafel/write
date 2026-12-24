@@ -1,7 +1,8 @@
 //! Finding and replacing with the panel over the pages.
 mod util;
-use gpui::{Modifiers, TestAppContext, px};
+use gpui::{Modifiers, TestAppContext, px, size};
 use util::*;
+use write_app::act::Act;
 
 fn tides(cx: &mut TestAppContext) -> App {
     let mut app = start(None, cx);
@@ -61,7 +62,7 @@ fn what_is_typed_is_found_at_once(cx: &mut TestAppContext) {
     app.keys("shift-f4");
     assert_eq!(at(&mut app), 12);
     app.keys("f3");
-    assert_ne!(at(&mut app), 12);
+    assert_eq!(at(&mut app), 26);
 }
 
 #[gpui::test]
@@ -118,12 +119,18 @@ fn an_empty_box_takes_text_after_a_click(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_place_that_is_found_is_not_behind_the_panel(cx: &mut TestAppContext) {
     let mut app = start(Some(sample()), cx);
-    app.keys("ctrl-h");
+    app.cx.simulate_resize(size(px(1500.0), px(1000.0)));
+    app.keys("ctrl-f");
     app.typed("the");
-    let bottom = app.cx.debug_bounds("Match case").unwrap().bottom();
-    for _ in 0..60 {
-        app.keys("enter");
-        let y = app.caret().y;
-        assert!(y > bottom + px(5.0) && y < px(870.0), "{y:?}");
+    // Also with larger buttons, and when they get larger while the panel is there.
+    for (part, high) in [(100, 970.0), (200, 940.0)] {
+        app.run(Act::Resize(Some(part)));
+        app.keys("ctrl-f");
+        let bottom = app.cx.debug_bounds("Match case").unwrap().bottom();
+        for key in ["enter"; 60].into_iter().chain(["shift-enter"; 60]) {
+            app.keys(key);
+            let y = app.caret().y;
+            assert!(y > bottom + px(5.0) && y < px(high), "{part}: {y:?}");
+        }
     }
 }

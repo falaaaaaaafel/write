@@ -1,5 +1,9 @@
 //! How large the words and buttons of the window are. The pages are not part of this: they have the zoom.
-use gpui::{App, Pixels, Size, Window};
+//! Whatever is drawn on them, or lies where they are, is in `gpui::px`, and all else is in the `px` of this.
+use crate::choices::settings;
+use gpui::{
+    App, Canvas, MouseDownEvent, MouseEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Size, Window, canvas,
+};
 use std::cell::Cell;
 
 /// What can be chosen, in percent.
@@ -28,9 +32,33 @@ pub fn usual(p: Pixels) -> f32 {
 }
 
 /// Draws this window as large as was chosen, or as the desktop has it.
-pub(crate) fn follow(chosen: Option<u16>, w: &Window, cx: &App) {
-    let wish = chosen.map_or(cx.text_scale_factor(), |n| f32::from(n) / 100.0);
-    SIZE.set(fitting(wish, w.viewport_size()));
+pub(crate) fn follow(w: &Window, cx: &App) {
+    SIZE.set(fitting(wish(settings(cx).size, cx.text_scale_factor()), w.viewport_size()));
+}
+
+/// Another window may have another size. This has to be the first thing in the window, so that whatever
+/// listens to the mouse finds the size of its own window.
+pub(crate) fn keeper() -> Canvas<()> {
+    fn keep<E: MouseEvent>(w: &mut Window) {
+        w.on_mouse_event(|_: &E, phase, w, cx| {
+            if phase.capture() {
+                follow(w, cx);
+            }
+        });
+    }
+    canvas(
+        |_, _, _| (),
+        |_, (), w, _| {
+            keep::<MouseDownEvent>(w);
+            keep::<MouseMoveEvent>(w);
+            keep::<MouseUpEvent>(w);
+            keep::<ScrollEvent>(w);
+        },
+    )
+}
+
+fn wish(chosen: Option<u16>, desktop: f32) -> f32 {
+    chosen.map_or(desktop, |n| f32::from(n) / 100.0)
 }
 
 /// No larger than there is room for, so that every button can still be reached.
@@ -43,6 +71,13 @@ fn fitting(wish: f32, room: Size<Pixels>) -> f32 {
 mod tests {
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn what_was_chosen_goes_before_the_desktop() {
+        assert_eq!(wish(None, 1.25), 1.25);
+        assert_eq!(wish(Some(100), 1.25), 1.0);
+        assert_eq!(wish(Some(150), 1.0), 1.5);
+    }
 
     #[test]
     fn a_small_window_keeps_everything_in_reach() {

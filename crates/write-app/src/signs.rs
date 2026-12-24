@@ -70,7 +70,7 @@ pub fn show(v: &View, para: &ParaBox, n: usize, (x, y): (f32, f32), ground: Opti
                 let name = if s.sign == Sign::PageBreak { "Page Break" } else { "Column Break" };
                 // The end of the paragraph stands behind the line, as it does in the text.
                 let room = s.size * if back { -0.8 } else { 0.8 };
-                named(v, name, a, edge - room, base - 0.27 * s.size, s.size, ink, w, cx);
+                named(v, name, (a, edge - room), up(0.27), (s.size, ink), w, cx);
                 from = Some(edge - room);
             }
             Sign::Paragraph => {
@@ -80,7 +80,7 @@ pub fn show(v: &View, para: &ParaBox, n: usize, (x, y): (f32, f32), ground: Opti
                 let sections = &v.layout.sections;
                 let ends = sections.iter().position(|s| s.id == para.para.id).and_then(|n| sections.get(n + 1));
                 if let Some(next) = ends {
-                    named(v, break_name(next.start), at + wide * 1.2, edge, up(0.27), s.size, ink, w, cx);
+                    named(v, break_name(next.start), (at + wide * 1.2, edge), up(0.27), (s.size, ink), w, cx);
                 }
             }
         }
@@ -136,9 +136,17 @@ fn letter(v: &View, text: &'static str, (x, base): (f32, f32), size: f32, ink: H
     let _ = line.paint(at, line.ascent + line.descent, TextAlign::Left, None, w, cx);
 }
 
-/// A dotted line from here to there with a name in its middle.
-#[allow(clippy::too_many_arguments)]
-fn named(v: &View, name: &'static str, a: f32, z: f32, y: f32, size: f32, ink: Hsla, w: &mut Window, cx: &mut App) {
+/// A dotted line from one place to another, at this height, with a name in its middle. It is as large as the
+/// letters next to it.
+fn named(
+    v: &View,
+    name: &'static str,
+    (a, z): (f32, f32),
+    y: f32,
+    (size, ink): (f32, Hsla),
+    w: &mut Window,
+    cx: &mut App,
+) {
     let (a, z) = (v.at(a.min(z), y), v.at(a.max(z), y));
     let room = z.x - a.x;
     let thin = px(1.0);

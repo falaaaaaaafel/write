@@ -3,7 +3,7 @@ use crate::{
     assets::known_as,
     pictures::{Cut, Ink, Picture, Pictures},
     signs,
-    theme::{contrast, on, on_page, page_color, page_rgb},
+    theme::{color, contrast, on, on_page, page_color, page_rgb},
 };
 use gpui::{
     App, Bounds, ContentMask, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point,
@@ -100,7 +100,7 @@ impl Painter {
     }
 
     pub fn page(&mut self, v: &View, w: &mut Window, cx: &mut App) {
-        draw::page(v.layout, v.page, &mut Screen { painter: self, v, w, cx, fade: 1.0 });
+        draw::page(v.layout, v.page, &mut Screen { painter: self, v, w, cx, fade: 1.0, lit: Lit::default() });
     }
 
     fn letter(&mut self, v: &View, l: &Letter, paint: Hsla, w: &mut Window) {
@@ -165,7 +165,7 @@ impl Painter {
                 rule(v, *from, *to, &Border { style: LineStyle::Single, ..*border }, paint, w);
             }
             What::Art { rect, art, .. } => {
-                draw::art(*rect, art, &mut Screen { painter: self, v, w, cx, fade: 1.0 });
+                draw::art(*rect, art, &mut Screen { painter: self, v, w, cx, fade: 1.0, lit: Lit::default() });
             }
             What::Text { para, lines, x, y } => {
                 for l in lines.clone().map(|n| &para.lines[n]) {
@@ -210,6 +210,27 @@ struct Screen<'a, 'v> {
     cx: &'a mut App,
     /// How strong the letters and lines are.
     fade: f32,
+    lit: Lit,
+}
+
+/// The areas of a page that something lies in so far, and whether that is a picture. Those are as bright on
+/// a dark page as on a white one, so what is on them keeps its colours too.
+#[derive(Default)]
+struct Lit(Vec<(Rect, bool)>);
+
+impl Lit {
+    fn put(&mut self, area: Rect, picture: bool) {
+        // Without a picture below nothing changes.
+        if picture || !self.0.is_empty() {
+            self.0.push((area, picture));
+        }
+    }
+
+    /// How a colour shows at a place.
+    fn color(&self, c: Rgb, (x, y): (f32, f32)) -> Hsla {
+        let there = self.0.iter().rev().find(|(r, _)| r.contains(x, y));
+        if there.is_some_and(|t| t.1) { color(c) } else { page_color(c) }
+    }
 }
 
 impl Canvas for Screen<'_, '_> {
@@ -230,28 +251,37 @@ impl Canvas for Screen<'_, '_> {
         }
         let mask = ContentMask { bounds: self.v.rect(area) };
         let (painter, cx) = (&mut *self.painter, &mut *self.cx);
-        let (v, fade) = (self.v, self.fade);
-        self.w.with_content_mask(Some(mask), |w| what.draw(&mut Screen { painter, v, w, cx, fade }));
+        let (v, fade, lit) = (self.v, self.fade, std::mem::take(&mut self.lit));
+        self.lit = self.w.with_content_mask(Some(mask), |w| {
+            let mut inside = Screen { painter, v, w, cx, fade, lit };
+            what.draw(&mut inside);
+            inside.lit
+        });
     }
 
     fn fill(&mut self, area: Rect, c: Rgb) {
         if self.shows(area) {
             self.w.paint_quad(fill(self.v.rect(area), page_color(c)));
         }
+        self.lit.put(area, false);
     }
 
     fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, c: Rgb) {
-        rule(self.v, from, to, border, page_color(c).opacity(self.fade), self.w);
+        let ink = self.lit.color(c, from).opacity(self.fade);
+        rule(self.v, from, to, border, ink, self.w);
     }
 
     fn letters(&mut self, _: &ParaBox, letters: &[Letter]) {
-        let (painter, v, fade) = (&mut *self.painter, self.v, self.fade);
+        let (painter, v, fade, lit) = (&mut *self.painter, self.v, self.fade, &self.lit);
         // Letters do not hide each other, so they can go to the window as one layer.
-        self.w.paint_layer(|w| letters.iter().for_each(|l| painter.letter(v, l, page_color(l.color).opacity(fade), w)));
+        self.w.paint_layer(|w| {
+            letters.iter().for_each(|l| painter.letter(v, l, lit.color(l.color, (l.x, l.y)).opacity(fade), w))
+        });
     }
 
     fn image(&mut self, r: Rect, i: &Image) -> bool {
         let v = self.v;
+        self.lit.put(r, true);
         if i.outline != Outline::Rect || i.turn != 0.0 || i.tiles.is_some() {
             return self.cut(r, Ink::Picture(i.clone()), &i.outline, i.turn);
         }
@@ -278,6 +308,10 @@ impl Canvas for Screen<'_, '_> {
             Some(Fill::Plain(c, a)) => Some(page_color(c).opacity(a)),
             _ => None,
         };
+        if s.fill.as_ref().is_some_and(|f| f.ground().is_some()) {
+            self.lit.put(r, false);
+        }
+        let edge = s.line.map(|l| self.lit.color(l.color, r.middle()).opacity(l.alpha));
         let (v, w) = (self.v, &mut *self.w);
         let rounded = match s.outline {
             Outline::Rect => Some(0.0),
@@ -290,13 +324,13 @@ impl Canvas for Screen<'_, '_> {
             if let Some(plain) = plain {
                 w.paint_quad(fill(b, plain).corner_radii(v.len(radius)));
             }
-            if let Some(l) = s.line {
+            if let Some((l, ink)) = s.line.zip(edge) {
                 // Lines are centred on the edge.
                 let t = v.len(l.width).max(hair(w));
                 let mut edge = fill(b.dilate(t / 2.0), gpui::transparent_black());
                 edge.corner_radii = Corners::all(v.len(radius) + if radius > 0.0 { t / 2.0 } else { px(0.0) });
                 edge.border_widths = gpui::Edges::all(t);
-                edge.border_color = page_color(l.color).opacity(l.alpha);
+                edge.border_color = ink;
                 w.paint_quad(edge);
             }
             return;
@@ -307,10 +341,10 @@ impl Canvas for Screen<'_, '_> {
         {
             w.paint_path(p, plain);
         }
-        if let Some(l) = s.line {
+        if let Some((l, ink)) = s.line.zip(edge) {
             let width = v.len(l.width).max(hair(w));
             if let Some(p) = trace(&steps, dashed(PathBuilder::stroke(width), l.style, width), |x, y| v.at(x, y)) {
-                w.paint_path(p, page_color(l.color).opacity(l.alpha));
+                w.paint_path(p, ink);
             }
         }
     }
@@ -549,5 +583,26 @@ mod tests {
             let below = page_color(ground);
             assert!(contrast(gpui::white(), on(tint(Some(ground)), below)) > contrast(gpui::white(), below));
         }
+    }
+
+    /// Black letters over a photo stay black, also where the page is dark around it.
+    #[test]
+    fn what_is_on_a_picture_keeps_its_colours() {
+        let black = Rgb(0, 0, 0);
+        for dark in [false, true] {
+            darken(dark, dark);
+            let mut lit = Lit::default();
+            lit.put(Rect::new(0.0, 0.0, 500.0, 500.0), false);
+            assert_eq!(lit.color(black, (50.0, 50.0)), page_color(black));
+            lit.put(Rect::new(0.0, 0.0, 100.0, 100.0), true);
+            assert_eq!(lit.color(black, (50.0, 50.0)), color(black));
+            assert_eq!(lit.color(black, (150.0, 50.0)), page_color(black));
+            // A box on the picture is as dark as everywhere.
+            lit.put(Rect::new(20.0, 20.0, 40.0, 40.0), false);
+            assert_eq!(lit.color(black, (50.0, 50.0)), page_color(black));
+            assert_eq!(lit.color(black, (90.0, 50.0)), color(black));
+        }
+        assert_ne!(color(black), page_color(black));
+        darken(false, false);
     }
 }

@@ -71,6 +71,19 @@ pub fn changed(s: &Session, part: &str, f: impl FnOnce(String, &mut Package) -> 
     Session::of(Document::open(&p.write().unwrap()).unwrap(), fonts())
 }
 
+/// A document that also has footnotes, comments and the like.
+pub fn open_with(body: &str, more: &[(&str, &str)]) -> Session {
+    let mut p = Package::read(&document(body).save().unwrap()).unwrap();
+    let ns = ["w", "r"].map(|p| format!(" xmlns:{p}=\"{}\"", namespace(p).unwrap())).concat();
+    for (kind, content) in more {
+        let mime = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
+        let xml = format!("<w:{kind}{ns}>{content}</w:{kind}>").into_bytes();
+        let part = p.add_part(&format!("word/{kind}"), "xml", &mime, xml).unwrap();
+        p.add_rel("word/document.xml", kind, &part, false).unwrap();
+    }
+    Session::of(Document::open(&p.write().unwrap()).unwrap(), fonts())
+}
+
 /// A shape on the page with some paragraphs in it, as a run.
 pub fn text_in_shape(blocks: &str) -> String {
     format!(

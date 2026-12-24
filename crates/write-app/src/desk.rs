@@ -5,7 +5,7 @@ use crate::{
     clipboard::{self, Taken},
     files::paper as paper_size,
     grips::{self, Grab, Outcome},
-    kit::{Blink, icon, press, scroll_bar},
+    kit::{Blink, chip, icon, press, scroll_bar},
     lines::{self, Pull},
     pages::margin_name,
     paint::{Painter, View, stroke},
@@ -19,10 +19,10 @@ use crate::{
 };
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Corners, CursorStyle, DragMoveEvent, ElementInputHandler,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollDelta,
-    ScrollEvent, SharedString, Subscription, Task, Window, accesskit::ActionData, canvas, div, fill, point, prelude::*,
-    px, size,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role,
+    ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window, accesskit::ActionData, canvas, div, fill,
+    point, prelude::*, px, size,
 };
 use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use write_doc::{
@@ -481,14 +481,19 @@ impl Desk {
             at.max(to + edge - room).min(from - edge - cover)
         };
         self.scroll.0 = near(self.scroll.0, r.x, r.right(), self.room.0, EDGE.0, 0.0);
-        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1 - foot(), EDGE.1, self.cover);
+        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1 - foot(), EDGE.1, self.covered());
         self.keep_inside();
     }
 
-    /// Shows every place that has this. As much as `cover` is hidden at the top of the desk.
+    /// Shows every place that has this. As much as `cover` is hidden at the top of the desk, in lengths of
+    /// the window.
     pub(crate) fn mark(&mut self, query: Option<Query>, cover: f32, cx: &mut Context<Self>) {
         (self.query, self.cover) = (query, cover);
         cx.notify();
+    }
+
+    fn covered(&self) -> f32 {
+        self.cover * ratio()
     }
 
     /// Finds again what is looked for, as the text may be another one.
@@ -509,9 +514,10 @@ impl Desk {
     pub(crate) fn go_far<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
         let out = self.show(false, cx, f);
         if let Some((_, r)) = self.focus_at() {
-            let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - foot() - EDGE.1);
+            let (top, bottom) =
+                (self.scroll.1 + self.covered() + EDGE.1, self.scroll.1 + self.room.1 - foot() - EDGE.1);
             if r.y < top || r.bottom() > bottom {
-                self.scroll.1 = r.y - self.cover - (self.room.1 - self.cover) * 0.35;
+                self.scroll.1 = r.y - self.covered() - (self.room.1 - self.covered()) * 0.35;
                 self.keep_inside();
             }
             self.follow();
@@ -960,9 +966,9 @@ impl Desk {
                     self.cursor = CursorStyle::ClosedHand;
                 }
             } else if let Some(c) = &mut self.carry {
-                (c.now, c.copy) = (e.position, e.modifiers.control);
+                c.now = e.position;
                 c.going |= moved(c.from, c.now);
-                self.cursor = if c.copy { CursorStyle::DragCopy } else { CursorStyle::Arrow };
+                self.copies(e.modifiers.control);
             } else {
                 self.held = Some(e.position);
             }
@@ -980,6 +986,15 @@ impl Desk {
                 (self.cursor, self.spot) = (cursor, spot);
                 cx.notify();
             }
+        }
+    }
+
+    /// Whether the text that is being carried stays where it is as well. The key for that can go down or up
+    /// while the mouse is still.
+    fn copies(&mut self, copy: bool) {
+        if let Some(c) = &mut self.carry {
+            c.copy = copy;
+            self.cursor = if copy { CursorStyle::DragCopy } else { CursorStyle::Arrow };
         }
     }
 
@@ -1162,7 +1177,7 @@ impl Desk {
     /// The size that something would get while it is pulled: below a picture, or next to the mouse for
     /// what a line of a table ends.
     fn size_chip(&self, cx: &App) -> Option<AnyElement> {
-        let (t, k, measure) = (theme(), self.spread.factor(), Measure::with(paper_size(cx)));
+        let (k, measure) = (self.spread.factor(), Measure::with(paper_size(cx)));
         let (page, (x, y), text) = if let Some((line, by, long)) = self.pulled() {
             let (r, mouse) = (line.spot.rect, line.now);
             let (at, what) = match line.spot.hold {
@@ -1181,23 +1196,12 @@ impl Desk {
         let z = ratio();
         let (x, y) = ((r.x + x * k - self.scroll.0) / z, (r.y + y * k - self.scroll.1) / z + 12.0);
         const WIDE: f32 = 200.0;
-        let chip = div()
-            .debug_selector(|| "size".into())
-            .px(size::px(10.0))
-            .py(size::px(4.0))
-            .rounded(size::px(9.0))
-            .bg(t.chip)
-            .text_color(t.on_chip)
-            .text_size(size::px(12.0))
-            .line_height(size::px(16.0))
-            .whitespace_nowrap()
-            .child(text);
         let place = div()
             .absolute()
             .left(size::px(x - WIDE / 2.0))
             .top(size::px(y.min(self.room.1 / z - 34.0)))
             .w(size::px(WIDE));
-        Some(place.flex().justify_center().child(chip).into_any_element())
+        Some(place.flex().justify_center().child(chip(text)).into_any_element())
     }
 
     fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1326,7 +1330,10 @@ impl Desk {
                 desk.update(cx, |d, cx| match d.landing.take() {
                     // The library tells of a drop only when the mouse was used last, and not a key.
                     Some((_, files)) => d.on_drop(files, e.position, w, cx),
-                    None => d.on_up(cx),
+                    None => {
+                        d.copies(e.modifiers.control);
+                        d.on_up(cx);
+                    }
                 });
             }
         });
@@ -1359,6 +1366,10 @@ impl Render for Desk {
             .relative()
             .size_full()
             .overflow_hidden()
+            .on_modifiers_changed(cx.listener(|d, e: &ModifiersChangedEvent, _, cx| {
+                d.copies(e.modifiers.control);
+                cx.notify();
+            }))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_drag_move(cx.listener(Self::on_files))
             .on_pinch(cx.listener(|d, e: &PinchEvent, _, cx| {

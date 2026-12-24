@@ -1,7 +1,7 @@
 //! What someone hears who cannot see the pages.
 mod util;
 use util::*;
-use write_doc::{Document, Pos, format::Align, package::Package, xml::namespace};
+use write_doc::{Pos, format::Align};
 use write_session::{Motion, NewPicture, Session, Told, Unit};
 
 fn told(s: &Session) -> Vec<Told> {
@@ -134,17 +134,6 @@ fn lines_of_both_directions() {
     assert!(caret.x < line.x + line.width - 5.0, "{caret:?} in {line:?}");
 }
 
-/// The document with another part, such as footnotes.
-fn open_with(body: &str, kind: &str, content: &str) -> Session {
-    let mut p = Package::read(&document(body).save().unwrap()).unwrap();
-    let ns = ["w", "r"].map(|p| format!(" xmlns:{p}=\"{}\"", namespace(p).unwrap())).concat();
-    let mime = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
-    let part = p.add_part(&format!("word/{kind}"), "xml", &mime, vec![]).unwrap();
-    p.set(&part, format!("<w:{kind}{ns}>{content}</w:{kind}>").into_bytes());
-    p.add_rel("word/document.xml", kind, &part, false).unwrap();
-    Session::of(Document::open(&p.write().unwrap()).unwrap(), fonts())
-}
-
 /// A header is told as it is on the page where it is written, also when it is longer there.
 #[test]
 fn headers_are_told_as_on_their_page() {
@@ -180,7 +169,7 @@ fn footnotes_come_after_the_text() {
     let body = p("Ebb").replace("</w:p>", mark) + &p("Flow");
     let note = "<w:footnote w:type=\"separator\" w:id=\"0\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
         <w:footnote w:id=\"2\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> Low tide</w:t></w:r></w:p></w:footnote>";
-    let mut s = open_with(&body, "footnotes", note);
+    let mut s = open_with(&body, &[("footnotes", note)]);
     let all: Vec<String> = told(&s).iter().map(|t| words(t).concat().concat()).collect();
     assert_eq!(all, ["Ebb1\n", "Flow\n", "1 Low tide\n"]);
     let last = told(&s)[2].lines[0].rect;

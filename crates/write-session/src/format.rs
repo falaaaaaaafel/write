@@ -134,11 +134,11 @@ impl Session {
     // --- The look of other text -----------------------------------------------------------------
 
     /// How the start of the selection looks, to give to other text. The paragraph counts when its end is
-    /// selected or nothing is.
+    /// selected or nothing is, as in Word.
     pub fn copy_look(&self) -> Option<Like> {
         let parts = self.parts();
         let first = parts.first()?;
-        let whole = !self.any_selected() || first.mark || covers(first);
+        let whole = !self.any_selected() || first.mark;
         Some(Like {
             style: first.style.clone(),
             cell: first.cell.clone(),

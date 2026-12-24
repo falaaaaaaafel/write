@@ -294,7 +294,7 @@ impl Session {
     }
 
     pub fn copy(&self) -> Option<Clip> {
-        self.doc.copy(self.selection)
+        self.doc.copy(self.snapshot().with_pairs(self.selection))
     }
 
     /// Deletes what is selected. Whole rows and columns go with what is in them.
@@ -308,6 +308,7 @@ impl Session {
     pub fn cut(&mut self) -> Result<Option<Clip>, Error> {
         let clip = self.copy();
         if clip.is_some() {
+            self.selection = self.snapshot().with_pairs(self.selection);
             self.take_away()?;
         }
         Ok(clip)
@@ -325,8 +326,8 @@ impl Session {
 
     /// Takes the selected text to another place, or a copy of it. There it is selected.
     pub fn move_selection(&mut self, to: Pos, copy: bool) -> Result<(), Error> {
-        let selection = self.selection;
         let snap = self.snapshot().clone();
+        let selection = snap.with_pairs(self.selection);
         let Some(Reach::Text(from, end)) = snap.reach(selection) else { return Ok(()) };
         let before = |a: Pos, b: Pos| snap.ordered(Selection { anchor: a, head: b }).is_some_and(|(x, _)| x == a);
         let (is_after, is_before) = (before(end, to), before(to, from));
@@ -335,20 +336,17 @@ impl Session {
             return Ok(());
         }
         let Some(clip) = self.copy() else { return Ok(()) };
+        // How much comes after the place in its paragraph. That stays, also when text before it goes.
+        let rest = snap.para(to.para).map_or(0, |p| p.len().saturating_sub(to.at));
         self.dress_near(|e, new| {
-            if !copy && is_before {
-                e.delete_chosen(selection)?;
-            }
-            let mut anchor = to;
-            let mut head = e.paste(to, &clip)?;
-            if !copy && !is_before {
+            let mut to = to;
+            if !copy {
                 let gone = e.delete_chosen(selection)?;
-                // What comes after the place where the text was, in the same paragraph, came closer.
-                for p in [&mut anchor, &mut head].into_iter().filter(|p| p.para == end.para) {
-                    *p = Pos { para: gone.para, at: gone.at + p.at.saturating_sub(end.at) };
+                if is_after && to.para == end.para {
+                    to = Pos { para: gone.para, at: e.para(gone.para)?.len().saturating_sub(rest) };
                 }
             }
-            *new = Selection { anchor, head };
+            *new = e.paste_whole(to, &clip)?;
             Ok(())
         })
     }

@@ -211,11 +211,17 @@ impl Editor<'_> {
     /// Puts a copied piece in the text and returns the place after it. Styles that the document has
     /// already keep the look they have here.
     pub fn paste(&mut self, at: Pos, clip: &Clip) -> Result<Pos> {
+        self.paste_whole(at, clip).map(|s| s.head)
+    }
+
+    /// The same, and returns where the piece is now, from its start to its end.
+    pub fn paste_whole(&mut self, at: Pos, clip: &Clip) -> Result<Selection> {
         let mut graft = Graft::new(self, at.para, clip);
         let fit = |b: &Block| Ok((matches!(b, Block::Para(_)), graft.fitted(b)?));
         let kept: Vec<(bool, String)> = clip.blocks.iter().map(fit).collect::<Result<_>>()?;
         if let ([(true, xml)], true) = (&kept[..], clip.open) {
-            return self.insert_items(at, &items_in(xml)?);
+            let head = self.insert_items(at, &items_in(xml)?)?;
+            return Ok(Selection { anchor: at, head });
         }
 
         let here = self.para(at.para)?;
@@ -228,6 +234,14 @@ impl Editor<'_> {
         if let (Some(left), Some((true, _)), Some(first)) = (left, kept.first(), new.first()) {
             self.join(left, *first)?;
         }
+        // Without a left part it begins with the first new paragraph.
+        let anchor = match (left, new.first(), kept.first()) {
+            (None, Some(first), Some((true, _))) if new.len() > 1 || !clip.open => Pos { para: *first, at: 0 },
+            (None, Some(first), Some((false, _))) => {
+                self.paras_in(*first)?.first().map_or(at, |p| Pos { para: *p, at: 0 })
+            }
+            _ => at,
+        };
         if let (true, Some((true, _)), Some(last)) = (clip.open, kept.last(), new.last()) {
             let end = self.para(*last)?;
             let items = store::items_of(&end, 0);
@@ -237,9 +251,9 @@ impl Editor<'_> {
             }
             self.insert_items(Pos { para: right, at: 0 }, &items)?;
             self.remove(*last)?;
-            return Ok(Pos { para: right, at: items.len() });
+            return Ok(Selection { anchor, head: Pos { para: right, at: items.len() } });
         }
-        Ok(Pos { para: right, at: 0 })
+        Ok(Selection { anchor, head: Pos { para: right, at: 0 } })
     }
 
     /// Puts copied blocks in the place of what is in some cells.
@@ -280,10 +294,13 @@ fn items_in(xml: &str) -> Result<Vec<Item>> {
     Ok(store::read_items(&src.root, &src))
 }
 
-/// Makes a copied piece fit the document it goes to.
+/// What the document has only once, by its name or its number.
+const MARKS: [&str; 4] = ["w:bookmarkStart", "w:commentReference", "w:footnoteReference", "w:endnoteReference"];
+
 /// How many styles one style may build on. Reading them stops there as well.
 const MAX_CHAIN: usize = 64;
 
+/// Makes a copied piece fit the document it goes to.
 struct Graft<'a, 'b> {
     to: &'a mut Editor<'b>,
     clip: &'a Clip,
@@ -307,24 +324,25 @@ impl<'a, 'b> Graft<'a, 'b> {
     fn new(to: &'a mut Editor<'b>, near: NodeId, clip: &'a Clip) -> Self {
         let here = to.snapshot().clone();
         let (mut taken, mut next_mark) = (HashSet::new(), 0);
+        let marks = |p: &Para| -> Vec<(&'static str, String, String)> {
+            let mark = |o: &Obj| {
+                let kind = MARKS.into_iter().find(|k| *k == o.name())?;
+                let of = |key: &str| o.el().and_then(|e| e.attr(key).map(str::to_string)).unwrap_or_default();
+                let id = of("w:id");
+                Some((kind, if kind == "w:bookmarkStart" { of("w:name") } else { id.clone() }, id))
+            };
+            p.runs.iter().filter_map(|r| mark(r.obj.as_ref()?)).collect()
+        };
         for p in here.stories.iter().flat_map(|s| s.paras()) {
-            for o in p.runs.iter().filter_map(|r| r.obj.as_ref()) {
-                let kind = match o.name() {
-                    "w:bookmarkStart" => "w:bookmarkStart",
-                    "w:commentReference" => "w:commentReference",
-                    "w:footnoteReference" => "w:footnoteReference",
-                    "w:endnoteReference" => "w:endnoteReference",
-                    _ => continue,
-                };
-                let Some(e) = o.el() else { continue };
-                let id = e.attr("w:id").unwrap_or_default().to_string();
-                if kind == "w:bookmarkStart" {
-                    next_mark = next_mark.max(id.parse().unwrap_or(0) + 1);
-                    taken.insert((kind, e.attr("w:name").unwrap_or_default().to_string()));
-                } else {
-                    taken.insert((kind, id));
-                }
+            let was = marks(p);
+            if was.is_empty() {
+                continue;
             }
+            for (_, _, id) in was.iter().filter(|m| m.0 == "w:bookmarkStart") {
+                next_mark = next_mark.max(id.parse().unwrap_or(0) + 1);
+            }
+            // What this step took away before is free.
+            taken.extend(to.para(p.id).map(|p| marks(&p)).unwrap_or_default().into_iter().map(|m| (m.0, m.1)));
         }
         Graft {
             to,

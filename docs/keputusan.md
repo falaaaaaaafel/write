@@ -63,4 +63,5 @@ Pilihan wajar yang diambil selama perencanaan. Semuanya mudah diubah.
 - Ukuran kertas dokumen baru mengikuti wilayah komputer: A4 atau Letter.
 - Salinan pemulihan disimpan otomatis di komputer.
 - Font pengganti yang sama lebar disertakan. Nama font di dalam file tidak pernah diganti.
-- Mode gelap menyusul di gelombang 2.
+- Mode gelap mengikuti desktop, atau dipilih sendiri. Halaman tetap putih seperti di kertas, kecuali "Dark Page" dipilih. Itu hanya cara menampilkan: berkas dan PDF tidak berubah.
+- Ukuran antarmuka mengikuti desktop, atau 100 sampai 200 persen. Di jendela kecil ukurannya dibatasi supaya semua tombol tetap terjangkau.

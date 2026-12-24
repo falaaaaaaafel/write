@@ -88,7 +88,6 @@ Dua pemeriksa membaca pekerjaan ini. Yang kedua menata sekitar 7.000 dokumen aca
 
 ## Belum
 
-- Ukuran huruf yang diatur di desktop belum diikuti. Skala layar sudah.
 - Paket hanya dicoba tanpa kartu grafis sungguhan, dan baru dibuat untuk x86_64. Di glibc sebelum 2.39, membuka aplikasi dari terminal memunculkan satu baris peringatan yang tidak berpengaruh.
 - Teks header tidak melipat di samping bingkai atau tabel mengambang di header, dan teks isi tidak turun di bawah bingkai header yang tinggi.
 - Tinggi garis pemisah catatan kaki memakai satu nilai tetap. Paragraf dengan catatan kaki tidak ikut dibelah untuk menjaga judul bersama isinya.

@@ -16,7 +16,7 @@ use gpui::{
 use std::rc::Rc;
 
 /// Something was chosen, from the list or by typing it.
-pub struct Chosen(pub SharedString);
+pub struct Picked(pub SharedString);
 
 /// What happens to a text that was typed without Enter when the caret leaves the box.
 #[derive(Clone, Copy, PartialEq)]
@@ -42,7 +42,7 @@ pub struct Combo {
 
 pub type Face = Rc<dyn Fn(&str) -> Option<SharedString>>;
 
-impl EventEmitter<Chosen> for Combo {}
+impl EventEmitter<Picked> for Combo {}
 impl EventEmitter<Confirmed> for Combo {}
 
 impl Focusable for Combo {
@@ -141,7 +141,7 @@ impl Combo {
         let typed = Some(text).filter(|t| self.free && !t.trim().is_empty());
         if let Some(v) = known.or(typed) {
             self.value = v.clone();
-            cx.emit(Chosen(v));
+            cx.emit(Picked(v));
         }
         self.revert(cx);
         cx.notify();

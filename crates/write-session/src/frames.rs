@@ -65,7 +65,7 @@ impl Session {
                     bottom: look.para(|p| seen(p.borders.bottom)),
                     right: look.para(|p| seen(p.borders.right)),
                 });
-                if self.parts().len() > 1 {
+                if self.several() {
                     sides.push((Edge::InsideH, look.para(|p| seen(p.between))));
                 }
                 Frame { sides, shade: look.para(|p| p.shade) }
@@ -104,12 +104,11 @@ impl Session {
             Some(Reach::Text(..)) => false,
             None => self.cells().is_some(),
         };
-        let parts = self.parts();
-        match parts.as_slice() {
-            _ if cells => Framed::Cells,
-            [one] if self.any_selected() && !covers(one) => Framed::Letters,
-            _ => Framed::Paragraphs,
+        if cells {
+            return Framed::Cells;
         }
+        let some_of_it = self.any_selected() && !self.several() && !self.parts().iter().all(covers);
+        if some_of_it { Framed::Letters } else { Framed::Paragraphs }
     }
 
     /// Puts lines around what is selected and a colour behind it, or takes them away. Letters only have a
