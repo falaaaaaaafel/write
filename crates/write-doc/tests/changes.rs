@@ -164,6 +164,18 @@ fn deeper_and_back() {
 }
 
 #[test]
+fn the_first_line_stays_when_the_others_go_in() {
+    let ind = |left: u32, hanging: u32| format!("<w:ind w:left=\"{left}\" w:hanging=\"{hanging}\"/>");
+    assert_eq!(para("", &[Hang(true)]), ind(720, 720));
+    assert_eq!(para("", &[Hang(true), Hang(true)]), ind(1440, 1440));
+    assert_eq!(para(&ind(1440, 720), &[Hang(false)]), "<w:ind w:left=\"720\"/>");
+    assert_eq!(para(&ind(1000, 200), &[Hang(false)]), "<w:ind w:left=\"800\"/>");
+    let plain = "<w:ind w:left=\"720\"/>";
+    assert_eq!(para(plain, &[Hang(false)]), plain);
+    assert_eq!(para("", &[Hang(true), Hang(false), Hang(false)]), "");
+}
+
+#[test]
 fn lists_are_known_again() {
     let kinds = (0..BULLETS.len())
         .map(ListKind::bullet)

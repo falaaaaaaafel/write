@@ -3,9 +3,11 @@ use crate::{
     act::{Act, After, Do},
     desk::{Desk, Event},
     files::{Keeping, Request, ago, lost, state_folder},
+    finder::Finder,
+    home::Home,
     kit::{bare, icon, press, strong, zoom_slider},
     nav::{self, Nav},
-    popup::{Item, Menu, Question},
+    popup::{Item, Menu, Question, Turn},
     spread::{LEAST, MOST},
     theme::{raised, theme},
 };
@@ -37,6 +39,8 @@ pub struct Shell {
     pub(crate) problem: Option<SharedString>,
     pub(crate) question: Option<Question>,
     pub(crate) menu: Option<Menu>,
+    pub(crate) home: Home,
+    pub(crate) finder: Option<Entity<Finder>>,
     /// The save that is under way, and the one that waits for it.
     pub(crate) saving: Option<Task<()>>,
     pub(crate) next: Option<Request>,
@@ -64,7 +68,7 @@ pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<Win
         ..Default::default()
     };
     cx.open_window(options, |w, cx| {
-        let shell = cx.new(Shell::new);
+        let shell = cx.new(|cx| Shell::new(w, cx));
         shell.update(cx, |s, cx| s.start(file, w, cx));
         let weak = shell.downgrade();
         w.on_window_should_close(cx, move |w, cx| weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true));
@@ -73,8 +77,10 @@ pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<Win
 }
 
 impl Shell {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         Shell {
+            home: Home::new(w, cx),
+            finder: None,
             focus: cx.focus_handle(),
             tab: Tab::Home,
             tabs: [(); 3].map(|()| cx.focus_handle()),
@@ -113,20 +119,55 @@ impl Shell {
         self.question.as_ref().map(|q| &q.title)
     }
 
-    fn run(&mut self, Do(act): &Do, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, Do(act): &Do, w: &mut Window, cx: &mut Context<Self>) {
         // While something lies over the window, only what it offers can be done.
-        let ring = self.question.as_ref().map(|q| &q.ring).or(self.menu.as_ref().map(|m| &m.ring));
-        if let (Some(ring), Act::FocusNext | Act::FocusPrevious) = (ring, act) {
-            return ring.step(*act == Act::FocusNext, w, cx);
+        let turn = match act {
+            Act::FocusNext => Some(Turn::Next),
+            Act::FocusPrevious => Some(Turn::Previous),
+            Act::FocusRow(down) => Some(if *down { Turn::Down } else { Turn::Up }),
+            _ => None,
+        };
+        if let Some(turn) = turn {
+            if let Some(q) = &self.question {
+                q.ring.step(turn, w, cx);
+                return;
+            }
+            if let Some(m) = &self.menu {
+                return m.step(turn, w, cx);
+            }
         }
+        let asked = self.question.is_some();
         if let Some(q) = &self.question {
             if *act != Act::Escape && !q.answers.iter().any(|a| a.1 == *act) {
                 return;
             }
             self.question = None;
         }
-        self.menu = None;
+        let menu = self.menu.take();
+        let open = menu.as_ref().and_then(|m| m.of);
+        self.remember(act);
+        if let Some(f) = self.finder.clone() {
+            let done = f.update(cx, |f, cx| {
+                match act {
+                    Act::Find => f.open(false, w, cx),
+                    Act::Replace => f.open(true, w, cx),
+                    Act::FindNext(back) => f.next(*back, cx),
+                    Act::ReplaceNext => f.replace(cx),
+                    Act::ReplaceAll => f.replace_all(cx),
+                    _ => return false,
+                }
+                true
+            });
+            // The caret stays in the panel, or in the text when the key was pressed there.
+            if done {
+                return cx.notify();
+            }
+            if *act == Act::CloseFind || (*act == Act::Escape && menu.is_none() && !asked) {
+                f.update(cx, |f, cx| f.close(cx));
+            }
+        }
         match act {
+            Act::Drop(of) if open != Some(*of) => self.unfold(*of, w, cx),
             Act::FocusNext => return w.focus_next(cx),
             Act::FocusPrevious => return w.focus_prev(cx),
             Act::FocusRibbon => return self.tabs[self.tab as usize].focus(w, cx),
@@ -160,7 +201,7 @@ impl Shell {
     }
 
     /// Closes the menu and goes back to the text.
-    fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let back = self.desk.as_ref().map_or(self.focus.clone(), |(d, _)| d.focus_handle(cx));
         w.focus(&back, cx);
@@ -182,7 +223,7 @@ impl Shell {
                     Item::Line,
                     Item::Act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true),
                 ];
-                self.menu = Some(Menu::new(*at, items, w, cx));
+                self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
             }
         }
         cx.notify();
@@ -435,9 +476,12 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show_look(window, cx);
         let t = theme();
         let fill = |v: gpui::StyleRefinement| v.size_full();
         let (desk, nav) = self.desk.clone().unzip();
+        let finder = self.finder.clone().filter(|f| f.read(cx).shown());
+        let panel = finder.map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(f));
         let work = div()
             .flex_1()
             .min_h_0()
@@ -455,21 +499,31 @@ impl Render for Shell {
                         .child(nav.cached(fill(gpui::StyleRefinement::default()))),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().children(desk).when_some(self.opening.clone(), |d, name| {
-                d.child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(14.0))
-                        .text_color(t.quiet)
-                        .child(format!("Opening {name}…")),
-                )
-            }));
+            .child(div().flex_1().min_w_0().h_full().relative().children(desk).children(panel).when_some(
+                self.opening.clone(),
+                |d, name| {
+                    d.child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(14.0))
+                            .text_color(t.quiet)
+                            .child(format!("Opening {name}…")),
+                    )
+                },
+            ));
         // The menu is gone before the desk hears of the same press, which may open another.
-        let close = cx.listener(|me, _: &gpui::MouseDownEvent, w, cx| me.leave(w, cx));
-        let menu = self.menu.as_ref().map(|m| m.show(close));
+        let close = cx.listener(|me, e: &gpui::MouseDownEvent, w, cx| {
+            // The button of a list closes it on its own.
+            let of = me.menu.as_ref().and_then(|m| m.of);
+            let on = of.and_then(|of| me.home.spots.borrow().get(&of).copied());
+            if !on.is_some_and(|b| b.contains(&e.position)) {
+                me.leave(w, cx);
+            }
+        });
+        let menu = self.menu.as_ref().map(|m| m.show(window, close));
         let inside = div()
             .id("write")
             .relative()
@@ -485,7 +539,7 @@ impl Render for Shell {
             .bg(t.back)
             .cursor(CursorStyle::Arrow)
             .child(self.title_bar(window, cx))
-            .child(self.ribbon(cx))
+            .child(self.ribbon(window, cx))
             .children(self.banners(cx))
             .child(work)
             .child(self.status(window, cx))

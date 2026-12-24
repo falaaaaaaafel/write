@@ -38,8 +38,12 @@ fn open_with(parts: &[(&str, &str, String)], body: &str) -> Document {
     Document::open(&p.write().unwrap()).unwrap()
 }
 
+fn fonts() -> Fonts {
+    Fonts::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"), false)
+}
+
 fn engine() -> Engine {
-    Engine::new(Fonts::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"), false))
+    Engine::new(fonts())
 }
 
 fn lay(d: &Document) -> Layout {
@@ -539,4 +543,21 @@ fn text_boxes_in_footers_know_the_number_of_pages() {
         shown.sum::<usize>()
     };
     assert!(l.pages.iter().all(|p| digits(p) == 2), "{:?}", l.pages.iter().map(|p| digits(p)).collect::<Vec<_>>());
+}
+
+#[test]
+fn fonts_to_choose_from() {
+    let fonts = fonts();
+    let names = fonts.families();
+    for known in ["Arial", "Calibri", "Cambria", "Courier New", "Times New Roman"] {
+        assert!(names.iter().any(|n| n == known), "{known}: {names:?}");
+    }
+    // Stand-ins do their work unseen, and signs are not for writing.
+    for hidden in ["Carlito", "Liberation Sans", "Symbol", "Wingdings", "Noto Symbols CF"] {
+        assert!(!names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
+    }
+    assert!(names.is_sorted_by_key(|n| n.to_lowercase()));
+    assert_eq!(fonts.drawn_with("calibri"), Some("Carlito"));
+    assert_eq!(fonts.drawn_with("Carlito"), Some("Carlito"));
+    assert_eq!(fonts.drawn_with("Zapfino"), None);
 }

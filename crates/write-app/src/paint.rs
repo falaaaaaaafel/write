@@ -41,6 +41,8 @@ pub struct View<'a> {
     pub clip: Bounds<Pixels>,
     /// Selected characters by paragraph.
     pub selected: &'a IdMap<Range<u32>>,
+    /// Characters that are looked for, by paragraph.
+    pub found: &'a IdMap<Vec<Range<u32>>>,
 }
 
 impl View<'_> {
@@ -202,7 +204,16 @@ impl Painter {
             let area = Rect::new(x + s.from, base - look.up, s.to - s.from, look.up + look.down);
             w.paint_quad(fill(v.rect(area), color(s.what.0)));
         }
-        if let Some(r) = v.selected.get(&para.para.id) {
+        let chosen = v.selected.get(&para.para.id);
+        let hits = v.found.get(&para.para.id).map_or(&[][..], |f| f);
+        for r in hits {
+            let ink = if chosen == Some(r) { theme().found_now } else { theme().found };
+            for (a, z) in para.spans(n, r) {
+                let place = v.rect(Rect::new(x + a, y, z - a, l.height));
+                w.paint_quad(fill(place, ink).corner_radii(v.len(2.0)));
+            }
+        }
+        if let Some(r) = chosen.filter(|r| !hits.contains(r)) {
             let mut spans = para.spans(n, r);
             // The paragraph mark shows as selected too, so that empty lines do.
             if r.end > shaped.len && n + 1 == para.lines.len() {
@@ -497,6 +508,11 @@ fn rule(v: &View, from: (f32, f32), to: (f32, f32), b: &Border, paint: Hsla, w: 
     if !Bounds::from_corners(p, q).dilate(thick * 3.0).intersects(&v.clip) {
         return;
     }
+    stroke(p, q, thick, b.style, paint, w);
+}
+
+/// Draws a line across or down.
+pub fn stroke(p: Point<Pixels>, q: Point<Pixels>, thick: Pixels, style: LineStyle, paint: Hsla, w: &mut Window) {
     let across = (q.y - p.y).abs() <= (q.x - p.x).abs();
     let solid = |shift: Pixels, thick: Pixels, w: &mut Window| {
         let b = if across {
@@ -506,18 +522,18 @@ fn rule(v: &View, from: (f32, f32), to: (f32, f32), b: &Border, paint: Hsla, w: 
         };
         w.paint_quad(fill(b, paint));
     };
-    match b.style {
+    match style {
         LineStyle::Single => solid(px(0.0), thick, w),
         LineStyle::Double => {
             solid(-thick, thick, w);
             solid(thick, thick, w);
         }
         LineStyle::Wave if across => {
-            let style = UnderlineStyle { thickness: thick, color: Some(paint), wavy: true };
-            w.paint_underline(p, q.x - p.x, &style);
+            let wave = UnderlineStyle { thickness: thick, color: Some(paint), wavy: true };
+            w.paint_underline(p, q.x - p.x, &wave);
         }
         _ => {
-            let mut path = dashes(PathBuilder::stroke(thick), b.style, thick);
+            let mut path = dashes(PathBuilder::stroke(thick), style, thick);
             path.move_to(p);
             path.line_to(q);
             if let Ok(path) = path.build() {

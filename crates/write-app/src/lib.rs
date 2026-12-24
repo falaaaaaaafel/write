@@ -2,8 +2,12 @@
 pub mod act;
 pub mod assets;
 mod clipboard;
+mod combo;
 pub mod desk;
+mod field;
 pub mod files;
+mod finder;
+mod home;
 mod input;
 mod kit;
 mod nav;

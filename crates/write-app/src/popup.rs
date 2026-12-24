@@ -1,35 +1,70 @@
 //! What lies over the window for a moment: a question that must be answered, or a menu.
 use crate::{
-    act::{Act, Do, key_name},
-    kit::{icon, strong},
+    act::{Act, Do, Drop, key_name},
+    field::Field,
+    kit::{boxed, icon, strong},
     theme::{floating, theme},
 };
 use gpui::{
-    AnyElement, App, Div, FocusHandle, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString, Stateful,
-    Window, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, App, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Role,
+    ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, deferred, div, prelude::*, px,
 };
+use std::rc::Rc;
 
-/// The controls of a popup. The focus goes around among them and does not leave.
+/// The controls of a popup, in rows. The focus goes around among them and does not leave.
 pub struct Ring {
-    whole: FocusHandle,
-    parts: Vec<FocusHandle>,
+    pub whole: FocusHandle,
+    parts: Vec<(FocusHandle, usize)>,
+}
+
+/// Where the focus goes from a control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    Next,
+    Previous,
+    Down,
+    Up,
+}
+
+/// The place to go to from `now`, for places that are in these rows.
+fn turn(rows: &[usize], now: Option<usize>, to: Turn) -> usize {
+    let n = rows.len();
+    let on = matches!(to, Turn::Next | Turn::Down);
+    let Some(now) = now else { return if on { 0 } else { n - 1 } };
+    let step = |i: usize| if on { (i + 1) % n } else { (i + n - 1) % n };
+    if matches!(to, Turn::Next | Turn::Previous) || rows.iter().all(|r| *r == rows[0]) {
+        return step(now);
+    }
+    let first = |i: usize| rows.iter().position(|r| *r == rows[i]).unwrap_or(i);
+    let mut next = now;
+    while rows[next] == rows[now] {
+        next = step(next);
+    }
+    // The same place in the other row, or its last one.
+    let row = first(next);
+    let last = rows.iter().rposition(|r| *r == rows[next]).unwrap_or(row);
+    (row + now - first(now)).min(last)
 }
 
 impl Ring {
-    fn new(n: usize, cx: &App) -> Ring {
-        Ring { whole: cx.focus_handle(), parts: (0..n).map(|_| cx.focus_handle()).collect() }
+    /// A ring for as many controls as there are in `rows`, which says for each one what row it is in.
+    pub fn new(rows: &[usize], cx: &App) -> Ring {
+        Ring { whole: cx.focus_handle(), parts: rows.iter().map(|r| (cx.focus_handle(), *r)).collect() }
     }
 
-    pub fn step(&self, on: bool, w: &mut Window, cx: &mut App) {
-        let n = self.parts.len();
-        let now = self.parts.iter().position(|p| p.is_focused(w));
-        let next = match (now, on) {
-            (Some(i), true) => (i + 1) % n,
-            (Some(i), false) => (i + n - 1) % n,
-            (None, true) => 0,
-            (None, false) => n - 1,
-        };
-        self.parts[next].focus(w, cx);
+    pub fn part(&self, i: usize) -> &FocusHandle {
+        &self.parts[i].0
+    }
+
+    /// Moves the focus and tells to which control.
+    pub fn step(&self, to: Turn, w: &mut Window, cx: &mut App) -> Option<usize> {
+        if self.parts.is_empty() {
+            return None;
+        }
+        let rows: Vec<usize> = self.parts.iter().map(|p| p.1).collect();
+        let next = turn(&rows, self.parts.iter().position(|p| p.0.is_focused(w)), to);
+        self.parts[next].0.focus(w, cx);
+        Some(next)
     }
 }
 
@@ -56,21 +91,21 @@ impl Question {
         w: &mut Window,
         cx: &mut App,
     ) -> Question {
-        let ring = Ring::new(answers.len(), cx);
-        ring.parts[0].focus(w, cx);
+        let ring = Ring::new(&vec![0; answers.len()], cx);
+        ring.part(0).focus(w, cx);
         Question { title: title.into(), text: text.into(), answers, ring }
     }
 
     /// The question over everything else, on a veil with the shape of the window.
     pub fn show(&self, veil: Stateful<Div>) -> AnyElement {
         let t = theme();
-        let buttons = self.answers.iter().zip(&self.ring.parts).map(|((name, act, weight), focus)| {
+        let buttons = self.answers.iter().enumerate().map(|(i, (name, act, weight))| {
             let (act, main) = (act.clone(), *weight == Weight::Main);
             div()
                 .id(*name)
                 .role(Role::Button)
                 .aria_label(*name)
-                .track_focus(focus)
+                .track_focus(self.ring.part(i))
                 .px(px(16.0))
                 .py(px(8.0))
                 .rounded(px(10.0))
@@ -115,57 +150,205 @@ impl Question {
     }
 }
 
+/// Makes what something looks like, each time it is drawn.
+pub type Picture = Rc<dyn Fn() -> AnyElement>;
+
+/// Something to choose.
+pub struct Pick {
+    pub name: SharedString,
+    /// What it looks like.
+    pub face: Picture,
+    pub act: Act,
+    /// Whether it is what there is now.
+    pub on: bool,
+}
+
 pub enum Item {
     /// A picture, its colour, a name, what it does and whether that can be done now.
     Act(&'static str, Hsla, &'static str, Act, bool),
     Line,
+    Head(&'static str),
+    /// One choice in each row, with a mark at the one there is now.
+    Row(Pick),
+    /// Choices next to each other: how many in a row, how large, and with or without space between.
+    Grid(usize, (f32, f32), f32, Vec<Pick>),
+    /// A box to type in, with something in front of it.
+    Field(&'static str, Entity<Field>),
 }
 
 pub struct Menu {
-    pub at: Point<Pixels>,
+    at: Point<Pixels>,
     items: Vec<Item>,
-    pub ring: Ring,
+    ring: Ring,
+    scroll: ScrollHandle,
+    /// The button that it belongs to.
+    pub of: Option<Drop>,
 }
 
 impl Menu {
-    pub fn new(at: Point<Pixels>, items: Vec<Item>, w: &mut Window, cx: &mut App) -> Menu {
-        let ring = Ring::new(items.iter().filter(|i| matches!(i, Item::Act(.., true))).count(), cx);
+    pub fn new(at: Point<Pixels>, of: Option<Drop>, items: Vec<Item>, w: &mut Window, cx: &mut App) -> Menu {
+        let mut rows = Vec::new();
+        for item in &items {
+            let next = rows.last().map_or(0, |r| r + 1);
+            match item {
+                Item::Act(.., true) | Item::Row(_) | Item::Field(..) => rows.push(next),
+                Item::Grid(n, _, _, picks) => rows.extend((0..picks.len()).map(|i| next + i / n)),
+                _ => {}
+            }
+        }
+        let mut ring = Ring::new(&rows, cx);
+        // A box has a focus of its own.
+        for (i, item) in Menu::parts(&items) {
+            if let Item::Field(_, f) = item {
+                ring.parts[i].0 = f.focus_handle(cx);
+            }
+        }
         ring.whole.focus(w, cx);
-        Menu { at, items, ring }
+        Menu { at, items, ring, scroll: ScrollHandle::new(), of }
+    }
+
+    /// The items that take the focus, each with the number of its first control.
+    fn parts(items: &[Item]) -> Vec<(usize, &Item)> {
+        let mut at = 0;
+        let mut out = Vec::new();
+        for item in items {
+            let n = match item {
+                Item::Act(.., true) | Item::Row(_) | Item::Field(..) => 1,
+                Item::Grid(.., picks) => picks.len(),
+                _ => continue,
+            };
+            out.push((at, item));
+            at += n;
+        }
+        out
+    }
+
+    pub fn step(&self, to: Turn, w: &mut Window, cx: &mut App) {
+        let Some(part) = self.ring.step(to, w, cx) else { return };
+        // The item with that control comes into view.
+        let holds = |i: &Item| {
+            Menu::parts(&self.items).iter().rev().find(|p| p.0 <= part).is_some_and(|p| std::ptr::eq(p.1, i))
+        };
+        if let Some(i) = self.items.iter().position(holds) {
+            self.scroll.scroll_to_item(i);
+        }
     }
 
     /// The menu. `close` is called when the mouse is pressed outside it.
-    pub fn show(&self, close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    pub fn show(&self, w: &Window, close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let t = theme();
-        let mut focus = self.ring.parts.iter();
-        let rows = self.items.iter().map(|item| match item {
-            Item::Line => div().h(px(1.0)).my(px(5.0)).mx(px(8.0)).bg(t.line).into_any_element(),
-            Item::Act(image, tone, name, act, on) => {
-                let key = key_name(act).map(|k| div().pl(px(28.0)).text_size(px(12.0)).text_color(t.faint).child(k));
-                let row = div()
-                    .id(*name)
-                    .role(Role::MenuItem)
-                    .aria_label(*name)
-                    .h(px(32.0))
+        let mut part = 0;
+        let mut focus = || {
+            part += 1;
+            self.ring.part(part - 1)
+        };
+        let mut count = 0usize;
+        let mut choice = |p: &Pick, f: &FocusHandle| {
+            let (act, name) = (p.act.clone(), p.name.clone());
+            count += 1;
+            div()
+                .id(("pick", count))
+                .role(Role::MenuItemRadio)
+                .aria_label(p.name.clone())
+                .aria_toggled(if p.on { Toggled::True } else { Toggled::False })
+                .debug_selector(|| name.to_string())
+                .track_focus(f)
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
+        };
+        let rows: Vec<AnyElement> = self
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Line => div().h(px(1.0)).flex_none().my(px(5.0)).mx(px(8.0)).bg(t.line).into_any_element(),
+                Item::Head(name) => div()
                     .px(px(10.0))
+                    .pt(px(6.0))
+                    .pb(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(t.faint)
+                    .child(*name)
+                    .into_any_element(),
+                Item::Act(image, tone, name, act, on) => {
+                    let key =
+                        key_name(act).map(|k| div().pl(px(28.0)).text_size(px(12.0)).text_color(t.faint).child(k));
+                    let row = div()
+                        .id(*name)
+                        .role(Role::MenuItem)
+                        .aria_label(*name)
+                        .debug_selector(|| name.to_string())
+                        .h(px(32.0))
+                        .flex_none()
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon(image, 18.0, *tone))
+                        .child(div().flex_1().child(*name))
+                        .children(key);
+                    if !on {
+                        return row.opacity(0.4).into_any_element();
+                    }
+                    let act = act.clone();
+                    row.hover(|s| s.bg(t.hover))
+                        .track_focus(focus())
+                        .focus(|s| s.bg(t.chosen))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
+                        .into_any_element()
+                }
+                Item::Row(p) => choice(p, focus())
+                    .h(px(32.0))
+                    .flex_none()
+                    .pl(px(8.0))
+                    .pr(px(14.0))
                     .rounded(px(8.0))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(icon(image, 18.0, *tone))
-                    .child(div().flex_1().child(*name))
-                    .children(key);
-                if !on {
-                    return row.opacity(0.4).into_any_element();
+                    .gap(px(8.0))
+                    .hover(|s| s.bg(t.hover))
+                    .focus(|s| s.bg(t.chosen))
+                    .child(div().size(px(16.0)).flex_none().when(p.on, |d| d.child(icon("check", 16.0, t.accent))))
+                    .child((p.face)())
+                    .into_any_element(),
+                Item::Grid(n, (wide, high), gap, picks) => {
+                    let cells = picks.iter().map(|p| {
+                        choice(p, focus())
+                            .w(px(*wide))
+                            .h(px(*high))
+                            .rounded(px(if *high > 40.0 { 10.0 } else { 6.0 }))
+                            .border_1()
+                            .border_color(if p.on { t.chosen_edge } else { gpui::transparent_black() })
+                            .when(p.on, |d| d.bg(t.chosen))
+                            .overflow_hidden()
+                            .hover(|s| s.border_color(t.chosen_edge))
+                            .focus(|s| s.border_color(t.accent))
+                            .child((p.face)())
+                    });
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .gap(px(*gap))
+                        .w(px((wide + gap) * *n as f32 - gap))
+                        .mx(px(6.0))
+                        .my(px(4.0))
+                        .children(cells)
+                        .into_any_element()
                 }
-                let act = act.clone();
-                row.hover(|s| s.bg(t.hover))
-                    .when_some(focus.next(), |d, f| d.track_focus(f).focus(|s| s.bg(t.chosen)))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
-                    .into_any_element()
-            }
-        });
+                Item::Field(before, f) => div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .child(div().text_color(t.quiet).child(*before))
+                    .child(boxed(focus().is_focused(w)).w(px(110.0)).child(f.clone()))
+                    .into_any_element(),
+            })
+            .collect();
         let list = div()
             .id("menu")
             .role(Role::Menu)
@@ -173,13 +356,34 @@ impl Menu {
             .key_context("List")
             .occlude()
             .min_w(px(220.0))
+            .max_h(px(560.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p(px(6.0))
+            .flex()
+            .flex_col()
             .rounded(px(14.0))
             .bg(t.surface)
             .shadow(floating())
             .on_mouse_down_out(close)
             .children(rows);
-        let place = anchored().position(self.at + point(px(2.0), px(2.0))).snap_to_window_with_margin(px(8.0));
-        deferred(place.child(list)).with_priority(1).into_any_element()
+        let place = anchored().position(self.at).snap_to_window_with_margin(px(8.0));
+        deferred(place.child(list)).with_priority(2).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Turn::*, turn};
+
+    #[test]
+    fn going_around() {
+        // Two rows of three, then one of its own.
+        let rows = [0, 0, 0, 1, 1, 2];
+        assert_eq!([Next, Previous, Down, Up].map(|t| turn(&rows, None, t)), [0, 5, 0, 5]);
+        assert_eq!([Next, Previous, Down, Up].map(|t| turn(&rows, Some(2), t)), [3, 1, 4, 5]);
+        assert_eq!([Next, Previous, Down, Up].map(|t| turn(&rows, Some(4), t)), [5, 3, 5, 1]);
+        assert_eq!([Next, Previous, Down, Up].map(|t| turn(&rows, Some(5), t)), [0, 4, 0, 3]);
+        assert_eq!([Next, Previous, Down, Up].map(|t| turn(&[0, 0], Some(1), t)), [0, 0, 0, 0]);
     }
 }

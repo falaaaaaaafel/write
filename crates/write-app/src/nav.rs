@@ -207,9 +207,10 @@ impl Nav {
         let picture = canvas(
             |_, _, _| (),
             move |b, (), w, cx| {
-                let none = IdMap::default();
+                let (none, nothing) = (IdMap::default(), IdMap::default());
                 let clip = b.intersect(&w.content_mask().bounds);
-                let v = View { layout: &layout, page: n, origin: b.origin, scale, clip, selected: &none };
+                let v =
+                    View { layout: &layout, page: n, origin: b.origin, scale, clip, selected: &none, found: &nothing };
                 w.paint_quad(fill(b, t.surface).corner_radii(Corners::all(px(4.0))));
                 w.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
                     painter.borrow_mut().miniature(&v, w, cx);

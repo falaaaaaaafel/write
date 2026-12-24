@@ -1,21 +1,21 @@
 //! The tabs of the ribbon and what is on them.
 use crate::{
     act::{Act, After},
-    kit::{bare, big, group, icon, press, small, strong, toggle},
+    kit::{big, group, icon, press, strong, toggle},
     spread::Zoom,
     theme::{raised, theme},
     window::{Shell, Tab},
 };
-use gpui::{AnyElement, App, Context, IntoElement, Role, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, Role, Window, div, prelude::*, px};
 use std::path::Path;
 use write_session::session_name;
 
 impl Shell {
-    pub(crate) fn ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn ribbon(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         let content = match self.tab {
             Tab::File => self.file_tab(),
-            Tab::Home => self.home_tab(cx),
+            Tab::Home => self.home_tab(w, cx),
             Tab::View => self.view_tab(cx),
         };
         div()
@@ -74,45 +74,6 @@ impl Shell {
                     .child(big("floppy-disk-back-duo", t.green, "Save As", Act::SaveAs(After::Stay))),
             ))
             .when(!none, |d| d.child(group("Recent", true, div().flex().gap(px(6.0)).children(cards))))
-            .into_any_element()
-    }
-
-    fn home_tab(&self, cx: &App) -> AnyElement {
-        let t = theme();
-        let (undo, redo, some) = self.desk.as_ref().map_or((false, false, false), |(d, _)| {
-            let s = d.read(cx).session().borrow();
-            (s.can_undo(), s.can_redo(), s.any_selected())
-        });
-        let column = || div().flex().flex_col().justify_center().gap(px(4.0));
-        div()
-            .flex()
-            .child(group(
-                "Undo",
-                false,
-                column().child(bare("arrow-u-up-left-duo", t.text, "Undo", Act::Undo, undo)).child(bare(
-                    "arrow-u-up-right-duo",
-                    t.text,
-                    "Redo",
-                    Act::Redo,
-                    redo,
-                )),
-            ))
-            .child(group(
-                "Clipboard",
-                true,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(big("clipboard-duo", t.blue, "Paste", Act::Paste))
-                    .child(column().child(small("scissors-duo", t.blue, "Cut", Act::Cut, some)).child(small(
-                        "copy-duo",
-                        t.blue,
-                        "Copy",
-                        Act::Copy,
-                        some,
-                    ))),
-            ))
             .into_any_element()
     }
 

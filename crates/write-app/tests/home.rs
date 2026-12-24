@@ -1,0 +1,320 @@
+//! Every command of the Home tab, pressed in the window and looked up in the saved file.
+mod util;
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use util::*;
+
+/// A document with these paragraphs, all of them selected.
+fn written(paras: &[&str], cx: &mut TestAppContext) -> App {
+    let mut app = start(None, cx);
+    for (i, p) in paras.iter().enumerate() {
+        if i > 0 {
+            app.keys("enter");
+        }
+        app.typed(p);
+    }
+    app.keys("ctrl-a");
+    app
+}
+
+fn run(props: &str, text: &str) -> String {
+    let props = if props.is_empty() { String::new() } else { format!("<rPr>{props}</rPr>") };
+    format!("<r>{props}<t>{text}</t></r>")
+}
+
+fn para(props: &str, text: &str) -> String {
+    let props = if props.is_empty() { String::new() } else { format!("<pPr>{props}</pPr>") };
+    format!("<p>{props}{}</p>", run("", text))
+}
+
+#[gpui::test]
+fn buttons_for_letters(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide tables"], cx);
+    app.keys("home shift-ctrl-right");
+    let rest = run("", "tables");
+    let buttons = [
+        ("Bold", "<b/><bCs/>"),
+        ("Italic", "<i/><iCs/>"),
+        ("Underline", "<u val=\"single\"/>"),
+        ("Strikethrough", "<strike/>"),
+        ("Subscript", "<vertAlign val=\"subscript\"/>"),
+        ("Superscript", "<vertAlign val=\"superscript\"/>"),
+        ("Text Highlight Color", "<highlight val=\"yellow\"/>"),
+        ("Font Color", "<color val=\"FF0000\"/>"),
+        ("Increase Font Size", "<sz val=\"24\"/><szCs val=\"24\"/>"),
+        ("Decrease Font Size", "<sz val=\"20\"/><szCs val=\"20\"/>"),
+    ];
+    for (name, props) in buttons {
+        app.tap(name);
+        assert_eq!(app.xml(), format!("<p>{}{rest}</p>", run(props, "Tide ")), "{name}");
+        // The text keeps the focus and the selection.
+        assert_eq!(app.chosen(), "Tide ");
+        app.tap("Undo");
+        assert_eq!(app.xml(), para("", "Tide tables"));
+        app.tap("Redo");
+        app.tap("Clear All Formatting");
+        assert_eq!(app.xml(), para("", "Tide tables"), "{name}");
+    }
+    // Pressed once more, they take it away.
+    for name in ["Bold", "Italic", "Underline", "Strikethrough", "Subscript", "Superscript"] {
+        app.tap(name);
+        app.tap(name);
+        assert_eq!(app.xml(), para("", "Tide tables"), "{name}");
+    }
+}
+
+#[gpui::test]
+fn lists_of_colours_and_lines(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    let choices = [
+        ("Kinds of Underline", "Wave Underline", "<u val=\"wave\"/>", "No Underline"),
+        ("Kinds of Underline", "Words Only", "<u val=\"words\"/>", "No Underline"),
+        ("Highlight Colors", "Dark Blue", "<highlight val=\"darkBlue\"/>", "No Color"),
+        ("Font Colors", "00B050", "<color val=\"00B050\"/>", "Automatic"),
+    ];
+    for (list, choice, props, none) in choices {
+        app.tap(list);
+        assert!(app.shows(none));
+        app.tap(choice);
+        assert!(!app.shows(none), "the list has closed");
+        assert_eq!(app.xml(), format!("<p>{}</p>", run(props, "Tide")));
+        app.tap(list);
+        app.tap(none);
+        assert_eq!(app.xml(), para("", "Tide"), "{none}");
+    }
+    // The buttons give again what was chosen last.
+    app.tap("Font Colors");
+    app.tap("7030A0");
+    app.keys("ctrl-space");
+    app.tap("Font Color");
+    assert_eq!(app.xml(), format!("<p>{}</p>", run("<color val=\"7030A0\"/>", "Tide")));
+    // The keyboard goes through the rows of colours, and others are given by their code.
+    app.tap("Font Colors");
+    app.keys("down down right right right right");
+    app.press("enter");
+    assert!(app.xml().contains("<color val=\"1F3FA8\"/>"), "{}", app.xml());
+    app.tap("Font Colors");
+    app.tap("Color code");
+    app.keys("ctrl-a");
+    app.typed("#1b2a52");
+    app.keys("enter");
+    assert_eq!(app.xml(), format!("<p>{}</p>", run("<color val=\"1B2A52\"/>", "Tide")));
+    // Pressing the button again closes its list, and so does a click elsewhere.
+    app.tap("Font Colors");
+    app.tap("Font Colors");
+    assert!(!app.shows("Automatic"));
+    app.tap("Font Colors");
+    let below = app.cx.debug_bounds("Color code").unwrap().center() + point(px(0.0), px(300.0));
+    app.click(below, MouseButton::Left, 1, Modifiers::none());
+    assert!(!app.shows("Automatic"));
+}
+
+#[gpui::test]
+fn the_boxes_for_font_and_size(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    let font = |name: &str| format!("<rFonts ascii=\"{name}\" hAnsi=\"{name}\"");
+    // The rest of a name that was begun is filled in.
+    app.tap("Font");
+    app.typed("cam");
+    app.keys("enter");
+    assert!(app.xml().contains(&font("Cambria")), "{}", app.xml());
+    // The text has the focus again.
+    assert_eq!(app.chosen(), "Tide");
+    app.tap("Font list");
+    app.tap("option Courier New");
+    assert!(app.xml().contains(&font("Courier New")), "{}", app.xml());
+    // A font that is not here is fine too, as it may be elsewhere.
+    app.tap("Font");
+    app.typed("Zapfino");
+    app.keys("enter");
+    assert!(app.xml().contains(&font("Zapfino")), "{}", app.xml());
+    app.keys("ctrl-z ctrl-z ctrl-z");
+    assert_eq!(app.xml(), para("", "Tide"));
+
+    app.tap("Font Size");
+    app.typed("13,5");
+    app.keys("enter");
+    assert!(app.xml().contains("<sz val=\"27\"/><szCs val=\"27\"/>"));
+    app.tap("Font Size list");
+    app.keys("down down down enter");
+    assert!(app.xml().contains("<sz val=\"20\"/>"), "{}", app.xml());
+    app.tap("Font Size list");
+    app.tap("option 16");
+    assert!(app.xml().contains("<sz val=\"32\"/>"));
+    // Nothing happens to the text when the box is left without Enter, or with something that is no size.
+    let before = app.xml();
+    app.tap("Font Size");
+    app.typed("99");
+    app.keys("escape");
+    app.tap("Font Size");
+    app.typed("huge");
+    app.keys("enter");
+    assert_eq!(app.xml(), before);
+    app.keys("right");
+    app.typed("s");
+    assert_eq!(app.text(), "Tides");
+}
+
+#[gpui::test]
+fn a_box_is_edited_like_any_text(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    let enter = |app: &mut App, keys: &str| {
+        app.tap("Font");
+        app.typed("Ink Free");
+        app.keys(keys);
+        app.keys("enter");
+        let xml = app.xml();
+        xml.split("ascii=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+    };
+    assert_eq!(enter(&mut app, "home delete"), "nk Free");
+    assert_eq!(enter(&mut app, "ctrl-backspace"), "Ink ");
+    assert_eq!(enter(&mut app, "ctrl-left backspace backspace"), "InFree");
+    assert_eq!(enter(&mut app, "home shift-right ctrl-x end ctrl-v"), "nk FreeI");
+    assert_eq!(enter(&mut app, "shift-ctrl-left delete ctrl-z"), "Ink Free");
+    assert_eq!(enter(&mut app, "ctrl-a ctrl-c end ctrl-v"), "Ink FreeInk Free");
+    assert_eq!(app.text(), "Tide");
+}
+
+#[gpui::test]
+fn buttons_for_paragraphs(cx: &mut TestAppContext) {
+    let mut app = written(&["Ebb", "Flow"], cx);
+    let both = |props: &str| para(props, "Ebb") + &para(props, "Flow");
+    for (name, value) in [("Center", "center"), ("Align Right", "right"), ("Justify", "both")] {
+        app.tap(name);
+        assert_eq!(app.xml(), both(&format!("<jc val=\"{value}\"/>")));
+        app.tap("Align Left");
+        assert_eq!(app.xml(), both(""));
+        app.tap(name);
+        app.tap(name);
+        assert_eq!(app.xml(), both(""), "{name} pressed again");
+    }
+    app.tap("Increase Indent");
+    assert_eq!(app.xml(), both("<ind left=\"720\"/>"));
+    app.tap("Decrease Indent");
+    assert_eq!(app.xml(), both(""));
+
+    app.tap("Line and Paragraph Spacing");
+    app.tap("1.5");
+    assert_eq!(app.xml(), both("<spacing line=\"360\" lineRule=\"auto\"/>"));
+    app.tap("Line Spacing");
+    app.tap("Add Space Before Paragraph");
+    app.tap("Line Spacing");
+    app.tap("Remove Space After Paragraph");
+    let xml = app.xml();
+    assert!(xml.contains("before=\"240\"") && xml.contains("after=\"0\""), "{xml}");
+    app.tap("Line Spacing");
+    app.tap("Remove Space Before Paragraph");
+    app.tap("Line Spacing");
+    app.tap("Add Space After Paragraph");
+    let xml = app.xml();
+    assert!(!xml.contains("before=") && xml.contains("after=\"240\""), "{xml}");
+    app.tap("Clear All Formatting");
+    assert_eq!(app.xml(), both(""));
+}
+
+#[gpui::test]
+fn buttons_for_lists(cx: &mut TestAppContext) {
+    let mut app = written(&["Ebb", "Flow"], cx);
+    let first = |app: &mut App| app.session(|s| s.look().list());
+    use write_doc::lists::ListKind;
+    for (name, kind) in [
+        ("Bullets", ListKind::bullet(0)),
+        ("Numbering", ListKind::number(0)),
+        ("Multilevel List", ListKind::Outline(1)),
+    ] {
+        app.tap(name);
+        assert_eq!(first(&mut app), Some(kind));
+        assert_eq!(app.xml().matches("<numPr>").count(), 2);
+        app.tap(name);
+        assert_eq!(first(&mut app), None);
+        assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+    }
+    for (list, choice, kind) in [
+        ("Kinds of Bullets", "Bullet 3", ListKind::bullet(2)),
+        ("Kinds of Numbers", "Numbers i. ii.", ListKind::number(6)),
+        ("Kinds of Multilevel Lists", "Levels I. A.", ListKind::Outline(2)),
+    ] {
+        app.tap(list);
+        app.tap(choice);
+        assert_eq!(first(&mut app), Some(kind));
+    }
+    // The button for bullets gives those that were chosen, and then ends the list.
+    app.tap("Bullets");
+    assert_eq!(first(&mut app), Some(ListKind::bullet(2)));
+    app.tap("Kinds of Bullets");
+    app.tap("No List");
+    assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+    // Paragraphs go in and out by a level.
+    app.tap("Numbering");
+    app.tap("Increase Indent");
+    assert_eq!(app.xml().matches("<ilvl val=\"1\"/>").count(), 2);
+    app.tap("Decrease Indent");
+    assert_eq!(app.xml().matches("<ilvl val=\"0\"/>").count(), 2);
+}
+
+#[gpui::test]
+fn the_gallery_of_styles(cx: &mut TestAppContext) {
+    let mut app = written(&["Ebb", "Flow"], cx);
+    app.keys("ctrl-home");
+    app.tap("Heading 1");
+    assert_eq!(app.xml(), para("<pStyle val=\"Heading1\"/>", "Ebb") + &para("", "Flow"));
+    app.tap("Normal");
+    assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+    app.tap("All Styles");
+    app.tap("Quote");
+    let xml = app.xml();
+    assert!(xml.starts_with("<p><pPr><pStyle val=\"Quote\"/>"), "{xml}");
+    assert!(app.part("word/styles.xml").contains("w:val=\"Quote\""));
+    app.tap("All Styles");
+    app.tap("Clear All Formatting");
+    assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+}
+
+#[gpui::test]
+fn keys_for_formatting(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    let letters = [
+        ("ctrl-b", "<b/><bCs/>"),
+        ("ctrl-i", "<i/><iCs/>"),
+        ("ctrl-u", "<u val=\"single\"/>"),
+        ("ctrl-shift-w", "<u val=\"words\"/>"),
+        ("ctrl-shift-d", "<u val=\"double\"/>"),
+        ("ctrl-=", "<vertAlign val=\"subscript\"/>"),
+        ("ctrl-shift-=", "<vertAlign val=\"superscript\"/>"),
+        ("ctrl-shift-.", "<sz val=\"24\"/><szCs val=\"24\"/>"),
+        ("ctrl-shift-,", "<sz val=\"20\"/><szCs val=\"20\"/>"),
+        ("ctrl-]", "<sz val=\"24\"/><szCs val=\"24\"/>"),
+        ("ctrl-[", "<sz val=\"20\"/><szCs val=\"20\"/>"),
+    ];
+    for (key, props) in letters {
+        app.keys(key);
+        assert_eq!(app.xml(), format!("<p>{}</p>", run(props, "Tide")), "{key}");
+        app.keys("ctrl-space");
+        assert_eq!(app.xml(), para("", "Tide"), "{key}");
+    }
+    let paras = [
+        ("ctrl-e", "<jc val=\"center\"/>"),
+        ("ctrl-r", "<jc val=\"right\"/>"),
+        ("ctrl-j", "<jc val=\"both\"/>"),
+        ("ctrl-m", "<ind left=\"720\"/>"),
+        ("ctrl-m ctrl-m ctrl-shift-m", "<ind left=\"720\"/>"),
+        ("ctrl-t", "<ind left=\"720\" hanging=\"720\"/>"),
+        ("ctrl-t ctrl-t ctrl-shift-t", "<ind left=\"720\" hanging=\"720\"/>"),
+        ("ctrl-1", "<spacing line=\"240\" lineRule=\"auto\"/>"),
+        ("ctrl-5", "<spacing line=\"360\" lineRule=\"auto\"/>"),
+        ("ctrl-2", "<spacing line=\"480\" lineRule=\"auto\"/>"),
+        ("ctrl-0", "<spacing before=\"240\"/>"),
+        ("ctrl-e ctrl-l", ""),
+        ("ctrl-0 ctrl-0", ""),
+        ("ctrl-alt-1", "<pStyle val=\"Heading1\"/>"),
+        ("ctrl-alt-2", "<pStyle val=\"Heading2\"/>"),
+        ("ctrl-alt-3", "<pStyle val=\"Heading3\"/>"),
+    ];
+    for (key, props) in paras {
+        app.keys(key);
+        assert_eq!(app.xml(), para(props, "Tide"), "{key}");
+        app.keys("ctrl-q ctrl-shift-n");
+        assert_eq!(app.xml(), para("", "Tide"), "{key}");
+    }
+    app.keys("ctrl-shift-l");
+    assert!(app.xml().contains("<numPr>"));
+}

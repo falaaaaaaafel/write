@@ -1,145 +1,14 @@
 //! What the commands do, tried on a real window without a screen.
-use gpui::{
-    EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, TestAppContext, VisualTestContext, point, px,
-};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+mod util;
+use gpui::{EntityInputHandler, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use std::{path::Path, time::Duration};
+use util::*;
 use write_app::{
-    act::{self, Act, After, Do},
-    assets,
-    desk::Desk,
-    files::State,
+    act::{Act, After},
     spread::Zoom,
-    window::{Shell, open_window},
+    window::Shell,
 };
-use write_layout::fonts::Fonts;
 use write_session::{Motion, Session};
-
-fn sample() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/coastal-restoration-handbook.docx")
-}
-
-/// A folder for one test, gone with it.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new(name: &str) -> Folder {
-        let f = std::env::temp_dir().join(format!("write-window-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&f);
-        std::fs::create_dir_all(&f).unwrap();
-        Folder(f)
-    }
-    fn at(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-struct App {
-    shell: gpui::WindowHandle<Shell>,
-    cx: VisualTestContext,
-    folder: Folder,
-}
-
-fn start(file: Option<PathBuf>, cx: &mut TestAppContext) -> App {
-    let name = std::thread::current().name().unwrap_or("test").to_string();
-    start_in(Folder::new(&name), file, cx)
-}
-
-fn start_in(folder: Folder, file: Option<PathBuf>, cx: &mut TestAppContext) -> App {
-    cx.executor().allow_parking();
-    cx.update(|cx| {
-        assets::load_fonts(cx);
-        act::bind_keys(cx);
-        cx.set_global(State(folder.at("state")));
-    });
-    let window = cx.update(|cx| open_window(file, cx));
-    let shell = cx.foreground_executor().block_test(window).unwrap();
-    let cx = VisualTestContext::from_window(shell.into(), cx);
-    cx.run_until_parked();
-    App { shell, cx, folder }
-}
-
-/// The paragraphs of a file, one on each line.
-fn text_of(file: &Path) -> String {
-    let fonts = Fonts::new(&assets::font_folder(), false);
-    lines(&Session::open(file, fonts).unwrap())
-}
-
-fn lines(s: &Session) -> String {
-    let paras = s.snapshot().body().paras();
-    paras.iter().map(|p| p.plain().to_string()).collect::<Vec<_>>().join("\n")
-}
-
-impl App {
-    fn run(&mut self, act: Act) {
-        self.cx.dispatch_action(Do(act));
-        self.cx.run_until_parked();
-    }
-    fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
-        self.cx.run_until_parked();
-    }
-    /// Presses a button that has the focus.
-    fn press(&mut self, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
-        self.cx.simulate_event(down);
-        self.cx.simulate_event(KeyUpEvent { keystroke });
-    }
-    fn typed(&mut self, text: &str) {
-        self.cx.simulate_input(text);
-        self.cx.run_until_parked();
-    }
-    fn desk<T>(&mut self, f: impl FnOnce(&Desk) -> T) -> T {
-        self.shell.read_with(&self.cx, |s, cx| f(s.desk().expect("a document is open").read(cx))).unwrap()
-    }
-    fn session<T>(&mut self, f: impl FnOnce(&Session) -> T) -> T {
-        self.desk(|d| f(&d.session().borrow()))
-    }
-    fn text(&mut self) -> String {
-        self.session(lines)
-    }
-    /// The selected text.
-    fn chosen(&mut self) -> String {
-        self.session(|s| s.copy().map(|c| c.text().to_string()).unwrap_or_default())
-    }
-    /// The page that is looked at and the scale.
-    fn view(&mut self) -> (usize, f32) {
-        self.desk(|d| (d.current(), d.scale()))
-    }
-    /// Where the caret is in the window.
-    fn caret(&mut self) -> Point<Pixels> {
-        self.desk(|d| d.caret_bounds().expect("there is a caret").center())
-    }
-    fn click(&mut self, at: Point<Pixels>, button: MouseButton, count: usize, modifiers: Modifiers) {
-        let down = MouseDownEvent { position: at, button, modifiers, click_count: count, first_mouse: false };
-        self.cx.simulate_event(down);
-        self.cx.simulate_event(MouseUpEvent { position: at, button, modifiers, click_count: count });
-    }
-    fn problem(&mut self) -> Option<String> {
-        self.shell.read_with(&self.cx, |s, _| s.problem().map(|p| p.to_string())).unwrap()
-    }
-    fn question(&mut self) -> Option<String> {
-        self.shell.read_with(&self.cx, |s, _| s.question().map(|p| p.to_string())).unwrap()
-    }
-    fn choose_new(&mut self, file: PathBuf) {
-        assert!(self.cx.did_prompt_for_new_path());
-        self.cx.simulate_new_path_selection(|_| Some(file));
-        self.cx.run_until_parked();
-    }
-    fn windows(&self) -> usize {
-        self.cx.windows().len()
-    }
-}
 
 #[gpui::test]
 fn a_file_opens_and_its_pages_can_be_visited(cx: &mut TestAppContext) {
@@ -281,7 +150,7 @@ fn keys_do_what_they_do_in_word(cx: &mut TestAppContext) {
     app.keys("enter up end shift-ctrl-home delete");
     assert_eq!(app.text(), "\n");
     // A key without a use does not write anything.
-    app.keys("ctrl-= ctrl-0 f7 escape");
+    app.keys("ctrl-shift-f9 f7 escape");
     assert_eq!(app.text(), "\n");
 }
 

@@ -2,13 +2,31 @@
 use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::PathBuf;
-use write_session::Motion;
+use write_doc::{
+    CharChange, ParaChange,
+    format::{Align, LineHeight},
+    lists::ListKind,
+};
+use write_session::{Motion, Toggle};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum After {
     Stay,
     Close,
+}
+
+/// The lists that buttons of the ribbon open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Drop {
+    Underline,
+    Highlight,
+    Color,
+    Bullets,
+    Numbers,
+    Levels,
+    Spacing,
+    Styles,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,11 +70,39 @@ pub enum Act {
     Paste,
     PasteText,
 
+    Turn(Toggle),
+    Letters(CharChange),
+    /// Aligns paragraphs, or back to the left when they are so already.
+    Align(Align),
+    Paras(Vec<ParaChange>),
+    /// Puts some space before the paragraphs, or takes it away.
+    SpaceBefore,
+    /// Takes away all formatting that was set by hand.
+    ClearAll,
+    /// Makes a list of this kind, or ends it when it is one already.
+    List(ListKind),
+    /// Makes a list of this kind, or ends any list.
+    SetList(Option<ListKind>),
+    /// Gives a style by its name.
+    Style(SharedString),
+
+    Find,
+    Replace,
+    /// Goes to the next place that has what was looked for, or to the one before.
+    FindNext(bool),
+    ReplaceNext,
+    ReplaceAll,
+    CloseFind,
+
     /// The menu at the caret.
     Menu,
+    /// Opens a list of the ribbon, or closes it.
+    Drop(Drop),
     /// Leads through the controls of the window.
     FocusNext,
     FocusPrevious,
+    /// To the row below in a menu, or above.
+    FocusRow(bool),
     FocusRibbon,
     /// Leaves a menu, a question or the ribbon.
     Escape,
@@ -66,10 +112,27 @@ pub enum Act {
 #[action(namespace = write, no_json)]
 pub struct Do(pub Act);
 
+/// The same from the keyboard while a box for text has the focus. Only the box hears of it, while what
+/// is pressed with the mouse is always about the document.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = write, no_json)]
+pub struct Put(pub Act);
+
 /// Where a key works: everywhere, or only while a part of the window has the focus.
 type Place = Option<&'static str>;
 const DESK: Place = Some("Desk");
 const LIST: Place = Some("List");
+/// Wherever text is written, on a page or in a box.
+const TEXT: Place = Some("Desk and Field");
+
+/// A step up or down in size, and the like.
+fn letters(c: CharChange) -> Act {
+    Act::Letters(c)
+}
+
+fn line(n: f32) -> Act {
+    Act::Paras(vec![ParaChange::Line(LineHeight::Multiple(n))])
+}
 
 /// Keys as in Word. The first key of an act is the one shown next to it.
 fn keys() -> Vec<(&'static str, Act, Place)> {
@@ -101,27 +164,65 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("f6", FocusRibbon, None),
         ("f10", FocusRibbon, None),
         ("escape", Escape, None),
-        ("down", FocusNext, LIST),
-        ("up", FocusPrevious, LIST),
+        ("down", FocusRow(true), LIST),
+        ("up", FocusRow(false), LIST),
         ("right", FocusNext, LIST),
         ("left", FocusPrevious, LIST),
         ("shift-f10", Menu, DESK),
         ("menu", Menu, DESK),
-        ("enter", Enter, DESK),
-        ("shift-enter", LineBreak, DESK),
+        ("enter", Enter, TEXT),
+        ("shift-enter", LineBreak, TEXT),
         ("tab", Tab(false), DESK),
         ("shift-tab", Tab(true), DESK),
         ("ctrl-tab", Type("\t"), DESK),
         ("ctrl-shift-space", Type("\u{a0}"), DESK),
-        ("backspace", Erase(Left), DESK),
-        ("shift-backspace", Erase(Left), DESK),
-        ("delete", Erase(Right), DESK),
-        ("ctrl-backspace", Erase(WordLeft), DESK),
-        ("ctrl-delete", Erase(WordRight), DESK),
+        ("backspace", Erase(Left), TEXT),
+        ("shift-backspace", Erase(Left), TEXT),
+        ("delete", Erase(Right), TEXT),
+        ("ctrl-backspace", Erase(WordLeft), TEXT),
+        ("ctrl-delete", Erase(WordRight), TEXT),
         ("pagedown", Screen(true, false), DESK),
         ("pageup", Screen(false, false), DESK),
         ("shift-pagedown", Screen(true, true), DESK),
         ("shift-pageup", Screen(false, true), DESK),
+        ("ctrl-f", Find, None),
+        ("ctrl-h", Replace, None),
+        ("shift-f4", FindNext(false), None),
+        ("f3", FindNext(false), None),
+        ("shift-f3", FindNext(true), None),
+        ("ctrl-b", Turn(Toggle::Bold), None),
+        ("ctrl-i", Turn(Toggle::Italic), None),
+        ("ctrl-u", Turn(Toggle::Underline), None),
+        ("ctrl-=", Turn(Toggle::Sub), None),
+        ("ctrl-shift-=", Turn(Toggle::Super), None),
+        ("ctrl-+", Turn(Toggle::Super), None),
+        ("ctrl-shift-w", letters(CharChange::Underline(Some("words"))), None),
+        ("ctrl-shift-d", letters(CharChange::Underline(Some("double"))), None),
+        ("ctrl-space", letters(CharChange::Clear), None),
+        ("ctrl-shift-.", letters(CharChange::Grow(true)), None),
+        ("ctrl->", letters(CharChange::Grow(true)), None),
+        ("ctrl-shift-,", letters(CharChange::Grow(false)), None),
+        ("ctrl-<", letters(CharChange::Grow(false)), None),
+        ("ctrl-]", letters(CharChange::Nudge(true)), None),
+        ("ctrl-[", letters(CharChange::Nudge(false)), None),
+        ("ctrl-l", Align(self::Align::Left), None),
+        ("ctrl-e", Align(self::Align::Center), None),
+        ("ctrl-r", Align(self::Align::Right), None),
+        ("ctrl-j", Align(self::Align::Justify), None),
+        ("ctrl-m", Paras(vec![ParaChange::Deeper(true)]), None),
+        ("ctrl-shift-m", Paras(vec![ParaChange::Deeper(false)]), None),
+        ("ctrl-t", Paras(vec![ParaChange::Hang(true)]), None),
+        ("ctrl-shift-t", Paras(vec![ParaChange::Hang(false)]), None),
+        ("ctrl-1", line(1.0), None),
+        ("ctrl-5", line(1.5), None),
+        ("ctrl-2", line(2.0), None),
+        ("ctrl-0", SpaceBefore, None),
+        ("ctrl-q", Paras(vec![ParaChange::Clear]), None),
+        ("ctrl-shift-l", List(ListKind::bullet(0)), None),
+        ("ctrl-shift-n", Style("Normal".into()), None),
+        ("ctrl-alt-1", Style("Heading 1".into()), None),
+        ("ctrl-alt-2", Style("Heading 2".into()), None),
+        ("ctrl-alt-3", Style("Heading 3".into()), None),
     ];
     let moves = [
         ("left", "shift-left", Left),
@@ -137,12 +238,20 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-home", "ctrl-shift-home", Start),
         ("ctrl-end", "ctrl-shift-end", End),
     ];
-    out.extend(moves.iter().flat_map(|(k, s, m)| [(*k, Go(*m, false), DESK), (*s, Go(*m, true), DESK)]));
+    out.extend(moves.iter().flat_map(|(k, s, m)| [(*k, Go(*m, false), TEXT), (*s, Go(*m, true), TEXT)]));
     out
 }
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys(keys().into_iter().map(|(k, a, place)| KeyBinding::new(k, Do(a), place)));
+    use Act::*;
+    for (key, act, place) in keys() {
+        let general = matches!(act, SelectAll | Undo | Redo | Cut | Copy | Paste | PasteText);
+        cx.bind_keys([KeyBinding::new(key, Do(act.clone()), if place == TEXT { DESK } else { place })]);
+        // Of keys that work in the same place, the last one counts.
+        if place == TEXT || general {
+            cx.bind_keys([KeyBinding::new(key, Put(act), Some("Field"))]);
+        }
+    }
 }
 
 /// How to press the keys of an act, for example “Ctrl+N”.
@@ -151,6 +260,8 @@ pub fn key_name(act: &Act) -> Option<SharedString> {
     let name = |p: &str| match p {
         "pagedown" => "Page Down".into(),
         "pageup" => "Page Up".into(),
+        "." => ">".into(),
+        "," => "<".into(),
         p => p[..1].to_uppercase() + &p[1..],
     };
     Some(key.split('-').map(name).collect::<Vec<_>>().join("+").into())
@@ -166,6 +277,8 @@ mod tests {
         assert_eq!(key_name(&Act::SaveAs(After::Stay)).unwrap(), "F12");
         assert_eq!(key_name(&Act::PasteText).unwrap(), "Ctrl+Shift+V");
         assert_eq!(key_name(&Act::NextPage).unwrap(), "Ctrl+Page Down");
+        assert_eq!(key_name(&Act::Turn(Toggle::Super)).unwrap(), "Ctrl+Shift+=");
+        assert_eq!(key_name(&letters(CharChange::Grow(true))).unwrap(), "Ctrl+Shift+>");
         assert_eq!(key_name(&Act::ToggleNav), None);
     }
 
@@ -179,7 +292,7 @@ mod tests {
     /// Word uses these for something else, so they must not zoom here.
     #[test]
     fn keys_that_wait_for_their_use_in_word() {
-        for key in ["ctrl-=", "ctrl--", "ctrl-0", "ctrl-shift-s"] {
+        for key in ["ctrl--", "ctrl-d", "ctrl-k", "ctrl-shift-s"] {
             assert!(keys().iter().all(|k| k.0 != key), "{key}");
         }
     }

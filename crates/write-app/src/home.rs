@@ -1,0 +1,737 @@
+//! The Home tab: how letters, paragraphs and lists look, styles, and finding text.
+use crate::{
+    act::{Act, Do, Drop},
+    assets::known_as,
+    combo::{Chosen, Combo, Leaving},
+    desk::Desk,
+    field::{Field, Typed},
+    kit::{bare, big, group, icon, mark, press, small, split, unfolder},
+    paint::stroke,
+    popup::{Item, Menu, Pick, Picture},
+    theme::{color, theme},
+    window::Shell,
+};
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, Pixels, SharedString, Window, canvas,
+    div, prelude::*, px,
+};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use write_doc::{
+    CharChange, ParaChange, SIZE_RANGE, SIZES,
+    format::{Align, Baseline, CharFormat, HIGHLIGHTS, LineHeight, LineStyle, Rgb, StyleKind},
+    lists::{BULLETS, ListKind, NUMBERS, OUTLINES},
+    numbering::number,
+    theme::Paint,
+};
+use write_layout::fonts::{SIGNS, symbol};
+use write_session::{Session, StyleChoice, Toggle};
+
+/// Where the buttons with a list are in the window.
+pub(crate) type Spots = Rc<RefCell<HashMap<Drop, Bounds<Pixels>>>>;
+
+/// What the boxes and buttons of the tab remember.
+pub(crate) struct Home {
+    pub font: Entity<Combo>,
+    pub size: Entity<Combo>,
+    pub hex: Entity<Field>,
+    pub spots: Spots,
+    /// What the buttons with a list give when they are pressed themselves.
+    pub color: Option<Paint>,
+    pub highlight: Option<&'static str>,
+    pub bullet: ListKind,
+    pub number: ListKind,
+}
+
+/// The kinds of lines below letters, by name.
+const UNDERLINES: [(&str, &str); 8] = [
+    ("Underline", "single"),
+    ("Words Only", "words"),
+    ("Double Underline", "double"),
+    ("Thick Underline", "thick"),
+    ("Dotted Underline", "dotted"),
+    ("Dashed Underline", "dash"),
+    ("Dot-Dash Underline", "dotDash"),
+    ("Wave Underline", "wave"),
+];
+
+/// The ten colours that Word offers below those of the theme.
+const STANDARD: [Rgb; 10] = [
+    Rgb(0xC0, 0x00, 0x00),
+    Rgb(0xFF, 0x00, 0x00),
+    Rgb(0xFF, 0xC0, 0x00),
+    Rgb(0xFF, 0xFF, 0x00),
+    Rgb(0x92, 0xD0, 0x50),
+    Rgb(0x00, 0xB0, 0x50),
+    Rgb(0x00, 0xB0, 0xF0),
+    Rgb(0x00, 0x70, 0xC0),
+    Rgb(0x00, 0x20, 0x60),
+    Rgb(0x70, 0x30, 0xA0),
+];
+
+pub(crate) const RED: Rgb = STANDARD[1];
+
+/// A size as people write it.
+pub(crate) fn size_name(size: f32) -> String {
+    let s = format!("{size:.1}");
+    s.strip_suffix(".0").map(String::from).unwrap_or(s)
+}
+
+/// A size that was typed, to the half point that files can hold.
+fn read_size(text: &str) -> Option<f32> {
+    let n: f32 = text.trim().trim_end_matches("pt").trim().replace(',', ".").parse().ok()?;
+    let n = (n * 2.0).round() / 2.0;
+    (SIZE_RANGE.0..=SIZE_RANGE.1).contains(&n).then_some(n)
+}
+
+/// The name of a style as it is shown. Files write those that every document has in small letters.
+pub(crate) fn style_name(name: &str) -> SharedString {
+    if let Some(rest) = name.strip_prefix("toc ") {
+        return format!("TOC {rest}").into();
+    }
+    let mut c = name.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default().into()
+}
+
+/// The name of a highlight colour in words.
+fn apart(name: &str) -> SharedString {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_uppercase() {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    style_name(&out)
+}
+
+/// The name under which the window system finds a typeface for this font.
+pub(crate) fn typeface(s: &Session, font: &str) -> Option<SharedString> {
+    // The stand-in for fonts of signs has no letters worth reading.
+    let family = s.fonts().drawn_with(font).filter(|f| *f != SIGNS)?;
+    Some(known_as(family).to_string().into())
+}
+
+/// Text that looks like a style.
+pub(crate) fn dressed(f: &CharFormat, face: Option<SharedString>, size: f32) -> Div {
+    div()
+        .when_some(face, |d, face| d.font_family(face))
+        .text_size(px(size))
+        .line_height(px(size * 1.3))
+        .text_color(f.color.map_or(theme().text, color))
+        .when(f.bold, |d| d.font_weight(FontWeight::BOLD))
+        .when(f.italic, |d| d.italic())
+        .when(f.underline.is_some(), |d| d.underline())
+        .when(f.strike, |d| d.line_through())
+        .when_some(f.highlight.or(f.shade), |d, c| d.bg(color(c)))
+        .whitespace_nowrap()
+}
+
+fn sample(c: &StyleChoice) -> &'static str {
+    match (&*c.draft.name.to_lowercase(), c.draft.kind) {
+        ("title", _) => "Title",
+        ("subtitle", _) => "Subtitle",
+        ("quote" | "intense quote", _) => "Quotation",
+        (_, StyleKind::Character) => "Letters",
+        _ if c.para.outline.is_some() => "Heading",
+        _ => "Body text",
+    }
+}
+
+/// A picture of a list: what stands in front, and lines for the text.
+fn list_face(signs: Vec<(f32, AnyElement)>) -> AnyElement {
+    let t = theme();
+    let row = |(inset, sign): (f32, AnyElement)| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .pl(px(inset))
+            .h(px(18.0))
+            .child(sign)
+            .child(div().flex_1().h(px(3.0)).rounded(px(1.5)).bg(t.edge))
+    };
+    div().size_full().px(px(8.0)).flex().flex_col().justify_center().children(signs.into_iter().map(row)).into_any()
+}
+
+/// The sign of a bullet as it is drawn.
+fn bullet(font: &str, sign: &str) -> Div {
+    let known: Option<String> = sign.chars().map(|c| symbol(font, c)).collect();
+    let d = div().text_size(px(15.0));
+    match known {
+        Some(s) => d.font_family(SIGNS).child(s),
+        None => d.child(sign.to_string()),
+    }
+}
+
+pub(crate) fn swatch(c: Option<Rgb>) -> Div {
+    let t = theme();
+    div().rounded(px(5.0)).border_1().border_color(t.shade.opacity(0.18)).bg(c.map_or(t.surface, color))
+}
+
+impl Home {
+    pub fn new(w: &mut Window, cx: &mut Context<Shell>) -> Home {
+        let sizes = SIZES.iter().map(|s| size_name(*s).into()).collect();
+        let font = cx.new(|cx| Combo::new("Font", vec![], true, Leaving::Forgets, w, cx));
+        let size = cx.new(|cx| Combo::new("Font Size", sizes, true, Leaving::Forgets, w, cx));
+        let hex = cx.new(|cx| Field::new("Color code", "1F3FA8", w, cx));
+        cx.subscribe_in(&font, w, |me, _, Chosen(name), w, cx| {
+            me.run(&Do(Act::Letters(CharChange::Font(name.to_string().into()))), w, cx);
+        })
+        .detach();
+        cx.subscribe_in(&size, w, |me, _, Chosen(text), w, cx| match read_size(text) {
+            Some(size) => me.run(&Do(Act::Letters(CharChange::Size(size))), w, cx),
+            None => me.leave(w, cx),
+        })
+        .detach();
+        cx.subscribe_in(&hex, w, |me, f, e: &Typed, w, cx| {
+            if let (Typed::Enter(_), Some(c)) = (e, Rgb::hex(f.read(cx).text().trim())) {
+                me.run(&Do(Act::Letters(CharChange::Color(Some(Paint::plain(c))))), w, cx);
+            }
+        })
+        .detach();
+        Home {
+            font,
+            size,
+            hex,
+            spots: Spots::default(),
+            color: Some(Paint::plain(RED)),
+            highlight: Some("yellow"),
+            bullet: ListKind::bullet(0),
+            number: ListKind::number(0),
+        }
+    }
+
+    /// Offers the fonts that this document can use.
+    pub fn offer_fonts(&self, desk: &Entity<Desk>, cx: &mut Context<Shell>) {
+        let session = desk.read(cx).session().clone();
+        let names: Rc<[SharedString]> = session.borrow().fonts().families().into_iter().map(Into::into).collect();
+        let face = move |name: &str| typeface(&session.borrow(), name);
+        self.font.update(cx, |c, _| c.offer(names, Some(Rc::new(face))));
+    }
+}
+
+impl Shell {
+    pub(crate) fn home_tab(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let Some((desk, _)) = &self.desk else { return div().into_any_element() };
+        let session = desk.read(cx).session().clone();
+        let s = session.borrow();
+        let look = s.look();
+
+        // Wide windows show more of the styles, and names next to small pictures.
+        let own_frame = matches!(w.window_decorations(), gpui::Decorations::Client { .. });
+        let room = f32::from(w.viewport_size().width) - if own_frame { 24.0 } else { 0.0 } - 32.0;
+        let cards = |rest: f32| ((room - rest) / 90.0).floor().max(0.0) as usize;
+        let (full, narrow) = (cards(934.0), cards(842.0));
+        let (names, cards) = if full >= 2 { (true, full) } else { (false, if narrow >= 2 { narrow } else { 0 }) };
+
+        let column = || div().flex().flex_col().justify_center();
+        let undo = column()
+            .gap(px(4.0))
+            .child(bare("arrow-u-up-left-duo", t.text, "Undo", Act::Undo, s.can_undo()))
+            .child(bare("arrow-u-up-right-duo", t.text, "Redo", Act::Redo, s.can_redo()));
+        let some = s.any_selected();
+        let clip = |image, name, act| match names {
+            true => small(image, t.blue, name, act, some).into_any_element(),
+            false => bare(image, t.blue, name, act, some).into_any_element(),
+        };
+        let clipboard =
+            div().flex().items_center().gap(px(4.0)).child(big("clipboard-duo", t.blue, "Paste", Act::Paste)).child(
+                column().gap(px(4.0)).child(clip("scissors-duo", "Cut", Act::Cut)).child(clip(
+                    "copy-duo",
+                    "Copy",
+                    Act::Copy,
+                )),
+            );
+
+        let row = || div().flex().items_center().gap(px(2.0));
+        let on = |t: Toggle| look.has(t);
+        let turn = |image, name, what| mark(image, t.text, name, Act::Turn(what), on(what));
+        let step = |name: &'static str, up: bool| {
+            let caret = icon(if up { "caret-up" } else { "caret-down" }, 9.0, t.accent);
+            press(name, name, Act::Letters(CharChange::Grow(up)), true)
+                .size(px(30.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .hover(|s| s.bg(t.hover))
+                .active(|s| s.bg(t.press))
+                .child(div().text_size(px(if up { 17.0 } else { 14.0 })).font_weight(FontWeight::MEDIUM).child("A"))
+                .child(div().mb(px(8.0)).child(caret))
+        };
+        let split = |what: Drop, main: gpui::Stateful<Div>, name| {
+            split(what, main, name, &self.home.spots, self.menu.as_ref().is_some_and(|m| m.of == Some(what)))
+        };
+        // Below the picture stands the colour that the button gives.
+        let ink = |image, tone, name: &'static str, act, c: Option<Rgb>| {
+            mark(image, tone, name, act, false)
+                .child(swatch(c).absolute().left(px(6.0)).right(px(6.0)).bottom(px(2.0)).h(px(5.0)).rounded(px(2.0)))
+        };
+        let shown = self.home.color.map_or(Rgb(0, 0, 0), |p| p.rgb);
+        let marker = self.home.highlight.and_then(|n| HIGHLIGHTS.iter().find(|h| h.0 == n)).map(|h| h.1);
+        let font = column()
+            .gap(px(6.0))
+            .child(
+                row()
+                    .gap(px(4.0))
+                    .child(div().w(px(148.0)).child(self.home.font.clone()))
+                    .child(div().w(px(62.0)).child(self.home.size.clone()))
+                    .child(step("Increase Font Size", true))
+                    .child(step("Decrease Font Size", false))
+                    .child(mark("eraser-duo", t.text, "Clear All Formatting", Act::ClearAll, false)),
+            )
+            .child(
+                row()
+                    .child(turn("text-b-duo", "Bold", Toggle::Bold))
+                    .child(turn("text-italic-duo", "Italic", Toggle::Italic))
+                    .child(split(
+                        Drop::Underline,
+                        turn("text-underline-duo", "Underline", Toggle::Underline),
+                        "Kinds of Underline",
+                    ))
+                    .child(turn("text-strikethrough-duo", "Strikethrough", Toggle::Strike))
+                    .child(turn("text-subscript-duo", "Subscript", Toggle::Sub))
+                    .child(turn("text-superscript-duo", "Superscript", Toggle::Super))
+                    .child(split(
+                        Drop::Highlight,
+                        ink(
+                            "highlighter-circle-duo",
+                            t.amber,
+                            "Text Highlight Color",
+                            Act::Letters(CharChange::Highlight(self.home.highlight)),
+                            marker,
+                        ),
+                        "Highlight Colors",
+                    ))
+                    .child(split(
+                        Drop::Color,
+                        ink(
+                            "palette-duo",
+                            t.rose,
+                            "Font Color",
+                            Act::Letters(CharChange::Color(self.home.color)),
+                            Some(shown),
+                        ),
+                        "Font Colors",
+                    )),
+            );
+
+        let list = look.list();
+        let align = look.para(|p| p.align);
+        let side = |image, name, a: Align| mark(image, t.text, name, Act::Align(a), align == Some(a));
+        let deeper = |more| Act::Paras(vec![ParaChange::Deeper(more)]);
+        let bulleted = matches!(list, Some(ListKind::Bullet { .. }));
+        let numbered = matches!(list, Some(ListKind::Number { .. }));
+        // Pressed on a list of any of its kinds, the button ends it.
+        let kind = |of: bool, usual: &ListKind| Act::List(list.clone().filter(|_| of).unwrap_or(usual.clone()));
+        let levels = matches!(list, Some(ListKind::Outline(_)));
+        let paragraph = column()
+            .gap(px(6.0))
+            .child(
+                row()
+                    .child(split(
+                        Drop::Bullets,
+                        mark("list-bullets-duo", t.green, "Bullets", kind(bulleted, &self.home.bullet), bulleted),
+                        "Kinds of Bullets",
+                    ))
+                    .child(split(
+                        Drop::Numbers,
+                        mark("list-numbers-duo", t.green, "Numbering", kind(numbered, &self.home.number), numbered),
+                        "Kinds of Numbers",
+                    ))
+                    .child(split(
+                        Drop::Levels,
+                        mark(
+                            "tree-structure-duo",
+                            t.green,
+                            "Multilevel List",
+                            kind(levels, &ListKind::Outline(1)),
+                            levels,
+                        ),
+                        "Kinds of Multilevel Lists",
+                    ))
+                    .child(mark("text-outdent-duo", t.green, "Decrease Indent", deeper(false), false))
+                    .child(mark("text-indent-duo", t.green, "Increase Indent", deeper(true), false)),
+            )
+            .child(
+                row()
+                    .child(side("text-align-left-duo", "Align Left", Align::Left))
+                    .child(side("text-align-center-duo", "Center", Align::Center))
+                    .child(side("text-align-right-duo", "Align Right", Align::Right))
+                    .child(side("text-align-justify-duo", "Justify", Align::Justify))
+                    .child(split(
+                        Drop::Spacing,
+                        mark("arrows-down-up-duo", t.text, "Line Spacing", Act::Drop(Drop::Spacing), false),
+                        "Line and Paragraph Spacing",
+                    )),
+            );
+        let styles = self.gallery(&s, cards);
+        let edit = |image, name, act| small(image, t.violet, name, act, true).h(px(24.0));
+        let editing = column()
+            .gap(px(1.0))
+            .child(edit("magnifying-glass-duo", "Find", Act::Find))
+            .child(edit("swap-duo", "Replace", Act::Replace))
+            .child(edit("selection-all-duo", "Select All", Act::SelectAll));
+        drop(look);
+        drop(s);
+        div()
+            .id("home")
+            .flex()
+            .min_w_0()
+            .overflow_x_scroll()
+            .child(group("Undo", false, undo))
+            .child(group("Clipboard", false, clipboard))
+            .child(group("Font", false, font))
+            .child(group("Paragraph", false, paragraph))
+            .child(group("Styles", false, styles))
+            .child(group("Editing", true, editing))
+            .into_any_element()
+    }
+
+    /// The styles that are offered first. Those next to the one there is now are in sight.
+    fn gallery(&self, s: &Session, cards: usize) -> AnyElement {
+        let t = theme();
+        let open = self.menu.as_ref().is_some_and(|m| m.of == Some(Drop::Styles));
+        if cards == 0 {
+            let button =
+                big("paint-brush-duo", t.violet, "Styles", Act::Drop(Drop::Styles)).when(open, |d| d.bg(t.chosen));
+            return spotted(button, Drop::Styles, &self.home.spots).into_any_element();
+        }
+        let all = s.styles();
+        let now = current_style(s, &all);
+        let quick = all.iter().filter(|c| c.quick).count();
+        let at = now.filter(|i| *i < quick).unwrap_or(0) / cards * cards;
+        let shown = (at..(at + cards).min(quick)).map(|i| {
+            let act = Act::Style(all[i].draft.name.clone().into());
+            let on = now == Some(i);
+            press(("style", i), style_name(&all[i].draft.name), act, true)
+                .w(px(84.0))
+                .h(px(72.0))
+                .rounded(px(12.0))
+                .bg(if on { t.chosen } else { t.tile })
+                .when(on, |d| d.border_color(t.chosen_edge))
+                .hover(|s| s.bg(t.chosen))
+                .active(|s| s.bg(t.press))
+                .child(card(s, &all[i]))
+        });
+        let more = unfolder("All Styles", Drop::Styles, open).w(px(20.0)).h(px(72.0));
+        spotted(div().flex().items_center().gap(px(6.0)).children(shown).child(more), Drop::Styles, &self.home.spots)
+            .into_any_element()
+    }
+
+    /// Opens the list of a button, below it.
+    pub(crate) fn unfold(&mut self, of: Drop, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((desk, _)) = &self.desk else { return };
+        let at = self.home.spots.borrow().get(&of).map(|b| gpui::point(b.left(), b.bottom() + px(6.0)));
+        let session = desk.read(cx).session().clone();
+        let items = self.items(of, &session.borrow(), cx);
+        self.menu = Some(Menu::new(at.unwrap_or_default(), Some(of), items, w, cx));
+    }
+
+    fn items(&self, of: Drop, s: &Session, cx: &mut Context<Self>) -> Vec<Item> {
+        let t = theme();
+        let look = s.look();
+        let list = look.list();
+        let lists = |kinds: Vec<(String, ListKind, Picture)>, columns, size| {
+            let pick = |(name, kind, face): (String, ListKind, Picture)| Pick {
+                on: list.as_ref() == Some(&kind),
+                name: name.into(),
+                act: Act::SetList(Some(kind)),
+                face,
+            };
+            vec![
+                Item::Grid(columns, size, 6.0, kinds.into_iter().map(pick).collect()),
+                Item::Line,
+                Item::Act("x", t.quiet, "No List", Act::SetList(None), list.is_some()),
+            ]
+        };
+        match of {
+            Drop::Underline => {
+                let now = look.letter(|f| (f.underline, f.underline_words)).filter(|u| u.0.is_some());
+                let rows = UNDERLINES.iter().map(|(name, value)| {
+                    let kind = kind_of(value);
+                    Item::Row(Pick {
+                        name: (*name).into(),
+                        act: Act::Letters(CharChange::Underline(Some(value))),
+                        on: now == Some((Some(kind), *value == "words")),
+                        face: Rc::new(move || underlined(name, kind)),
+                    })
+                });
+                let none = Act::Letters(CharChange::Underline(None));
+                rows.chain([Item::Line, Item::Act("x", t.quiet, "No Underline", none, now.is_some())]).collect()
+            }
+            Drop::Highlight => {
+                let now = look.letter(|f| f.highlight);
+                let pick = |(name, c): &(&'static str, Rgb)| {
+                    let c = *c;
+                    Pick {
+                        name: apart(name),
+                        act: Act::Letters(CharChange::Highlight(Some(name))),
+                        on: now == Some(Some(c)),
+                        face: Rc::new(move || swatch(Some(c)).size_full().into_any_element()),
+                    }
+                };
+                let none = Act::Letters(CharChange::Highlight(None));
+                vec![
+                    Item::Grid(5, (36.0, 28.0), 5.0, HIGHLIGHTS.iter().map(pick).collect()),
+                    Item::Line,
+                    Item::Act("x", t.quiet, "No Color", none, now != Some(None)),
+                ]
+            }
+            Drop::Color => {
+                let now = look.letter(|f| f.color);
+                let pick = |p: Paint| Pick {
+                    name: hex(p.rgb).into(),
+                    act: Act::Letters(CharChange::Color(Some(p))),
+                    on: now == Some(Some(p.rgb)),
+                    face: Rc::new(move || swatch(Some(p.rgb)).size_full().into_any_element()),
+                };
+                let palette = s.snapshot().theme.palette();
+                let theme = (0..6).flat_map(|row| palette.iter().map(move |c| c[row]));
+                self.home.hex.update(cx, |f, cx| f.set(&now.flatten().map_or(String::new(), hex), cx));
+                vec![
+                    Item::Row(Pick {
+                        name: "Automatic".into(),
+                        act: Act::Letters(CharChange::Color(None)),
+                        on: now == Some(None),
+                        face: Rc::new(|| div().child("Automatic").into_any_element()),
+                    }),
+                    Item::Head("Theme Colors"),
+                    Item::Grid(10, (24.0, 22.0), 3.0, theme.map(pick).collect()),
+                    Item::Head("Standard Colors"),
+                    Item::Grid(10, (24.0, 22.0), 3.0, STANDARD.into_iter().map(|c| pick(Paint::plain(c))).collect()),
+                    Item::Line,
+                    Item::Field("Color code", self.home.hex.clone()),
+                ]
+            }
+            Drop::Bullets => {
+                let kind = |i: usize| {
+                    let (font, sign) = BULLETS[i];
+                    let face: Picture = Rc::new(move || {
+                        list_face((0..3).map(|_| (0.0, bullet(font, sign).into_any_element())).collect())
+                    });
+                    (format!("Bullet {}", i + 1), ListKind::bullet(i), face)
+                };
+                lists((0..BULLETS.len()).map(kind).collect(), 4, (72.0, 66.0))
+            }
+            Drop::Numbers => {
+                let kind = |i: usize| {
+                    let (format, text) = NUMBERS[i];
+                    let name = |n: i32| text.replace('%', &number(n, format));
+                    let face: Picture = Rc::new(move || {
+                        list_face((1..=3).map(|n| (0.0, div().child(name(n)).into_any_element())).collect())
+                    });
+                    (format!("Numbers {} {}", name(1), name(2)), ListKind::number(i), face)
+                };
+                lists((0..NUMBERS.len()).map(kind).collect(), 4, (72.0, 66.0))
+            }
+            Drop::Levels => {
+                let kind = |i: usize| {
+                    let name = move |l: usize| {
+                        let put = |t: String, n: usize| t.replace(&format!("%{}", n + 1), &number(1, OUTLINES[i][n].0));
+                        (0..=l).fold(OUTLINES[i][l].1.to_string(), put)
+                    };
+                    let face: Picture = Rc::new(move || {
+                        let row = |l: usize| (l as f32 * 10.0, div().child(name(l)).into_any_element());
+                        list_face((0..3).map(row).collect())
+                    });
+                    (format!("Levels {} {}", name(0), name(1)), ListKind::Outline(i), face)
+                };
+                lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
+            }
+            Drop::Spacing => {
+                let now = look.para(|p| p.line);
+                let rows = [1.0, 1.15, 1.5, 2.0, 2.5, 3.0].map(|n: f32| {
+                    let same = |l: LineHeight| matches!(l, LineHeight::Multiple(m) if (m - n).abs() < 0.005);
+                    let name = if n == 1.15 { "1.15".to_string() } else { format!("{n:.1}") };
+                    Item::Row(Pick {
+                        name: name.clone().into(),
+                        act: Act::Paras(vec![ParaChange::Line(LineHeight::Multiple(n))]),
+                        on: now.is_some_and(same),
+                        face: Rc::new(move || div().child(name.clone()).into_any_element()),
+                    })
+                });
+                let space = |now: Option<f32>, add, remove, change: fn(f32) -> ParaChange| match now {
+                    Some(n) if n > 0.0 => (remove, Act::Paras(vec![change(0.0)])),
+                    _ => (add, Act::Paras(vec![change(12.0)])),
+                };
+                let (above, up) = space(
+                    look.para(|p| p.before),
+                    "Add Space Before Paragraph",
+                    "Remove Space Before Paragraph",
+                    ParaChange::Before,
+                );
+                let (below, down) = space(
+                    look.para(|p| p.after),
+                    "Add Space After Paragraph",
+                    "Remove Space After Paragraph",
+                    ParaChange::After,
+                );
+                rows.into_iter()
+                    .chain([
+                        Item::Line,
+                        Item::Act("arrow-line-up-duo", t.green, above, up, true),
+                        Item::Act("arrow-line-down-duo", t.green, below, down, true),
+                    ])
+                    .collect()
+            }
+            Drop::Styles => {
+                let all = s.styles();
+                let now = current_style(s, &all);
+                let pick = |i: usize| {
+                    let (choice, faces) = (all[i].clone(), typeface(s, &all[i].letters.ascii));
+                    Pick {
+                        name: style_name(&choice.draft.name),
+                        act: Act::Style(choice.draft.name.clone().into()),
+                        on: now == Some(i),
+                        face: Rc::new(move || card_with(&choice, faces.clone())),
+                    }
+                };
+                let grid =
+                    |quick: bool| (0..all.len()).filter(|i| all[*i].quick == quick).map(pick).collect::<Vec<_>>();
+                let size = (92.0, 70.0);
+                let mut items = vec![Item::Grid(5, size, 6.0, grid(true))];
+                let others = grid(false);
+                if !others.is_empty() {
+                    items.extend([Item::Head("Other Styles in This Document"), Item::Grid(5, size, 6.0, others)]);
+                }
+                items
+                    .extend([Item::Line, Item::Act("eraser-duo", t.text, "Clear All Formatting", Act::ClearAll, true)]);
+                items
+            }
+        }
+    }
+
+    /// Lets the boxes for the font and its size show what the selected text has.
+    pub(crate) fn show_look(&self, w: &Window, cx: &mut App) {
+        let Some((desk, _)) = &self.desk else { return };
+        let look = desk.read(cx).session().borrow().look();
+        let font = look.letter(|f| f.ascii.clone()).map_or("".into(), |f: Arc<str>| SharedString::from(f.to_string()));
+        let size = look.letter(|f| f.size).map_or("".into(), |s| SharedString::from(size_name(s)));
+        self.home.font.update(cx, |c, cx| c.set(font, w, cx));
+        self.home.size.update(cx, |c, cx| c.set(size, w, cx));
+    }
+
+    /// Remembers what was chosen, for the buttons that give it again.
+    pub(crate) fn remember(&mut self, act: &Act) {
+        match act {
+            Act::Letters(CharChange::Color(c)) => self.home.color = *c,
+            Act::Letters(CharChange::Highlight(c)) => self.home.highlight = *c,
+            Act::SetList(Some(k @ ListKind::Bullet { .. })) => self.home.bullet = k.clone(),
+            Act::SetList(Some(k @ ListKind::Number { .. })) => self.home.number = k.clone(),
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn hex(c: Rgb) -> String {
+    format!("{:02X}{:02X}{:02X}", c.0, c.1, c.2)
+}
+
+/// The style that is shown as the one in use: that of the letters, or else of the paragraphs.
+fn current_style(s: &Session, all: &[StyleChoice]) -> Option<usize> {
+    let look = s.look();
+    let letters = look.letter(|f| f.style.clone()).flatten();
+    let id = letters.or_else(|| look.para(|p| p.style.clone()))?;
+    all.iter().position(|c| c.draft.id.as_ref() == Some(&id))
+}
+
+fn card(s: &Session, c: &StyleChoice) -> AnyElement {
+    card_with(c, typeface(s, &c.letters.ascii))
+}
+
+/// A style as a card: what it looks like, and its name.
+fn card_with(c: &StyleChoice, face: Option<SharedString>) -> AnyElement {
+    let size = (c.letters.size * 1.25).clamp(12.0, 19.0);
+    let raised = c.letters.baseline != Baseline::Normal;
+    div()
+        .size_full()
+        .px(px(9.0))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .child(dressed(&c.letters, face, if raised { 11.0 } else { size }).child(sample(c))),
+        )
+        .child(
+            div()
+                .pb(px(7.0))
+                .text_size(px(11.0))
+                .line_height(px(14.0))
+                .text_color(theme().quiet)
+                .truncate()
+                .child(style_name(&c.draft.name)),
+        )
+        .into_any_element()
+}
+
+/// Remembers where something is in the window, for a list to open below it.
+pub(crate) fn spotted(d: impl IntoElement, of: Drop, spots: &Spots) -> Div {
+    let spots = spots.clone();
+    let seen = move |b, _: &mut Window, _: &mut App| {
+        spots.borrow_mut().insert(of, b);
+    };
+    div().relative().child(d).child(canvas(seen, |_, _, _, _| ()).absolute().inset_0())
+}
+
+fn kind_of(value: &str) -> (LineStyle, bool) {
+    match value {
+        "double" => (LineStyle::Double, false),
+        "thick" => (LineStyle::Single, true),
+        "dotted" => (LineStyle::Dotted, false),
+        "dash" => (LineStyle::Dashed, false),
+        "dotDash" => (LineStyle::DotDash, false),
+        "wave" => (LineStyle::Wave, false),
+        _ => (LineStyle::Single, false),
+    }
+}
+
+/// The name of a kind of line above the line itself.
+fn underlined(name: &'static str, (style, thick): (LineStyle, bool)) -> AnyElement {
+    let ink: Hsla = theme().text;
+    let line = canvas(
+        |_, _, _| (),
+        move |b, (), w, _| {
+            let y = b.center().y;
+            stroke(
+                gpui::point(b.left(), y),
+                gpui::point(b.right(), y),
+                px(if thick { 2.5 } else { 1.0 }),
+                style,
+                ink,
+                w,
+            );
+        },
+    );
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .gap(px(16.0))
+        .child(div().w(px(140.0)).child(name))
+        .child(line.w(px(84.0)).h(px(8.0)))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_as_they_are_shown() {
+        assert_eq!(style_name("heading 1"), "Heading 1");
+        assert_eq!(style_name("toc 2"), "TOC 2");
+        assert_eq!(apart("darkBlue"), "Dark Blue");
+        assert_eq!([11.0, 10.5].map(size_name), ["11", "10.5"]);
+        assert_eq!(
+            ["12", " 10,5 pt", "9.74", "0", "2000", "big"].map(read_size),
+            [Some(12.0), Some(10.5), Some(9.5), None, None, None]
+        );
+        assert_eq!(hex(Rgb(1, 0xAB, 255)), "01ABFF");
+    }
+}

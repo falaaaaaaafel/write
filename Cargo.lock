@@ -7194,6 +7194,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "skrifa 0.50.0",
+ "unicode-segmentation",
  "write-doc",
  "write-layout",
  "write-session",

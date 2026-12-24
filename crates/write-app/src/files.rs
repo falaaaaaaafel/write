@@ -3,6 +3,7 @@ use crate::{
     act::{Act, After},
     assets::font_folder,
     desk::Desk,
+    finder::Finder,
     nav::Nav,
     popup::{Question, Weight},
     window::{Shell, open_window},
@@ -131,6 +132,8 @@ impl Shell {
                 }
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
                 let nav = cx.new(|cx| Nav::new(desk.clone(), cx));
+                self.home.offer_fonts(&desk, cx);
+                self.finder = Some(cx.new(|cx| Finder::new(desk.clone(), w, cx)));
                 w.focus(&desk.focus_handle(cx), cx);
                 self.watch = vec![
                     cx.observe_in(&desk, w, |me, _, w, cx| me.on_change(w, cx)),

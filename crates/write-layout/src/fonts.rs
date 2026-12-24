@@ -1,7 +1,11 @@
 //! Finds the font to use for each character and knows how tall its lines are.
 use fontdb::{Database, Family, Query, Source, Stretch, Style, Weight};
 use skrifa::{FontRef, MetadataProvider, instance::LocationRef, instance::Size, raw::TableProvider};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 /// An index into [`Fonts`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -85,6 +89,9 @@ impl Face {
     }
 }
 
+/// Stands in for fonts that have signs in place of letters.
+pub const SIGNS: &str = "Noto Symbols CF";
+
 /// Fonts that take the same space as well-known ones, so lines break in the same places. The name
 /// in the document never changes. Measured in docs/riset/03-aturan-tata-letak-word.md, B.6.
 const STAND_INS: &[(&str, &[&str])] = &[
@@ -108,11 +115,11 @@ const STAND_INS: &[(&str, &[&str])] = &[
     ("tahoma", &["Tulkas CF", "DejaVu Sans"]),
     ("arial narrow", &["Arimo Narrow CF", "Liberation Sans Narrow"]),
     ("comic sans ms", &["Comic Relief CF", "Comic Relief", "Comic Neue"]),
-    ("symbol", &["Noto Symbols CF"]),
-    ("wingdings", &["Noto Symbols CF"]),
-    ("wingdings 2", &["Noto Symbols CF"]),
-    ("wingdings 3", &["Noto Symbols CF"]),
-    ("webdings", &["Noto Symbols CF"]),
+    ("symbol", &[SIGNS]),
+    ("wingdings", &[SIGNS]),
+    ("wingdings 2", &[SIGNS]),
+    ("wingdings 3", &[SIGNS]),
+    ("webdings", &[SIGNS]),
 ];
 
 /// Height above and below the baseline of fonts that are not free to come with Write, so that text
@@ -171,6 +178,8 @@ const SERIFS: &[&str] = &[
 /// All fonts on this computer and those that come with Write.
 pub struct Fonts {
     db: Database,
+    /// Those that came with Write.
+    own: HashSet<fontdb::ID>,
     faces: Vec<Arc<Face>>,
     loaded: HashMap<fontdb::ID, FaceId>,
     files: HashMap<fontdb::ID, Arc<Vec<u8>>>,
@@ -185,11 +194,13 @@ impl Fonts {
     pub fn new(bundled: &Path, system: bool) -> Self {
         let mut db = Database::new();
         db.load_fonts_dir(bundled);
+        let own = db.faces().map(|f| f.id).collect();
         if system {
             db.load_system_fonts();
         }
         Fonts {
             db,
+            own,
             faces: vec![],
             loaded: HashMap::new(),
             files: HashMap::new(),
@@ -207,17 +218,15 @@ impl Fonts {
         &self.faces
     }
 
-    /// Names of all font families, for the font list.
+    /// The fonts to choose from: those on this computer, and the familiar ones for which there is a
+    /// stand-in. The stand-ins are not offered, as other programs do not know them.
     pub fn families(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .db
-            .faces()
-            .filter_map(|f| f.families.first().map(|f| f.0.clone()))
-            .filter(|n| !n.starts_with('.'))
-            .collect();
-        // Offer the familiar names, for which a stand-in is at hand.
-        for (name, stand_ins) in STAND_INS {
-            if !v.iter().any(|f| f.eq_ignore_ascii_case(name)) && v.iter().any(|f| stand_ins.contains(&f.as_str())) {
+        let installed = self.db.faces().filter(|f| !self.own.contains(&f.id));
+        let mut v: Vec<String> =
+            installed.filter_map(|f| f.families.first().map(|f| f.0.clone())).filter(|n| !n.starts_with('.')).collect();
+        for (name, _) in STAND_INS {
+            let known = self.drawn_with(name).is_some_and(|f| f != SIGNS);
+            if known && !v.iter().any(|f| f.eq_ignore_ascii_case(name)) {
                 v.push(title_case(name));
             }
         }
@@ -226,14 +235,14 @@ impl Fonts {
         v
     }
 
-    /// Whether text in this font takes its true width, from the font itself or an equal stand-in.
-    pub fn is_exact(&self, name: &str) -> bool {
-        self.installed(name)
-            || STAND_INS.iter().any(|(n, s)| n.eq_ignore_ascii_case(name) && s.iter().any(|s| self.installed(s)))
-    }
-
-    fn installed(&self, name: &str) -> bool {
-        self.db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+    /// The family that letters of this font are drawn with: the font itself or an equal stand-in.
+    pub fn drawn_with(&self, name: &str) -> Option<&str> {
+        let here = |name: &str| {
+            let family = |f: &fontdb::FaceInfo| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
+            self.db.faces().find(|f| family(f)).and_then(|f| Some(f.families.first()?.0.as_str()))
+        };
+        let stand_ins = STAND_INS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map_or(&[][..], |(_, s)| *s);
+        here(name).or_else(|| stand_ins.iter().find_map(|s| here(s)))
     }
 
     /// The face for a font name as written in the document.

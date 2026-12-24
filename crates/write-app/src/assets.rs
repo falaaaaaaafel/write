@@ -13,11 +13,16 @@ macro_rules! icons {
 }
 
 icons! {
-    "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check"
+    "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check" "swap"
     "file-plus-duo" "folder-open-duo" "file-doc-duo" "sidebar-simple-duo" "magnifying-glass-plus-duo"
     "magnifying-glass-minus-duo" "floppy-disk-duo" "floppy-disk-back-duo" "arrow-u-up-left-duo"
     "arrow-u-up-right-duo" "clipboard-duo" "clipboard-text-duo" "scissors-duo" "copy-duo" "selection-all-duo"
-    "warning-duo" "first-aid-kit-duo" "file-duo" "squares-four-duo" "arrows-horizontal-duo" "warning-circle-duo"
+    "first-aid-kit-duo" "file-duo" "squares-four-duo" "arrows-horizontal-duo" "warning-circle-duo"
+    "text-b-duo" "text-italic-duo" "text-underline-duo" "text-strikethrough-duo" "text-subscript-duo"
+    "text-superscript-duo" "highlighter-circle-duo" "palette-duo" "eraser-duo" "list-bullets-duo"
+    "list-numbers-duo" "tree-structure-duo" "text-indent-duo" "text-outdent-duo" "text-align-left-duo"
+    "text-align-center-duo" "text-align-right-duo" "text-align-justify-duo" "arrows-down-up-duo"
+    "magnifying-glass-duo" "swap-duo" "arrow-line-up-duo" "arrow-line-down-duo" "paint-brush-duo"
 }
 
 pub struct Assets;

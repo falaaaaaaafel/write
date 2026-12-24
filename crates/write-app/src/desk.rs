@@ -2,7 +2,7 @@
 use crate::{
     act::Act,
     clipboard::{self, Taken},
-    kit::scroll_bar,
+    kit::{Blink, scroll_bar},
     paint::{Painter, View},
     pictures::Pictures,
     spread::{LEAST, MOST, Spread, Zoom},
@@ -14,13 +14,11 @@ use gpui::{
     Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, fill,
     point, prelude::*, px, size,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use write_doc::{ParaChange, Pos, format::Align, model::IdMap};
 use write_layout::{Layout, object::Rect};
-use write_session::{Error, Motion, Session, Unit};
+use write_session::{Error, Motion, Query, Session, Unit};
 
-/// The caret shows and hides for this long, and stops doing so after a while.
-const BLINK: Duration = Duration::from_millis(530);
-const BLINKS: u32 = 20;
 /// How close to the edge of the desk the caret may come.
 const EDGE: (f32, f32) = (36.0, 28.0);
 
@@ -38,6 +36,9 @@ struct Hold {
     at: (f32, f32),
 }
 
+/// The places that were found, and the same by paragraph.
+type Found = (Arc<[(Pos, Pos)]>, IdMap<Vec<Range<u32>>>);
+
 pub struct Desk {
     session: Rc<RefCell<Session>>,
     painter: Rc<RefCell<Painter>>,
@@ -54,9 +55,7 @@ pub struct Desk {
     go: Option<usize>,
     fresh: bool,
 
-    /// Whether the caret shows at this moment.
-    lit: bool,
-    blink: Option<Task<()>>,
+    blink: Blink,
     /// Where the mouse is while its button is held down to select.
     held: Option<Point<Pixels>>,
     /// Scrolls on while the mouse is held above or below the desk.
@@ -64,6 +63,10 @@ pub struct Desk {
     /// How far from the left the caret stays while it goes by whole screens.
     column: Option<f32>,
     cursor: CursorStyle,
+    /// What is looked for, and how much of the desk is covered at the top while it is.
+    query: Option<Query>,
+    cover: f32,
+    found: Option<Found>,
     /// Where the window system was last told that the caret is.
     told: Option<Bounds<Pixels>>,
     _watch: Vec<Subscription>,
@@ -101,12 +104,14 @@ impl Desk {
             hold: None,
             go: None,
             fresh: false,
-            lit: false,
-            blink: None,
+            blink: Blink::default(),
             held: None,
             pull: None,
             column: None,
             cursor: CursorStyle::IBeam,
+            query: None,
+            cover: 0.0,
+            found: None,
             told: None,
             _watch: watch,
         }
@@ -281,7 +286,7 @@ impl Desk {
     }
 
     /// Lets the session do something and shows what came of it. With `follow` the caret comes into view.
-    fn show<T>(&mut self, follow: bool, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
+    pub(crate) fn show<T>(&mut self, follow: bool, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
         let (out, changed) = {
             let mut s = self.session.borrow_mut();
             let old = s.layout().clone();
@@ -314,36 +319,57 @@ impl Desk {
     /// Scrolls no further than needed to show the caret.
     fn follow(&mut self) {
         let Some((_, r)) = self.caret_at() else { return };
-        let near = |at: f32, from: f32, to: f32, room: f32, edge: f32| {
-            let edge = edge.min((room - (to - from)).max(0.0) / 2.0);
-            at.max(to + edge - room).min(from - edge)
+        let near = |at: f32, from: f32, to: f32, room: f32, edge: f32, cover: f32| {
+            let edge = edge.min((room - cover - (to - from)).max(0.0) / 2.0);
+            at.max(to + edge - room).min(from - edge - cover)
         };
-        self.scroll.0 = near(self.scroll.0, r.x, r.x, self.room.0, EDGE.0);
-        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1, EDGE.1);
+        self.scroll.0 = near(self.scroll.0, r.x, r.x, self.room.0, EDGE.0, 0.0);
+        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1, EDGE.1, self.cover);
         self.keep_inside();
+    }
+
+    /// Shows every place that has this. As much as `cover` is hidden at the top of the desk.
+    pub(crate) fn mark(&mut self, query: Option<Query>, cover: f32, cx: &mut Context<Self>) {
+        (self.query, self.cover) = (query, cover);
+        cx.notify();
+    }
+
+    /// Finds again what is looked for, as the text may be another one.
+    fn seek(&mut self) {
+        let Some(query) = &self.query else { return self.found = None };
+        let hits = self.session.borrow().find(query);
+        if self.found.as_ref().is_some_and(|f| Arc::ptr_eq(&f.0, &hits)) {
+            return;
+        }
+        let mut places = IdMap::<Vec<_>>::default();
+        for (a, z) in hits.iter() {
+            places.entry(a.para).or_default().push(a.at as u32..z.at as u32);
+        }
+        self.found = Some((hits, places));
+    }
+
+    /// Goes to something that may be far away, and shows it with what is around it.
+    pub(crate) fn go_far<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
+        let out = self.show(false, cx, f);
+        if let Some((_, r)) = self.caret_at() {
+            let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - EDGE.1);
+            if r.y < top || r.bottom() > bottom {
+                self.scroll.1 = r.y - self.cover - (self.room.1 - self.cover) * 0.35;
+                self.keep_inside();
+            }
+            self.follow();
+        }
+        out
     }
 
     /// Shows the caret and lets it begin to blink.
     fn stir(&mut self, cx: &mut Context<Self>) {
-        self.lit = true;
-        self.blink = Some(cx.spawn(async move |me, cx| {
-            for i in 1..=BLINKS {
-                cx.background_executor().timer(BLINK).await;
-                let done = me.update(cx, |d, cx| {
-                    d.lit = i % 2 == 0;
-                    cx.notify();
-                });
-                if done.is_err() {
-                    return;
-                }
-            }
-        }));
-        cx.notify();
+        self.blink.stir(|d: &mut Desk| &mut d.blink, cx);
     }
 
     /// The caret is not here any more.
     fn rest(&mut self, cx: &mut Context<Self>) {
-        (self.lit, self.blink) = (false, None);
+        self.blink.rest();
         cx.notify();
     }
 
@@ -394,6 +420,22 @@ impl Desk {
             Act::Erase(motion) => drop(self.edit(cx, |s| s.erase(*motion))),
             Act::Undo => drop(self.edit(cx, Session::undo)),
             Act::Redo => drop(self.edit(cx, Session::redo)),
+            Act::Turn(what) => drop(self.edit(cx, |s| s.toggle(*what))),
+            Act::Letters(change) => drop(self.edit(cx, |s| s.format(change))),
+            Act::Align(to) => {
+                let same = self.session.borrow().look().para(|p| p.align) == Some(*to);
+                let to = if same { Align::Left } else { *to };
+                self.edit(cx, |s| s.format_paras(&[ParaChange::Align(to)]));
+            }
+            Act::Paras(changes) => drop(self.edit(cx, |s| s.format_paras(changes))),
+            Act::SpaceBefore => {
+                let some = self.session.borrow().look().para(|p| p.before > 0.0) == Some(true);
+                self.edit(cx, |s| s.format_paras(&[ParaChange::Before(if some { 0.0 } else { 12.0 })]));
+            }
+            Act::ClearAll => drop(self.edit(cx, Session::clear)),
+            Act::List(kind) => drop(self.edit(cx, |s| s.toggle_list(kind))),
+            Act::SetList(kind) => drop(self.edit(cx, |s| s.set_list(kind.as_ref()))),
+            Act::Style(name) => drop(self.edit(cx, |s| s.use_named(name))),
             Act::Copy => {
                 if let Some(clip) = self.session.borrow().copy() {
                     clipboard::put(clip, cx);
@@ -544,6 +586,9 @@ impl Desk {
     // --- Drawing --------------------------------------------------------------------------------
 
     fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.seek();
+        let none = IdMap::default();
+        let found = self.found.as_ref().map_or(&none, |f| &f.1);
         let session = self.session.borrow();
         let layout: &Arc<Layout> = session.layout();
         let mut painter = self.painter.borrow_mut();
@@ -559,13 +604,13 @@ impl Desk {
         for n in seen.clone() {
             window.paint_drop_shadows(place(n).1, round, &paper());
         }
-        let caret = session.caret().filter(|_| self.lit && !session.any_selected());
+        let caret = session.caret().filter(|_| self.blink.lit && !session.any_selected());
         let composed = session.composed().map(|(a, z)| layout.cover(a.para, a.at..z.at)).unwrap_or_default();
         for n in seen {
             let (origin, sheet) = place(n);
             window.paint_quad(fill(sheet, theme().surface).corner_radii(round));
             let clip = sheet.intersect(&b);
-            let v = View { layout, page: n, origin, scale: self.spread.factor(), clip, selected: &selected };
+            let v = View { layout, page: n, origin, scale: self.spread.factor(), clip, selected: &selected, found };
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| {
                 painter.page(&v, w, cx);
                 // A line under what an input method is still putting together.

@@ -57,6 +57,8 @@ pub enum ParaChange {
     Tabs(Vec<Tab>),
     /// One step further in or out: a level in a list, a tab stop elsewhere.
     Deeper(bool),
+    /// The lines after the first one step further in or out, while the first stays.
+    Hang(bool),
     /// The list by number id, and the level.
     List(Option<(i32, usize)>),
     /// A paragraph style by id, in place of what was set by hand.
@@ -259,6 +261,16 @@ impl Formats {
             ParaChange::WidowControl(on) => flag("widowControl", *on),
             ParaChange::Tabs(tabs) => self.set_tabs(style, cell, p, tabs),
             ParaChange::Deeper(more) => self.deeper(style, cell, p, *more),
+            ParaChange::Hang(more) => {
+                let now = look(p);
+                let first = now.left + now.first;
+                let to = if *more { self.stop(now.left, true) } else { self.stop(now.left, false).max(first) };
+                if !more && now.first >= 0.0 {
+                    return p.clone();
+                }
+                let out = self.change_para(style, cell, p, &ParaChange::Left(to));
+                self.change_para(style, cell, &out, &ParaChange::First(first - to))
+            }
             ParaChange::List(list) => self.set_list(p, *list),
             ParaChange::Style(id) => {
                 let xml = El::new("w:pStyle").with("w:val", id).to_string();
@@ -302,14 +314,20 @@ impl Formats {
         p.with("tabs", Some(&e.to_string()))
     }
 
+    /// The usual tab stop after this distance, or the one before.
+    fn stop(&self, from: f32, more: bool) -> f32 {
+        let steps = from / self.default_tab;
+        match more {
+            true => ((steps + 0.01).floor() + 1.0) * self.default_tab,
+            false if from <= 0.0 => from,
+            false => ((steps - 0.01).ceil() - 1.0).max(0.0) * self.default_tab,
+        }
+    }
+
     fn deeper(&self, style: &str, cell: Option<&CellText>, p: &Props, more: bool) -> Props {
         let now = self.para_over(style, cell, p);
         let Some((num, level)) = now.list else {
-            // To the next tab stop, or the one before.
-            let steps = now.left / self.default_tab;
-            let to = if more { (steps + 0.01).floor() + 1.0 } else { ((steps - 0.01).ceil() - 1.0).max(0.0) };
-            let to = if !more && now.left <= 0.0 { now.left } else { to * self.default_tab };
-            return self.change_para(style, cell, p, &ParaChange::Left(to));
+            return self.change_para(style, cell, p, &ParaChange::Left(self.stop(now.left, more)));
         };
         let to = if more { (level + 1).min(8) } else { level.saturating_sub(1) };
         if to == level || self.numbering.level(num, to).is_none() {

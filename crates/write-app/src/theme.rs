@@ -45,6 +45,8 @@ pub struct Theme {
     pub faint: Hsla,
     pub line: Hsla,
     pub edge: Hsla,
+    /// The frame of a box, which must stand out from what is around it.
+    pub box_edge: Hsla,
     pub accent: Hsla,
     pub accent_hover: Hsla,
     pub hover: Hsla,
@@ -60,6 +62,9 @@ pub struct Theme {
     pub violet: Hsla,
     pub shade: Hsla,
     pub select: Hsla,
+    /// Behind text that was looked for, and behind the place that is gone to.
+    pub found: Hsla,
+    pub found_now: Hsla,
     pub danger: Hsla,
     /// Sections take these in turn.
     pub tints: [Tint; 3],
@@ -75,6 +80,7 @@ pub fn theme() -> &'static Theme {
         faint: oklch(0.53, 0.04, 262.0),
         line: oklch(0.91, 0.02, 258.0),
         edge: oklch(0.84, 0.03, 258.0),
+        box_edge: oklch(0.65, 0.04, 258.0),
         accent: oklch(0.49, 0.2, 264.0),
         accent_hover: oklch(0.44, 0.2, 264.0),
         hover: oklch(0.965, 0.015, 258.0),
@@ -90,6 +96,8 @@ pub fn theme() -> &'static Theme {
         violet: oklch(0.52, 0.2, 300.0),
         shade: oklch(0.4, 0.1, 262.0),
         select: oklch(0.62, 0.17, 262.0).opacity(0.28),
+        found: oklch(0.86, 0.16, 88.0).opacity(0.5),
+        found_now: oklch(0.8, 0.17, 68.0),
         danger: oklch(0.52, 0.19, 25.0),
         tints: [
             Tint { strong: oklch(0.5, 0.09, 262.0), soft: oklch(0.96, 0.012, 262.0), text: oklch(0.42, 0.04, 262.0) },
@@ -170,5 +178,6 @@ mod tests {
         for (i, (a, b)) in pairs.into_iter().enumerate() {
             assert!(contrast(a, b) >= 4.5, "pair {i}: {}", contrast(a, b));
         }
+        assert!(contrast(t.box_edge, t.surface) >= 3.0);
     }
 }

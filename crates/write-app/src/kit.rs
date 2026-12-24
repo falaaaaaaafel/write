@@ -1,14 +1,50 @@
 //! The few kinds of controls that the window is made of.
 use crate::{
-    act::{Act, Do, key_name},
+    act::{Act, Do, Drop, key_name},
+    home::{Spots, spotted},
     theme::{floating, theme},
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role, SharedString, Stateful, Svg,
-    Toggled, Window, canvas, div, fill, point, prelude::*, px, size, svg,
+    Task, Toggled, Window, canvas, div, fill, point, prelude::*, px, size, svg,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+/// A caret that shows and hides for this long, and stops doing so after a while.
+const BLINK: Duration = Duration::from_millis(530);
+const BLINKS: u32 = 20;
+
+#[derive(Default)]
+pub struct Blink {
+    /// Whether the caret shows at this moment.
+    pub lit: bool,
+    task: Option<Task<()>>,
+}
+
+impl Blink {
+    /// Shows the caret and lets it begin to blink. `of` finds this in its owner.
+    pub fn stir<T: 'static>(&mut self, of: fn(&mut T) -> &mut Blink, cx: &mut Context<T>) {
+        self.lit = true;
+        self.task = Some(cx.spawn(async move |me, cx| {
+            for i in 1..=BLINKS {
+                cx.background_executor().timer(BLINK).await;
+                let done = me.update(cx, |t, cx| {
+                    of(t).lit = i % 2 == 0;
+                    cx.notify();
+                });
+                if done.is_err() {
+                    return;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    pub fn rest(&mut self) {
+        *self = Blink::default();
+    }
+}
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
     svg().path(format!("{name}.svg")).size(px(size)).flex_none().text_color(color)
@@ -46,17 +82,29 @@ impl Render for Tip {
 /// Something to press. It says what it is to everyone: by its name, its tip and its key. While `on`
 /// is not set, there is nothing for it to do.
 pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, on: bool) -> Stateful<Div> {
-    let (name, key) = (name.into(), key_name(&act));
-    let tip = (name.clone(), key.clone());
+    let name = name.into();
+    let (tip, key) = (name.clone(), key_name(&act));
     // The lower edge, so that the tip never covers what it is about.
     let (foot, below) = (Rc::new(Cell::new(px(0.))), px(8.));
     let seen = foot.clone();
+    plain_press(id, name, act, on)
+        .tooltip(move |w, cx| {
+            let drop = (foot.get() - w.mouse_position().y + below).max(px(14.));
+            cx.new(|_| Tip { text: tip.clone(), key: key.clone(), drop }).into()
+        })
+        .child(canvas(move |b, _, _| seen.set(b.bottom()), |_, _, _, _| ()).absolute().inset_0())
+}
+
+/// The same without a tip, for when what it opens is there already.
+fn plain_press(id: impl Into<ElementId>, name: SharedString, act: Act, on: bool) -> Stateful<Div> {
+    let selector = name.clone();
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(name)
+        .debug_selector(|| selector.to_string())
         .relative()
-        .when_some(key, |d, k| d.aria_keyshortcuts(k))
+        .when_some(key_name(&act), |d, k| d.aria_keyshortcuts(k))
         .border_1()
         .border_color(gpui::transparent_black())
         // Pressing a button must not take the caret away from the text.
@@ -70,11 +118,6 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, 
                 .focus_visible(|s| s.border_color(theme().accent))
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
         })
-        .tooltip(move |w, cx| {
-            let drop = (foot.get() - w.mouse_position().y + below).max(px(14.));
-            cx.new(|_| Tip { text: tip.0.clone(), key: tip.1.clone(), drop }).into()
-        })
-        .child(canvas(move |b, _, _| seen.set(b.bottom()), |_, _, _, _| ()).absolute().inset_0())
 }
 
 /// A large button: a picture above its name.
@@ -107,6 +150,118 @@ pub fn bare(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: b
         .rounded(px(9.))
         .when(on, |d| d.hover(|s| s.bg(theme().hover)).active(|s| s.bg(theme().press)))
         .child(icon(image, 20., tone))
+}
+
+/// A small button in a row, which stays down while what it stands for is on.
+pub fn mark(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    let t = theme();
+    press(name, name, act, true)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .rounded(px(8.))
+        .when(on, |d| d.bg(t.chosen).border_color(t.chosen_edge))
+        .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+        .active(|s| s.bg(t.press))
+        .child(icon(image, 18., tone))
+}
+
+/// The narrow button that opens a list.
+pub fn unfolder(name: &'static str, of: Drop, open: bool) -> Stateful<Div> {
+    let t = theme();
+    let d =
+        if open { plain_press(name, name.into(), Act::Drop(of), true) } else { press(name, name, Act::Drop(of), true) };
+    d.aria_expanded(open)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(16.))
+        .h(px(30.))
+        .rounded(px(8.))
+        .when(open, |d| d.bg(t.chosen))
+        .hover(|s| s.bg(t.hover))
+        .child(icon("caret-down", 10., t.quiet))
+}
+
+/// A button with a narrow one next to it that opens a list.
+pub fn split(of: Drop, main: Stateful<Div>, name: &'static str, spots: &Spots, open: bool) -> Div {
+    spotted(div().flex().child(main).child(unfolder(name, of, open)), of, spots)
+}
+
+/// The frame of a box to type in.
+pub fn boxed(focused: bool) -> Div {
+    let t = theme();
+    div()
+        .flex()
+        .items_center()
+        .h(px(30.))
+        .pl(px(9.))
+        .pr(px(9.))
+        .rounded(px(8.))
+        .bg(t.surface)
+        .border_1()
+        .border_color(if focused { t.accent } else { t.box_edge })
+}
+
+/// A button with a small sign, next to a box.
+pub fn tiny(image: &'static str, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    let t = theme();
+    press(name, name, act, on)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .flex_none()
+        .rounded(px(8.))
+        .when(on, |d| d.hover(|s| s.bg(t.hover)).active(|s| s.bg(t.press)))
+        .child(icon(image, 13., t.quiet))
+}
+
+/// Something that is on or off, or neither when what it is about differs in it.
+pub fn check(name: &'static str, on: Option<bool>) -> Stateful<Div> {
+    let t = theme();
+    let sign = match on {
+        Some(true) => Some("check"),
+        Some(false) => None,
+        None => Some("minus"),
+    };
+    div()
+        .id(name)
+        .role(Role::CheckBox)
+        .aria_label(name)
+        .aria_toggled(match on {
+            Some(true) => Toggled::True,
+            Some(false) => Toggled::False,
+            None => Toggled::Mixed,
+        })
+        .debug_selector(|| name.to_string())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(24.))
+        .group(name)
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .rounded(px(6.))
+        .focus_visible(|s| s.border_color(t.accent))
+        .child(
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .border_1()
+                .border_color(if sign.is_some() { t.accent } else { t.box_edge })
+                .bg(if sign.is_some() { t.accent } else { t.surface })
+                .group_hover(name, |s| s.border_color(t.accent))
+                .children(sign.map(|s| icon(s, 10., t.on_accent))),
+        )
+        .child(name)
 }
 
 /// A large button that stays down while what it stands for is on.
