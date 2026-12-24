@@ -43,7 +43,8 @@ tar xf target/packages/write-app-0.1.0-linux-x86_64.tar.gz && ./write-app-0.1.0-
 ## More
 
 - Decisions so far: [docs/keputusan.md](docs/keputusan.md) (Indonesian)
-- First milestone: [docs/gelombang-1.md](docs/gelombang-1.md), and [how it did](docs/hasil-gelombang-1.md) (Indonesian)
+- Now being built: [docs/gelombang-2.md](docs/gelombang-2.md) (Indonesian)
+- First milestone, done: [docs/gelombang-1.md](docs/gelombang-1.md), and [how it did](docs/hasil-gelombang-1.md) (Indonesian)
 - Research: [docs/riset](docs/riset) (Indonesian)
 
 ## Licence
