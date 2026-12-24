@@ -151,6 +151,7 @@ pub struct Desk {
     found: Option<Found>,
     /// Whether signs tell what the pages are made of.
     structure: bool,
+    signs: bool,
     /// Where the window system was last told that the caret is.
     told: Option<Bounds<Pixels>>,
     /// What screen readers know of the pages.
@@ -206,6 +207,7 @@ impl Desk {
             cover: 0.0,
             found: None,
             structure: false,
+            signs: false,
             told: None,
             telling: Rc::default(),
             _watch: watch,
@@ -294,6 +296,19 @@ impl Desk {
     pub fn show_structure(&mut self, on: bool, cx: &mut Context<Self>) {
         self.structure = on;
         cx.notify();
+    }
+
+    /// Shows what is in the text without being seen: spaces, breaks, and text that is hidden.
+    pub fn show_signs(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.signs != on {
+            self.signs = on;
+            self.session.borrow_mut().reveal(on);
+            self.refresh(cx);
+        }
+    }
+
+    pub fn shows_signs(&self) -> bool {
+        self.signs
     }
 
     /// The next step up or down.
@@ -1210,7 +1225,7 @@ impl Desk {
             // The same header is on other pages too, but only this one has the selection.
             let selected = if margin.is_none_or(|m| m.page == n) { &selected } else { &nothing };
             let scale = self.spread.factor();
-            let v = View { layout, page: n, origin, scale, clip, selected, found, margins: None };
+            let v = View { layout, page: n, origin, scale, clip, selected, found, margins: None, signs: self.signs };
             let parts = self.structure.then(|| layout.structure(n));
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| {
                 parts.iter().for_each(|s| structure::shades(&v, s, w));
@@ -1247,7 +1262,17 @@ impl Desk {
             let view = |n: usize| {
                 let (origin, sheet) = place(n);
                 let (scale, found) = (self.spread.factor(), found);
-                View { layout, page: n, origin, scale, clip: sheet, selected: &nothing, found, margins: None }
+                View {
+                    layout,
+                    page: n,
+                    origin,
+                    scale,
+                    clip: sheet,
+                    selected: &nothing,
+                    found,
+                    margins: None,
+                    signs: false,
+                }
             };
             if let Some(o) = &outcome {
                 grips::ghost(&view(o.page), o, picture.as_ref().map_or(0.0, |p| p.turn), w);

@@ -85,6 +85,9 @@ pub struct Engine {
     pub(crate) depth: usize,
     /// What the last layout was made from.
     pub(crate) past: Option<Past>,
+    /// Whether hidden letters show, and whether there were any so far.
+    reveals: bool,
+    hides: bool,
     /// Paragraphs shaped since the last start, to tell how much work was saved.
     pub shaped: usize,
 }
@@ -174,9 +177,28 @@ impl Engine {
             paged: false,
             depth: 0,
             past: None,
+            reveals: false,
+            hides: false,
             keep: 0,
             shaped: 0,
         }
+    }
+
+    /// Shows hidden letters like all others, or leaves them out again. Tells whether the document has to
+    /// be laid out again for that.
+    pub fn reveal(&mut self, on: bool) -> bool {
+        let anew = self.reveals != on && self.hides;
+        self.reveals = on;
+        if anew {
+            self.paras.clear();
+            self.tables.clear();
+            self.past = None;
+        }
+        anew
+    }
+
+    pub fn reveals(&self) -> bool {
+        self.reveals
     }
 
     /// Another one, which has the fonts and the definitions of this one from now on.
@@ -290,11 +312,13 @@ impl Engine {
             own_mark: at.own_mark,
             values: at.values,
             ink: at.ink,
+            reveal: self.reveals,
         };
         let mut shaped = shape(p, &format, &around, &mut self.fonts).expect("Write comes with fonts");
         self.fit_shapes(&mut shaped, at.values);
         let shaped = Arc::new(shaped);
         self.paged |= shaped.paged;
+        self.hides |= shaped.hides;
         let key = (p.id, if shaped.paged { at.values.page } else { i32::MIN });
         let entry = ParaEntry {
             para: p.clone(),

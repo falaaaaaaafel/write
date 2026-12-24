@@ -116,6 +116,8 @@ pub struct Shaped {
     pub paged: bool,
     /// Nothing of it shows: the text and the mark are hidden.
     pub hidden: bool,
+    /// Some of it is hidden, and may be shown all the same.
+    pub hides: bool,
 }
 
 impl Shaped {
@@ -157,6 +159,8 @@ pub struct Around<'a> {
     pub values: &'a PageValues,
     /// Colour of text that does not state one, for text on coloured shapes.
     pub ink: Option<Rgb>,
+    /// Hidden letters show like all others.
+    pub reveal: bool,
 }
 
 /// One character as shown.
@@ -180,6 +184,7 @@ struct Display {
     /// The characters whose place a page number and the like takes.
     replaced: Vec<u32>,
     paged: bool,
+    hides: bool,
 }
 
 struct Field {
@@ -267,6 +272,7 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
         notes: vec![],
         replaced: Vec::new(),
         paged: false,
+        hides: false,
     };
     let mut cache: Vec<(Props, Arc<CharFormat>)> = Vec::new();
     let mut fields: Vec<Field> = Vec::new();
@@ -303,7 +309,9 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
             }
         };
         let gone = wraps.iter().any(|(hidden, _)| *hidden);
-        let hidden = gone || format.hidden || fields.iter().any(|f| !f.result || f.computed);
+        d.hides |= format.hidden;
+        let unseen = format.hidden && !a.reveal;
+        let hidden = gone || unseen || fields.iter().any(|f| !f.result || f.computed);
         let Some(obj) = &run.obj else {
             let text: String = chars.by_ref().take(run.len).collect();
             // The first piece of a computed result carries the new value.
@@ -311,7 +319,7 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
                 && f.result
                 && let Some(v) = f.value.take()
                 && !gone
-                && !format.hidden
+                && !unseen
             {
                 d.text(&v, at, &format);
                 d.replaced.push(at);
@@ -372,7 +380,7 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
                     }
                     if end {
                         // A field without a stored result shows its value here.
-                        if let Some(v) = f.value.take().filter(|_| !gone && !format.hidden) {
+                        if let Some(v) = f.value.take().filter(|_| !gone && !unseen) {
                             d.text(&v, at, &format);
                         }
                         fields.pop();
@@ -655,7 +663,8 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     if mark_format.color.is_none() {
         mark_format.color = a.ink;
     }
-    let hidden = d.shown.is_empty() && mark_format.hidden && d.anchors.is_empty();
+    let hidden = d.shown.is_empty() && mark_format.hidden && !a.reveal && d.anchors.is_empty();
+    let hides = d.hides || mark_format.hidden;
     // The list label goes in front, as text that no character stands for.
     let mut label_len = 0;
     let mut said = String::new();
@@ -749,6 +758,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
         stands,
         paged: d.paged,
         hidden,
+        hides,
     };
     let mut buffer = Buffer::new();
     let mut i = 0;

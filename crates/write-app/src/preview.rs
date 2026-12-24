@@ -56,6 +56,7 @@ fn show(sample: &Sample, painter: &Rc<RefCell<Painter>>, b: Bounds<Pixels>, w: &
         selected: &selected,
         found: &found,
         margins: None,
+        signs: false,
     };
     painter.borrow_mut().page(&view, w, cx);
 }

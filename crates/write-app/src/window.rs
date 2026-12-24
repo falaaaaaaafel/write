@@ -3,6 +3,7 @@ use crate::{
     act::{Act, After, Do, Named},
     amount::Measure,
     border_form::BorderForm,
+    choices::{self, Chosen, choose, settings},
     desk::{Desk, Event},
     dialog::{Closed, Dialog, StartForm},
     export::{ExportForm, Exported, Exporting},
@@ -21,6 +22,7 @@ use crate::{
     pages::Boxes,
     picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
+    rulers::{ROOM, Rulers},
     sort_form::SortForm,
     spread::{LEAST, MOST},
     table_tab::{CountForm, Making, table_menu},
@@ -88,6 +90,8 @@ pub struct Shell {
     pub(crate) strip: Strip,
     tab_strip: Strip,
     pub(crate) desk: Option<(Entity<Desk>, Entity<Nav>)>,
+    /// The desk with rulers around it.
+    pub(crate) rulers: Option<Entity<Rulers>>,
     /// The name of the file that is being opened.
     pub(crate) opening: Option<SharedString>,
     pub(crate) work: Option<Task<()>>,
@@ -134,6 +138,7 @@ pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<Win
         app_id: Some("write-app".into()),
         ..Default::default()
     };
+    choices::load(cx);
     cx.open_window(options, |w, cx| {
         let shell = cx.new(|cx| Shell::new(w, cx));
         shell.update(cx, |s, cx| s.start(file, w, cx));
@@ -153,6 +158,8 @@ impl Shell {
             }
         })
         .detach();
+        // What is chosen in one window holds for all.
+        cx.observe_global_in::<Chosen>(w, |me, _, cx| me.heed(cx)).detach();
         let id = w.window_handle().window_id();
         cx.on_release(move |_, cx| Controls::forget(id, cx)).detach();
         Shell {
@@ -171,6 +178,7 @@ impl Shell {
             strip: Strip::default(),
             tab_strip: Strip::default(),
             desk: None,
+            rulers: None,
             opening: None,
             work: None,
             problem: None,
@@ -190,6 +198,13 @@ impl Shell {
             recent: Recent::load(state_folder(cx).as_deref()),
             watch: vec![],
         }
+    }
+
+    /// Does what the user chose for all windows.
+    fn heed(&mut self, cx: &mut Context<Self>) {
+        let now = settings(cx);
+        self.desk.iter().for_each(|d| d.0.update(cx, |d, cx| d.show_signs(now.signs, cx)));
+        cx.notify();
     }
 
     /// The desk, for tests.
@@ -289,6 +304,9 @@ impl Shell {
         self.remember(act);
         if *act == Act::Escape {
             self.forget_boxes(cx);
+            if self.rulers.as_ref().is_some_and(|r| r.update(cx, Rulers::cancel)) {
+                return;
+            }
         }
         let finding = self.finder.as_ref().is_some_and(|f| f.read(cx).shown());
         if let Some(f) = self.finder.clone() {
@@ -367,8 +385,13 @@ impl Shell {
                 let on = self.show_structure;
                 self.desk.iter().for_each(|d| d.0.update(cx, |d, cx| d.show_structure(on, cx)));
             }
+            Act::Signs => choose(cx, |s| s.signs = !s.signs),
+            Act::Rulers => choose(cx, |s| s.rulers = !s.rulers),
+            Act::NextTabKind => self.rulers.iter().for_each(|r| r.update(cx, Rulers::next_kind)),
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
-            Act::Font | Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
+            Act::TabStops | Act::Font | Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => {
+                self.ask(act, w, cx)
+            }
             Act::Frame | Act::Sort => self.ask(act, w, cx),
             Act::PageSetup(_) | Act::PageNumbers | Act::AltText | Act::TableSize | Act::SplitCells => {
                 self.ask(act, w, cx)
@@ -489,7 +512,7 @@ impl Shell {
                 };
                 Dialog::style(draft, title.into(), desk, measure, w, cx)
             }
-            _ => Dialog::paragraph(desk, measure, w, cx),
+            _ => Dialog::paragraph(desk, if *act == Act::TabStops { 2 } else { 0 }, measure, w, cx),
         });
         let new_table = *act == Act::TableSize;
         let watch = cx.subscribe_in(&dialog, w, move |me, _, Closed { done, then }, w, cx| {
@@ -846,12 +869,14 @@ impl Shell {
         let (desk, _) = self.desk.clone()?;
         // In a narrow window there is room for what matters most.
         let beside = if self.show_nav { px(nav::WIDTH + 12.0) } else { px(0.0) };
-        let room = window.viewport_size().width - beside - px(28.0);
+        // The ruler beside the pages stays free.
+        let left = px(if settings(cx).rulers { ROOM.1 + 12.0 } else { 12.0 });
+        let room = window.viewport_size().width - beside - left - px(16.0);
         let (status, zoom) = (self.status(&desk, room, cx), self.zoom(&desk, room, window, cx));
         let on = |d: Div| d.h(px(34.0)).flex().items_center().occlude();
         let row = div()
             .absolute()
-            .left(px(12.0))
+            .left(left)
             .right(px(16.0))
             .bottom(px(12.0))
             .flex()
@@ -917,6 +942,9 @@ impl Render for Shell {
         let fill = |v: gpui::StyleRefinement| v.size_full();
         // Nothing of the old document shows while the next one is on its way.
         let (desk, nav) = self.desk.clone().filter(|_| self.opening.is_none()).unzip();
+        // The rulers have the desk in them.
+        let rulers = self.rulers.clone().filter(|_| desk.is_some() && settings(cx).rulers);
+        let desk = desk.map(|d| rulers.map_or_else(|| d.into_any_element(), IntoElement::into_any_element));
         let finder = self.finder.clone().filter(|f| self.opening.is_none() && f.read(cx).shown());
         let panel = finder
             .map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(appear("find", From::Above, div().child(f))));

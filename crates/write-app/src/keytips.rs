@@ -159,6 +159,7 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Justify", "AJ"),
             ("Line and Paragraph Spacing", "K"),
             ("Sort…", "SO"),
+            ("Formatting Marks", "8"),
             ("Shading Colors", "H"),
             ("Kinds of Borders", "B"),
             ("Paragraph Settings", "PG"),
@@ -191,6 +192,7 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
         ],
         Tab::View => &[
             ("Navigation Pane", "K"),
+            ("Ruler", "R"),
             ("Structure", "T"),
             ("Zoom Out", "ZO"),
             ("Zoom In", "ZI"),

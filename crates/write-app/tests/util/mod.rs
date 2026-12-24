@@ -33,6 +33,15 @@ impl Folder {
     pub fn at(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
+    /// Writes a new document with this at its start.
+    pub fn document(&self, name: &str, body: &str) -> PathBuf {
+        let mut p = Package::read(&write_doc::Document::new(write_doc::Paper::A4).save().unwrap()).unwrap();
+        let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
+        let from = xml.find("<w:body>").unwrap() + 8;
+        p.set("word/document.xml", format!("{}{body}{}", &xml[..from], &xml[from..]).into_bytes());
+        std::fs::write(self.at(name), p.write().unwrap()).unwrap();
+        self.at(name)
+    }
 }
 
 impl Drop for Folder {

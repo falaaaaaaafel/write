@@ -214,6 +214,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn reveals(&self) -> bool {
+        self.engine.reveals()
+    }
+
     /// Lays out something that is not in the document, with the same fonts.
     pub(crate) fn aside(&mut self, page: &Arc<Snapshot>) -> Layout {
         self.engine.aside(page)
@@ -231,6 +235,19 @@ impl Session {
         let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
         self.words = self.words + words(&new[head..new.len() - tail]) - words(&old[head..old.len() - tail]);
         self.counted = self.doc.snapshot().clone();
+    }
+
+    /// Shows hidden letters, or leaves them out again. That says nothing about the document, and changes
+    /// nothing in it.
+    pub fn reveal(&mut self, on: bool) {
+        if !self.engine.reveal(on) {
+            return;
+        }
+        self.layout = Arc::new(self.engine.layout(self.doc.snapshot()));
+        // What was found is only for what showed before.
+        (*self.hits.borrow_mut(), *self.seen.borrow_mut()) = (None, None);
+        let (anchor, head) = (self.snap(self.selection.anchor), self.snap(self.selection.head));
+        self.stand(anchor, head, false);
     }
 
     /// Whether there is anything that is not in the file.

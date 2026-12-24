@@ -2,12 +2,14 @@
 use crate::{Error, Session, file, guarded, natural_size, picture_file::picture_fits, read_picture, session_name};
 use std::{path::Path, sync::Arc, time::SystemTime};
 use write_doc::{Snapshot, package::Package};
-use write_layout::Layout;
+use write_layout::{Engine, Layout, fonts::Fonts};
 use write_pdf::{Made, Pixels, Source, Wishes};
 
 /// A PDF file that is yet to be made. It can be made on another thread.
 pub struct MakingPdf {
     layout: Arc<Layout>,
+    /// To lay out the document again, when the window shows more than belongs on paper.
+    fonts: Option<Fonts>,
     snapshot: Arc<Snapshot>,
     package: Package,
     wishes: Wishes,
@@ -19,6 +21,7 @@ impl Session {
     pub fn pdf(&self, wishes: Wishes) -> MakingPdf {
         MakingPdf {
             layout: self.layout().clone(),
+            fonts: self.reveals().then(|| self.fonts().clone()),
             snapshot: self.snapshot().clone(),
             package: self.doc.package().clone(),
             wishes,
@@ -34,17 +37,20 @@ impl MakingPdf {
             let p = read_picture(bytes).ok()?.into_rgba8();
             Some(Pixels { width: p.width(), height: p.height(), rgba: p.into_raw() })
         };
-        let source = Source {
-            name: &self.name,
-            time: SystemTime::now(),
-            layout: &self.layout,
-            snapshot: &self.snapshot,
-            file: &file,
-            fits: &picture_fits,
-            pixels: &pixels,
-            natural: &natural_size,
-        };
-        guarded(&self.name, || write_pdf::export(&source, &self.wishes).map_err(Error::Pdf))
+        guarded(&self.name, || {
+            let printed = self.fonts.clone().map(|f| Engine::new(f).layout(&self.snapshot));
+            let source = Source {
+                name: &self.name,
+                time: SystemTime::now(),
+                layout: printed.as_ref().unwrap_or(&self.layout),
+                snapshot: &self.snapshot,
+                file: &file,
+                fits: &picture_fits,
+                pixels: &pixels,
+                natural: &natural_size,
+            };
+            write_pdf::export(&source, &self.wishes).map_err(Error::Pdf)
+        })
     }
 
     /// Makes the file and puts it in this place.

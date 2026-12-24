@@ -1,0 +1,155 @@
+//! What the rulers show, and what comes of pulling at it.
+mod util;
+use util::*;
+use write_doc::format::{Tab, TabAlign};
+use write_session::{Grip, Session, Side};
+
+fn at(s: &Session, grip: Grip) -> f32 {
+    (s.ruler().unwrap().at(grip) * 100.0).round() / 100.0
+}
+
+fn para(ppr: &str, text: &str) -> String {
+    format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+
+/// The formatting of a paragraph in the saved file.
+fn ppr(s: &Session, n: usize) -> String {
+    let all = saved(s);
+    let p = all.split("<p>").nth(n + 1).unwrap();
+    p.split_once("<pPr>").map_or("", |(_, p)| p.split_once("</pPr>").unwrap().0).to_string()
+}
+
+#[test]
+fn indents_are_where_the_text_begins_and_ends() {
+    let mut s = open(&(para("<w:ind w:left=\"720\" w:right=\"1440\" w:hanging=\"360\"/>", "One") + &p("Two")));
+    let all = |s: &Session| [Grip::First, Grip::Hanging, Grip::Right].map(|g| at(s, g));
+    // The margins are an inch, and the paper is A4.
+    assert_eq!(all(&s), [90.0, 108.0, 451.3]);
+    let r = s.ruler().unwrap();
+    assert_eq!((r.page, r.paper), (0, (595.3, 841.9)));
+    assert_eq!(
+        [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|m| at(&s, Grip::Margin(m))),
+        [72.0, 523.3, 72.0, 769.9]
+    );
+    select(&mut s, (1, 0), (1, 0));
+    assert_eq!(all(&s), [72.0, 72.0, 523.3]);
+}
+
+#[test]
+fn indents_are_pulled() {
+    let start = para("<w:ind w:left=\"720\" w:hanging=\"360\"/>", "One");
+    let mut s = open(&start);
+    // The first line alone.
+    s.move_grip(Grip::First, 144.0).unwrap();
+    assert_eq!(ppr(&s, 0), "<ind left=\"720\" firstLine=\"720\"/>");
+    s.undo().unwrap();
+    // The other lines, while the first one stays.
+    s.move_grip(Grip::Hanging, 144.0).unwrap();
+    assert_eq!(ppr(&s, 0), "<ind left=\"1440\" hanging=\"1080\"/>");
+    s.undo().unwrap();
+    // All of them.
+    s.move_grip(Grip::Left, 144.0).unwrap();
+    assert_eq!(ppr(&s, 0), "<ind hanging=\"360\" left=\"1440\"/>");
+    s.undo().unwrap();
+    s.move_grip(Grip::Right, 487.3).unwrap();
+    assert_eq!(ppr(&s, 0), "<ind left=\"720\" hanging=\"360\" right=\"720\"/>");
+    // Some room for text is always left, and nothing leaves the paper.
+    s.move_grip(Grip::Right, 10.0).unwrap();
+    assert!(at(&s, Grip::Right) >= at(&s, Grip::Hanging) + 18.0);
+    s.move_grip(Grip::Left, -500.0).unwrap();
+    assert!(at(&s, Grip::First) >= 0.0);
+}
+
+#[test]
+fn text_that_runs_to_the_left_begins_on_the_right() {
+    let mut s = open(&para("<w:bidi/><w:ind w:left=\"720\" w:firstLine=\"360\"/>", "אב"));
+    assert_eq!([Grip::First, Grip::Hanging, Grip::Right].map(|g| at(&s, g)), [469.3, 487.3, 72.0]);
+    s.move_grip(Grip::Left, 451.3).unwrap();
+    assert_eq!(ppr(&s, 0), "<bidi/><ind firstLine=\"360\" left=\"1440\"/>");
+    s.set_stop(None, Some(Tab { at: 100.0, align: TabAlign::Right, leader: None })).unwrap();
+    assert_eq!(at(&s, Grip::Stop(0)), 423.3);
+}
+
+#[test]
+fn columns_and_cells_have_their_own_beginning() {
+    let cell = |t: &str| format!("<w:tc><w:tcPr><w:tcW w:w=\"2880\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>", p(t));
+    let table = format!(
+        "<w:tbl><w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2880\"/><w:gridCol w:w=\"2880\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>",
+        cell("a"),
+        cell("b")
+    );
+    let end = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/><w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr>";
+    let broken = "<w:r><w:br w:type=\"column\"/></w:r>";
+    let mut s = open(&format!("{table}<w:p>{broken}</w:p>{}", para(end, "second")));
+    let inner = |s: &Session| [at(s, Grip::Left), at(s, Grip::Right)];
+    select(&mut s, (1, 0), (1, 0));
+    // The second cell, less the space between its edge and the text.
+    assert_eq!(inner(&s), [72.0 + 144.0 + 5.4, 72.0 + 288.0 - 5.4]);
+    select(&mut s, (3, 0), (3, 0));
+    assert_eq!(inner(&s), [315.65, 523.3]);
+    // The margins stay those of the page.
+    assert_eq!(at(&s, Grip::Margin(Side::Left)), 72.0);
+}
+
+#[test]
+fn margins_are_pulled() {
+    let mut s = open(&p("One"));
+    s.move_grip(Grip::Margin(Side::Left), 90.0).unwrap();
+    s.move_grip(Grip::Margin(Side::Right), 505.3).unwrap();
+    s.move_grip(Grip::Margin(Side::Top), 100.0).unwrap();
+    s.move_grip(Grip::Margin(Side::Bottom), 741.9).unwrap();
+    let m = s.section().margins;
+    assert_eq!([m.left, m.right, m.top, m.bottom], [90.0, 90.0, 100.0, 100.0]);
+    s.undo().unwrap();
+    assert_eq!(s.section().margins.bottom, 72.0, "each is a step of its own");
+    // They never meet.
+    s.move_grip(Grip::Margin(Side::Left), 600.0).unwrap();
+    assert!(at(&s, Grip::Margin(Side::Right)) - at(&s, Grip::Margin(Side::Left)) >= 36.0);
+}
+
+#[test]
+fn margins_of_a_page_on_the_left_are_mirrored() {
+    let mut s = open(&format!("{}<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>{}", p("One"), p("Two")));
+    s.change_pages(true, &[write_doc::PageChange::Mirrored(true), write_doc::PageChange::Gutter(18.0)]).unwrap();
+    s.move_grip(Grip::Margin(Side::Left), 108.0).unwrap();
+    assert_eq!((s.section().margins.left, s.section().gutter), (90.0, 18.0));
+    let sides = |s: &Session| [Side::Left, Side::Right].map(|m| at(s, Grip::Margin(m)));
+    assert_eq!(sides(&s), [108.0, 523.3]);
+    // On the second page the inner margin and the gutter are on the right.
+    select(&mut s, (2, 0), (2, 0));
+    assert_eq!((s.ruler().unwrap().page, sides(&s)), (1, [72.0, 487.3]));
+    s.move_grip(Grip::Margin(Side::Left), 54.0).unwrap();
+    s.move_grip(Grip::Margin(Side::Right), 505.3).unwrap();
+    let m = s.section().margins;
+    assert_eq!([m.left, m.right], [72.0, 54.0]);
+}
+
+#[test]
+fn tab_stops_come_move_and_go() {
+    let stop = |at: f32, align| Tab { at, align, leader: None };
+    let other = "<w:tabs><w:tab w:val=\"left\" w:pos=\"1440\"/><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"5760\"/></w:tabs>";
+    let mut s = open(&(p("One") + &para(other, "Two")));
+    select(&mut s, (0, 0), (1, 2));
+    s.set_stop(None, Some(stop(144.0, TabAlign::Center))).unwrap();
+    assert_eq!(ppr(&s, 0), "<tabs><tab val=\"center\" pos=\"2880\"/></tabs>");
+    assert_eq!(
+        ppr(&s, 1),
+        "<tabs><tab val=\"left\" pos=\"1440\"/><tab val=\"center\" pos=\"2880\"/><tab val=\"right\" leader=\"dot\" pos=\"5760\"/></tabs>",
+        "each paragraph keeps the stops that only it has"
+    );
+    // The place on the page, and what is there.
+    assert_eq!(at(&s, Grip::Stop(0)), 144.0);
+    s.move_grip(Grip::Stop(0), 162.0).unwrap();
+    assert_eq!(ppr(&s, 0), "<tabs><tab val=\"center\" pos=\"2880\"/></tabs>", "only the second one has this");
+    select(&mut s, (1, 0), (1, 0));
+    assert_eq!(at(&s, Grip::Stop(0)), 162.0);
+    s.move_grip(Grip::Stop(2), 450.0).unwrap();
+    assert!(ppr(&s, 1).ends_with("<tab val=\"right\" leader=\"dot\" pos=\"7560\"/></tabs>"), "{}", ppr(&s, 1));
+    // One that is pulled onto another takes its place.
+    s.move_grip(Grip::Stop(1), 162.0).unwrap();
+    assert!(ppr(&s, 1).starts_with("<tabs><tab val=\"center\" pos=\"1800\"/><tab val=\"right\""), "{}", ppr(&s, 1));
+    let first = s.ruler().unwrap().stops[0];
+    s.set_stop(Some(first.at), None).unwrap();
+    s.set_stop(Some(378.0), None).unwrap();
+    assert_eq!(ppr(&s, 1), "");
+}

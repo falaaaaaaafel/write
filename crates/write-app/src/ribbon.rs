@@ -1,6 +1,7 @@
 //! The tabs of the ribbon and what is on them.
 use crate::{
     act::{Act, After},
+    choices::settings,
     keytips::{Part, part},
     kit::{big, group, icon, press, shelf, strong, toggle},
     spread::Zoom,
@@ -101,6 +102,7 @@ impl Shell {
                 "Show",
                 row(div())
                     .child(toggle("sidebar-simple", t.blue, "Navigation Pane", Act::ToggleNav, self.show_nav))
+                    .child(toggle("ruler", t.amber, "Ruler", Act::Rulers, settings(cx).rulers))
                     .child(toggle("stack", t.violet, "Structure", Act::Structure, self.show_structure)),
             ))
             .child(group(

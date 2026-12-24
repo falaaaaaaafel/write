@@ -250,6 +250,7 @@ impl Nav {
                     selected: &none,
                     found: &nothing,
                     margins: None,
+                    signs: false,
                 };
                 w.paint_quad(fill(b, t.surface).corner_radii(Corners::all(px(4.0))));
                 w.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {

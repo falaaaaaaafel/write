@@ -2,6 +2,7 @@
 use crate::{
     assets::known_as,
     pictures::{Cut, Ink, Picture, Pictures},
+    signs,
     theme::{color, contrast, on, theme},
 };
 use gpui::{
@@ -47,6 +48,8 @@ pub struct View<'a> {
     /// Draws only what is in the headers and footers, as that is what is being written, or only what is
     /// not.
     pub margins: Option<bool>,
+    /// Shows what is in the text without being seen, such as spaces.
+    pub signs: bool,
 }
 
 impl View<'_> {
@@ -341,6 +344,9 @@ impl Canvas for Screen<'_, '_> {
             for (a, z) in spans {
                 self.w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(ground)));
             }
+        }
+        if v.signs {
+            signs::show(v, para, n, (x, y), ground, self.w, self.cx);
         }
     }
 }

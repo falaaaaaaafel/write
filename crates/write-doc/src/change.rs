@@ -82,6 +82,9 @@ pub enum ParaChange {
     PageBreakBefore(bool),
     WidowControl(bool),
     Tabs(Vec<Tab>),
+    /// The tab stop at a distance moved, taken away or new, while all others stay. Nothing happens
+    /// without one there.
+    Stop(Option<f32>, Option<Tab>),
     /// One step further in or out: a level in a list, a tab stop elsewhere.
     Deeper(bool),
     /// The lines after the first one step further in or out, while the first stays.
@@ -389,6 +392,15 @@ impl Formats {
             ParaChange::PageBreakBefore(on) => flag("pageBreakBefore", *on),
             ParaChange::WidowControl(on) => flag("widowControl", *on),
             ParaChange::Tabs(tabs) => self.set_tabs(style, cell, p, tabs),
+            ParaChange::Stop(from, to) => {
+                let mut tabs = look(p).tabs;
+                if from.is_some_and(|from| !tabs.iter().any(|t| near(t.at, from))) {
+                    return p.clone();
+                }
+                tabs.retain(|t| [*from, to.map(|t| t.at)].into_iter().flatten().all(|at| !near(t.at, at)));
+                tabs.extend(*to);
+                self.set_tabs(style, cell, p, &tabs)
+            }
             ParaChange::Deeper(more) => self.deeper(style, cell, p, *more),
             ParaChange::Hang(more) => {
                 let now = look(p);

@@ -110,10 +110,16 @@ impl Dialog {
         }
     }
 
-    /// For the selected paragraphs.
-    pub fn paragraph(desk: Entity<Desk>, measure: Measure, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// For the selected paragraphs, opened at one of its pages.
+    pub fn paragraph(
+        desk: Entity<Desk>,
+        page: usize,
+        measure: Measure,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let look = desk.read(cx).session().borrow().look();
-        let mut out = Self::new("Paragraph".into(), PARA[0].1, desk, measure, cx);
+        let mut out = Self::new("Paragraph".into(), PARA[page].1, desk, measure, cx);
         out.about_para(&look, w, cx);
         if let Some(p) = &out.para {
             w.focus(&p.focus_handle(cx), cx);

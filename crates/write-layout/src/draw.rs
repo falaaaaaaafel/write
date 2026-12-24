@@ -411,6 +411,10 @@ fn lines_of(f: &CharFormat, look: &Look, face: &Face, kind: Kind) -> Vec<Stripe>
         let border = Border { color: f.underline_color, ..line(style, width) };
         out.push(Stripe { y: -offset * look.size + width / 2.0, border });
     }
+    if f.hidden && !matches!(kind, Kind::Break(_) | Kind::Object(_)) {
+        // It is only here because the writer asked for it.
+        out.push(Stripe { y: 0.16 * look.size, border: line(LineStyle::Dotted, 0.75) });
+    }
     if f.strike || f.double_strike {
         let (offset, width) = face.strike;
         let width = (width * look.size).max(0.4);

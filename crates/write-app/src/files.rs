@@ -2,10 +2,12 @@
 use crate::{
     act::{Act, After, Named},
     assets::{font_folder, font_problem},
+    choices::settings,
     desk::Desk,
     finder::Finder,
     nav::Nav,
     popup::{Question, Weight},
+    rulers::Rulers,
     window::{Shell, open_window},
 };
 use gpui::{App, AppContext, Context, Focusable, Global, PathPromptOptions, Task, Window};
@@ -205,13 +207,17 @@ impl Shell {
                     self.problem = Some(text);
                 }
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
-                desk.update(cx, |d, cx| d.show_structure(self.show_structure, cx));
+                desk.update(cx, |d, cx| {
+                    d.show_structure(self.show_structure, cx);
+                    d.show_signs(settings(cx).signs, cx);
+                });
                 let nav = cx.new(|cx| Nav::new(desk.clone(), cx));
                 self.home.offer_fonts(&desk, cx);
                 self.finder = Some(cx.new(|cx| Finder::new(desk.clone(), w, cx)));
                 w.focus(&desk.focus_handle(cx), cx);
                 self.watch =
                     vec![cx.observe(&desk, |me, _, cx| me.on_change(cx)), cx.subscribe_in(&desk, w, Self::on_desk)];
+                self.rulers = Some(cx.new(|cx| Rulers::new(desk.clone(), cx)));
                 (self.desk, self.safe) = (Some((desk, nav)), false);
                 self.follow_caret(cx);
                 self.guard(cx);

@@ -422,6 +422,11 @@ fn commands(h: &mut Hands) {
     h.press("Undo");
     h.press("Undo");
     assert_eq!(h.app.text(), "Tide");
+    // What the signs look like is tested with those.
+    for on in [true, false] {
+        h.press("Formatting Marks");
+        assert_eq!(h.app.desk(|d| d.shows_signs()), on);
+    }
     // Where the look goes is tested with the mouse.
     h.press("Format Painter");
     h.app.keys("escape");
@@ -587,6 +592,10 @@ fn view(cx: &mut TestAppContext) {
     assert!(wide(&mut h) > with, "the pages have more room");
     h.press("Navigation Pane");
     assert_eq!(wide(&mut h), with);
+    h.press("Ruler");
+    assert!(h.app.shows("Horizontal Ruler"));
+    h.press("Ruler");
+    assert!(!h.app.shows("Horizontal Ruler"));
     h.press("Structure");
     assert!(h.app.shows("Section 1"));
     h.press("Structure");

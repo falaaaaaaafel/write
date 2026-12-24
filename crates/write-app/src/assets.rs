@@ -30,7 +30,7 @@ icons! {
     "page-footer-fill" "page-header" "page-header-fill" "page-margins" "page-margins-fill" "page-number"
     "page-number-fill" "page-size" "page-size-fill" "page-turn" "page-turn-fill" "paint-bucket" "paint-bucket-fill" "paint-brush"
     "paint-brush-fill" "palette" "paint-roller" "paragraph" "pencil-simple" "picture-in-picture" "picture-in-picture-fill"
-    "plus" "plus-circle" "push-pin-simple" "rectangle" "rectangle-fill" "repeat" "rows" "rows-plus-bottom" "rows-plus-top" "scissors" "selection-all" "send-backward" "sidebar-simple"
+    "plus" "plus-circle" "push-pin-simple" "rectangle" "rectangle-fill" "repeat" "rows" "rows-plus-bottom" "rows-plus-top" "ruler" "ruler-fill" "scissors" "selection-all" "send-backward" "sidebar-simple"
     "sidebar-simple-fill" "sliders-horizontal" "sliders-horizontal-fill" "sort-ascending" "sort-ascending-fill" "sort-descending" "split-vertical" "square" "square-split-horizontal" "squares-four"
     "squares-four-fill" "stack" "stack-fill" "subtitles" "swap" "table" "table-fill" "text-a-underline" "text-aa" "text-align-center" "text-align-justify" "text-align-left"
     "text-align-right" "text-b" "text-indent" "text-italic" "text-outdent" "text-strikethrough"

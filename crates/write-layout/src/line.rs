@@ -564,6 +564,32 @@ fn free_used(gap: f32, slack: usize) -> f32 {
     gap * slack as f32
 }
 
+/// Something in the text that only shows when the writer asks for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    Space,
+    /// A space that holds two words together.
+    FixedSpace,
+    Tab,
+    /// A place where a word may be broken.
+    Hyphen,
+    LineBreak,
+    PageBreak,
+    ColumnBreak,
+    /// The end of the paragraph.
+    Paragraph,
+}
+
+/// A sign with the room it has on its line.
+#[derive(Clone, Copy, Debug)]
+pub struct SignAt {
+    pub sign: Sign,
+    pub from: f32,
+    pub to: f32,
+    /// The size of the letters there.
+    pub size: f32,
+}
+
 // --- Finding characters ------------------------------------------------------------------------
 
 impl ParaBox {
@@ -617,6 +643,38 @@ impl ParaBox {
                 x += w;
             }
         }
+    }
+
+    /// What is on a line without being seen, in reading order.
+    pub fn signs(&self, line: usize) -> Vec<SignAt> {
+        let (l, s) = (&self.lines[line], &*self.shaped);
+        let mut out = Vec::new();
+        // Only the text itself knows which of its letters is such a space.
+        let fixed: Vec<u32> = match self.para.text.contains('\u{A0}') {
+            true => (0u32..).zip(self.para.text.chars()).filter(|(_, c)| *c == '\u{A0}').map(|(at, _)| at).collect(),
+            false => vec![],
+        };
+        for item in l.pieces.iter().flat_map(|p| &p.items) {
+            self.each(item, |c, from, to| {
+                let sign = match c.kind {
+                    Kind::Tab => Sign::Tab,
+                    Kind::Object(o) if matches!(s.objects[usize::from(o)], Object::Align(_)) => Sign::Tab,
+                    Kind::Space if c.len > 0 => Sign::Space,
+                    Kind::SoftHyphen => Sign::Hyphen,
+                    Kind::Break(Force::Line) => Sign::LineBreak,
+                    Kind::Break(Force::Page) => Sign::PageBreak,
+                    Kind::Break(Force::Column) => Sign::ColumnBreak,
+                    Kind::Text if c.len > 0 && fixed.binary_search(&c.at).is_ok() => Sign::FixedSpace,
+                    _ => return,
+                };
+                out.push(SignAt { sign, from, to, size: s.looks[usize::from(c.look)].size });
+            });
+        }
+        if line + 1 == self.lines.len() {
+            let at = self.caret_x(line, s.len);
+            out.push(SignAt { sign: Sign::Paragraph, from: at, to: at, size: s.mark.size });
+        }
+        out
     }
 
     /// The width a cluster takes inside an item, stretch included.

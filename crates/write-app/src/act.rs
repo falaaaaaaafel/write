@@ -157,6 +157,12 @@ pub enum Act {
     ToggleNav,
     /// Shows what the pages are made of, or no longer.
     Structure,
+    /// Shows spaces, breaks and hidden text, or no longer.
+    Signs,
+    /// Shows the rulers, or no longer.
+    Rulers,
+    /// What a click on the ruler makes from now on.
+    NextTabKind,
     NextPage,
     PreviousPage,
 
@@ -220,6 +226,8 @@ pub enum Act {
     NewStyle,
     Font,
     Paragraph,
+    /// The same at the page with the tab stops.
+    TabStops,
     Frame,
     Sort,
     NumberValue,
@@ -436,6 +444,8 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-2", line(2.0), None),
         ("ctrl-0", SpaceBefore, None),
         ("ctrl-q", Paras(vec![ParaChange::Clear]), None),
+        ("ctrl-shift-8", Signs, None),
+        ("ctrl-*", Signs, None),
         ("ctrl-shift-l", List(ListKind::bullet(0)), None),
         ("ctrl-shift-n", Style("Normal".into()), None),
         ("ctrl-alt-1", Style("Heading 1".into()), None),

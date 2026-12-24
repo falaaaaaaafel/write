@@ -3,6 +3,7 @@ use crate::{
     act::{Act, Do, Drop},
     assets::known_as,
     borders::{EDGES, Pen, alike, border_items, frames, turn},
+    choices::settings,
     combo::{Chosen, Combo, Face, Leaving},
     desk::Desk,
     field::{Field, Typed},
@@ -400,7 +401,8 @@ impl Shell {
                     ))
                     .child(mark("text-outdent", t.green, "Decrease Indent", deeper(false), false))
                     .child(mark("text-indent", t.green, "Increase Indent", deeper(true), false))
-                    .child(mark("sort-ascending", t.green, "Sort…", Act::Sort, false)),
+                    .child(mark("sort-ascending", t.green, "Sort…", Act::Sort, false))
+                    .child(mark("paragraph", t.text, "Formatting Marks", Act::Signs, settings(cx).signs)),
             )
             .child(
                 row()

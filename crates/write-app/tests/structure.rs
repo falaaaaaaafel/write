@@ -37,12 +37,7 @@ const HEADER: &str = "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordpro
 /// Opens a new document with this at its start.
 fn open_body(name: &str, body: &str, cx: &mut TestAppContext) -> App {
     let folder = Folder::new(name);
-    let mut p = Package::read(&write_doc::Document::new(write_doc::Paper::A4).save().unwrap()).unwrap();
-    let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
-    let from = xml.find("<w:body>").unwrap() + 8;
-    p.set("word/document.xml", format!("{}{body}{}", &xml[..from], &xml[from..]).into_bytes());
-    let file = folder.at("body.docx");
-    std::fs::write(&file, p.write().unwrap()).unwrap();
+    let file = folder.document("body.docx", body);
     start_in(folder, Some(file), cx)
 }
 
