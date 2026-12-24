@@ -101,7 +101,7 @@ impl Past {
 
         // Sections have to begin and end at the same places.
         let fits = |(a, b): (&Section, &Section)| {
-            let end = |s: &Section| s.blocks.end;
+            let end = |s: &Section| s.items.end;
             (end(a) == end(b) && end(b) <= head)
                 || (end(b) >= common.tail && end(b) as isize == end(a) as isize + common.shift)
         };

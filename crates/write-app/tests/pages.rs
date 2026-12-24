@@ -65,6 +65,7 @@ fn breaks_and_blank_pages(cx: &mut TestAppContext) {
     assert_eq!(app.xml(), broken.clone() + "<p><r><br type=\"page\"/></r></p>" + &para("", "and flow"));
     app.keys("ctrl-z");
     app.tap("Layout tab");
+    app.tap("Breaks");
     app.tap("Page Break");
     assert_eq!(app.xml(), broken + &para("", "and flow"));
 }
@@ -183,7 +184,7 @@ fn page_setup_by_its_numbers(cx: &mut TestAppContext) {
     fill(&mut app, "Left margin", "1.5 in");
     fill(&mut app, "Right margin", "0.5 in");
     fill(&mut app, "Gutter", "0.25 in");
-    app.tap("Layout");
+    app.tap("Headers");
     fill(&mut app, "Header from top", "0.4 in");
     fill(&mut app, "Footer from bottom", "0.6 in");
     app.tap("Different first page");

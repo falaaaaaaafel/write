@@ -1,9 +1,10 @@
-//! What the rulers show: the margins of the page with the caret, and the indents and tab stops of the
-//! paragraph there. All of it can be pulled to another place.
-use crate::{Error, Session};
+//! What the rulers show: the margins and columns of the page with the caret, and the indents and tab stops
+//! of the paragraph there. All of it can be pulled to another place.
+use crate::{Error, Scope, Session};
 use write_doc::{
     PageChange, ParaChange,
     format::{ParaFormat, Tab},
+    page::{Columns, LEAST_COLUMN, Widths, most_space},
 };
 use write_layout::Rect;
 
@@ -32,6 +33,8 @@ pub enum Grip {
     Right,
     /// A tab stop, by its place in the list.
     Stop(usize),
+    /// The space between two columns, from the left: where it begins, or where it ends.
+    Gap(usize, bool),
 }
 
 /// Places are in points from the top left corner of the paper.
@@ -43,6 +46,10 @@ pub struct Ruler {
     pub body: Rect,
     /// From where to where the text could go without indents: in a column or a cell.
     pub area: (f32, f32),
+    /// The spaces between the columns of the page, from the left.
+    pub gaps: Vec<(f32, f32)>,
+    /// The columns are all as wide as each other, and stay so.
+    even: bool,
     /// Text begins on the right.
     pub back: bool,
     pub stops: Vec<Tab>,
@@ -73,7 +80,47 @@ impl Ruler {
             Grip::Hanging | Grip::Left => self.place(self.left),
             Grip::Right => self.place(wide - self.right),
             Grip::Stop(n) => self.place(self.stops.get(n).map_or(0.0, |t| t.at)),
+            Grip::Gap(n, end) => self.gaps.get(n).map_or(0.0, |g| if end { g.1 } else { g.0 }),
         }
+    }
+
+    /// The spaces between the columns once something is pulled to a place. Columns that are as wide as each
+    /// other all change together.
+    pub fn gaps_with(&self, grip: Grip, to: f32) -> Vec<(f32, f32)> {
+        let mut out = self.gaps.clone();
+        let Grip::Gap(n, end) = grip else { return out };
+        let Some(gap) = out.get_mut(n) else { return out };
+        let was = if end { &mut gap.1 } else { &mut gap.0 };
+        if !self.even {
+            *was = to;
+            return out;
+        }
+        let (by, many) = (to - *was, self.gaps.len() + 1);
+        let (place, count) = (n as f32 + 1.0, many as f32);
+        let space = gap.1 - gap.0 + by * count / if end { place } else { place - count };
+        let space = space.clamp(0.0, most_space(self.body.w, many));
+        let mut at = self.body.x;
+        let mut gap = |(wide, space): (f32, f32)| {
+            at += wide + space;
+            (at - space, at)
+        };
+        Widths::Even(many, space).over(self.body.w)[..out.len()].iter().map(|c| gap(*c)).collect()
+    }
+
+    /// The columns between such spaces, each with its width and the space after it, as they are read.
+    fn columns(&self, gaps: &[(f32, f32)], back: bool) -> Columns {
+        let ends = gaps.iter().map(|g| g.0).chain([self.body.right()]);
+        let begins = [self.body.x].into_iter().chain(gaps.iter().map(|g| g.1));
+        let mut wide: Vec<f32> = begins.zip(ends).map(|(a, z)| z - a).collect();
+        let mut spaces: Vec<f32> = gaps.iter().map(|g| g.1 - g.0).collect();
+        if self.even {
+            return Columns::even(wide.len(), spaces.first().copied().unwrap_or(0.0));
+        }
+        if back {
+            wide.reverse();
+            spaces.reverse();
+        }
+        Columns::each(&wide.into_iter().zip(spaces.into_iter().chain([0.0])).collect::<Vec<_>>()).made_for(self.body.w)
     }
 
     /// The closest place to this one that the grip may go to.
@@ -96,6 +143,17 @@ impl Ruler {
             Grip::Left => along(least - self.first.min(0.0), end - LEAST.1 - self.first.max(0.0)),
             Grip::Right => along(self.left.max(self.left + self.first) + LEAST.1, most),
             Grip::Stop(_) => along(0.0, most),
+            Grip::Gap(n, end) => {
+                // The page may have other columns by now than when this was taken hold of.
+                let Some(gap) = self.gaps.get(n) else { return to };
+                if end {
+                    let next = self.gaps.get(n + 1).map_or(b.right(), |g| g.0);
+                    to.clamp(gap.0, (next - LEAST_COLUMN).max(gap.0))
+                } else {
+                    let from = n.checked_sub(1).map_or(b.x, |i| self.gaps[i].1);
+                    to.clamp((from + LEAST_COLUMN).min(gap.1), gap.1)
+                }
+            }
         }
     }
 }
@@ -109,16 +167,19 @@ impl Session {
         let shown = self.layout().shown_near(head.para, self.near)?;
         let f: &ParaFormat = &shown.format;
         let (page, section) = (&self.layout().pages[caret.page], self.section());
-        let (m, (w, h)) = (section.margins, page.size);
-        let (left, right) = if self.mirrored(caret.page) {
-            (m.right, m.left + section.gutter)
-        } else {
-            (m.left + section.gutter, m.right)
-        };
+        let (m, (w, h)) = (section.edges(), page.size);
+        let (left, right) = if self.mirrored(caret.page) { (m.right, m.left) } else { (m.left, m.right) };
+        // Columns go from the right to the left where text does.
+        let mut spans: Vec<(f32, f32)> = (0..section.columns.len()).map(|n| section.column(n)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let by = left - m.left;
+        let gaps = spans.windows(2).map(|s| (s[0].0 + s[0].1 + by, s[1].0 + by)).collect();
         Some(Ruler {
             page: caret.page,
             paper: page.size,
             body: Rect::new(left, m.top, w - left - right, h - m.top - m.bottom),
+            gaps,
+            even: section.even,
             area: (line.x, line.x + line.width),
             back: f.bidi,
             stops: f.tabs.clone(),
@@ -142,17 +203,25 @@ impl Session {
         match grip {
             Grip::Margin(side) => {
                 let (mirrored, section) = (self.mirrored(r.page), self.section());
-                let (mut m, gutter) = (section.margins, section.gutter);
+                let (e, was) = (section.edges(), section.margins);
+                let mut m = section.margins_told();
+                let gutters = (e.left - was.left, e.top - was.top);
                 match (side, mirrored) {
-                    (Side::Top, _) => m.top = to,
-                    (Side::Bottom, _) => m.bottom = r.paper.1 - to,
-                    (Side::Left, false) => m.left = (to - gutter).max(0.0),
+                    (Side::Top, _) => m.top = (to - gutters.1).max(0.0).copysign(m.top),
+                    (Side::Bottom, _) => m.bottom = (r.paper.1 - to).copysign(m.bottom),
+                    (Side::Left, false) => m.left = (to - gutters.0).max(0.0),
                     (Side::Right, false) => m.right = r.paper.0 - to,
                     (Side::Left, true) => m.right = to,
-                    (Side::Right, true) => m.left = (r.paper.0 - to - gutter).max(0.0),
+                    (Side::Right, true) => m.left = (r.paper.0 - to - gutters.0).max(0.0),
                 }
-                self.change_pages(false, &[PageChange::Margins(m)])
+                self.change_pages(Scope::Sections, &[PageChange::Margins(m)])
             }
+            Grip::Gap(n, _) if n < r.gaps.len() => {
+                let (rule, back) = (self.section().rule, self.section().bidi);
+                let columns = Columns { rule, ..r.columns(&r.gaps_with(grip, to), back) };
+                self.change_pages(Scope::Sections, &[PageChange::Columns(columns)])
+            }
+            Grip::Gap(..) => Ok(()),
             Grip::First => self.format_paras(&[ParaChange::First(from - r.left)]),
             Grip::Hanging => self.format_paras(&[ParaChange::Left(from), ParaChange::First(r.left + r.first - from)]),
             Grip::Left => self.format_paras(&[ParaChange::Left(from)]),

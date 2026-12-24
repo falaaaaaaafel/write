@@ -175,20 +175,16 @@ pub fn space_between(a: Option<&ParaFormat>, b: &ParaFormat) -> (f32, Option<Joi
     (joint.map_or_else(apart, |j| j.height()), joint)
 }
 
-/// The space between two paragraphs: the larger one counts (SP-01), and paragraphs of one style
-/// can ask for none (SP-02). Without `a`, `b` comes first.
+/// The space between two paragraphs: the larger one counts (SP-01), which is the space after the first and
+/// what the second has more than that. Paragraphs of one style can leave out their own part (SP-02).
+/// Without `a`, `b` comes first.
 fn gap(a: Option<&ParaFormat>, b: &ParaFormat) -> f32 {
     let same_list = a.is_some_and(|a| a.list.is_some() && a.list.map(|l| l.0) == b.list.map(|l| l.0));
     let same_style = a.is_some_and(|a| a.style == b.style);
-    let after = a.map_or(0.0, |a| after(a, same_style, same_list));
-    let before = if b.contextual && same_style {
-        0.0
-    } else if b.before_auto {
-        if a.is_none() || same_list { 0.0 } else { AUTO }
-    } else {
-        b.before
-    };
-    after.max(before)
+    let after = a.map_or(0.0, |a| after(a, same_list));
+    let before = if b.before_auto && (a.is_none() || same_list) { 0.0 } else { before(b) };
+    let own = |f: &ParaFormat, space: f32| if f.contextual && same_style { 0.0 } else { space };
+    a.map_or(0.0, |a| own(a, after)) + own(b, (before - after).max(0.0))
 }
 
 /// How much of the `space` above a paragraph is its own. What hangs from the paragraph hangs from above that.
@@ -200,14 +196,14 @@ pub fn before(f: &ParaFormat) -> f32 {
     if f.before_auto { AUTO } else { f.before }
 }
 
-fn after(a: &ParaFormat, same_style: bool, same_list: bool) -> f32 {
-    if a.contextual && same_style {
-        0.0
-    } else if a.after_auto {
-        if same_list { 0.0 } else { AUTO }
-    } else {
-        a.after
-    }
+/// The room below the text of a paragraph at the end of a column or a section. `next` comes after that.
+pub fn below(f: &ParaFormat, next: Option<&ParaFormat>) -> f32 {
+    let quiet = f.contextual && next.is_some_and(|n| n.style == f.style);
+    if quiet { 0.0 } else { after(f, false) + frame_space(f.borders.bottom) }
+}
+
+fn after(a: &ParaFormat, same_list: bool) -> f32 {
+    if a.after_auto { if same_list { 0.0 } else { AUTO } } else { a.after }
 }
 
 impl Engine {

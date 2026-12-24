@@ -422,7 +422,7 @@ impl Screen<'_, '_> {
 }
 
 /// The thinnest line the screen can show.
-fn hair(w: &Window) -> Pixels {
+pub(crate) fn hair(w: &Window) -> Pixels {
     px(1.0 / w.scale_factor())
 }
 

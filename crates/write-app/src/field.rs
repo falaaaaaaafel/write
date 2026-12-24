@@ -89,7 +89,7 @@ fn go(text: &str, at: usize, m: Motion) -> usize {
 }
 
 impl Field {
-    pub fn new(name: &'static str, hint: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(name: impl Into<SharedString>, hint: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let watch = [
             cx.on_focus(&focus, window, |f, _, cx| {

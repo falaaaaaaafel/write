@@ -1,93 +1,39 @@
-//! Boxes for all that can be said about pages, and small pictures of pages.
+//! Boxes for all that can be said about pages.
 use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
     dialog::{Deed, Form},
-    kit::{card, icon, labelled, line, pair, radio, segments, switch_line},
-    size::{px, usual},
-    theme::{on_page, theme},
+    kit::{card, icon, line, pair, radio, segments, switch_line},
+    reach::Reach,
+    sheet::{Sheet, preview},
+    size::px,
+    theme::theme,
 };
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
-    Render, Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, size,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use std::sync::Arc;
 use write_doc::{
-    PageChange,
-    format::{Align, Edges},
+    PageChange, Start,
+    format::{Edges, VAlign},
     page::{NUMBERINGS, PAPER_RANGE, PAPERS},
 };
-use write_session::Session;
+use write_session::{Scope, Session};
 
-/// Which boxes show: those for the margins, the paper, or headers and the like.
-const TABS: [&str; 3] = ["Margins", "Paper", "Layout"];
+/// Which boxes show.
+const TABS: [&str; 4] = ["Margins", "Paper", "Headers", "Section"];
 
-/// A page as a small picture.
-#[derive(Clone, Copy, Debug)]
-pub struct Sheet {
-    pub size: (f32, f32),
-    pub margins: Edges<f32>,
-    pub gutter: f32,
-    /// A page number: at the bottom or the top, and on which side.
-    pub number: Option<(bool, Align)>,
-}
-
-impl Sheet {
-    /// Draws the page as large as there is room for.
-    pub fn draw(self, b: Bounds<Pixels>, w: &mut Window) {
-        let t = on_page();
-        let k = (usual(b.size.width) / self.size.0).min(usual(b.size.height) / self.size.1);
-        let (wide, high) = (self.size.0 * k, self.size.1 * k);
-        let corner = b.center() - point(px(wide / 2.0), px(high / 2.0));
-        let at = |x: f32, y: f32| corner + point(px(x * k), px(y * k));
-        let area = |x: f32, y: f32, w: f32, h: f32| Bounds::new(at(x, y), size(px(w * k), px(h * k)));
-        let sheet = area(0.0, 0.0, self.size.0, self.size.1);
-        w.paint_quad(fill(sheet, t.box_edge).corner_radii(px(3.0)));
-        w.paint_quad(fill(sheet.inset(px(1.0)), t.paper).corner_radii(px(2.0)));
-        let m = self.margins;
-        if self.gutter > 0.0 {
-            w.paint_quad(fill(area(1.0 / k, 1.0 / k, self.gutter, self.size.1 - 2.0 / k), t.chosen));
-        }
-        let left = m.left + self.gutter;
-        let (inner, tall) = (self.size.0 - left - m.right, self.size.1 - m.top.abs() - m.bottom.abs());
-        if inner <= 0.0 || tall <= 0.0 {
-            return;
-        }
-        let body = area(left, m.top.abs(), inner, tall);
-        w.paint_quad(fill(body, t.accent.opacity(0.07)));
-        // Text as bars: a paragraph of four lines, and then another one.
-        let (bar, pitch) = ((usual(b.size.height) / 60.0).clamp(1.2, 3.5), (high / 17.0).max(3.0));
-        let mut y = pitch * 0.4;
-        let mut i = 0;
-        while y + bar <= usual(body.size.height) {
-            let long = body.size.width * [0.98, 0.94, 1.0, 0.55][i % 4];
-            let line = Bounds::new(body.origin + point(px(0.0), px(y)), size(long, px(bar)));
-            w.paint_quad(fill(line, t.accent.opacity(0.45)).corner_radii(px(bar / 2.0)));
-            y += if i % 4 == 3 { pitch * 1.5 } else { pitch };
-            i += 1;
-        }
-        if let Some((bottom, align)) = self.number {
-            let long = body.size.width * 0.16;
-            let x = match align {
-                Align::Center => (body.size.width - long) / 2.0,
-                Align::Right => body.size.width - long,
-                _ => px(0.0),
-            };
-            let thick = px(bar * 2.2);
-            let y = if bottom {
-                (body.bottom() + sheet.bottom() - thick) / 2.0
-            } else {
-                (sheet.top() + body.top() - thick) / 2.0
-            };
-            let mark = Bounds::new(point(body.left() + x, y), size(long, thick));
-            w.paint_quad(fill(mark, t.rose).corner_radii(px(2.0)));
-        }
-    }
-
-    pub fn picture(self, wide: f32, high: f32) -> AnyElement {
-        canvas(|_, _, _| (), move |b, (), w, _| self.draw(b, w)).w(px(wide)).h(px(high)).flex_none().into_any_element()
-    }
-}
+/// Where a section can begin.
+const BEGINS: [(Start, &str); 5] = [
+    (Start::NextPage, "New page"),
+    (Start::Continuous, "Same page"),
+    (Start::NextColumn, "New column"),
+    (Start::EvenPage, "Even page"),
+    (Start::OddPage, "Odd page"),
+];
+/// Where text stands on a page that it does not fill.
+const STANDS: [(VAlign, &str); 3] = [(VAlign::Top, "Top"), (VAlign::Center, "Center"), (VAlign::Bottom, "Bottom")];
 
 /// The name of a paper by its size, whichever way it lies.
 pub fn paper_name((w, h): (f32, f32)) -> Option<&'static str> {
@@ -107,14 +53,19 @@ pub struct PageForm {
     was: Was,
     margins: [Entity<Amount>; 4],
     gutter: Entity<Amount>,
+    /// The binding is at the top of the pages.
+    gutter_at_top: bool,
     wide: bool,
     paper: Entity<Combo>,
     size: [Entity<Amount>; 2],
     from: [Entity<Amount>; 2],
     /// Another first page, other even pages, and left and right that change places.
     flags: [bool; 3],
-    /// The sections that it is about. Without a choice, there is one.
-    reach: Option<Entity<Combo>>,
+    begins: Entity<Combo>,
+    stands: Entity<Combo>,
+    /// There is a section before these, so that it matters how they begin.
+    later: bool,
+    reach: Reach,
     _watch: Vec<Subscription>,
 }
 
@@ -123,11 +74,13 @@ struct Was {
     size: (f32, f32),
     margins: Edges<f32>,
     gutter: f32,
+    gutter_at_top: bool,
     from: [f32; 2],
     flags: [bool; 3],
+    begins: &'static str,
+    stands: &'static str,
 }
 
-const WHOLE: &str = "Whole document";
 const CUSTOM: &str = "Custom size";
 const FLAGS: [(&str, &str); 3] = [
     ("Different first page", "The first page has a header and footer of its own, or none."),
@@ -142,7 +95,9 @@ impl Focusable for PageForm {
         match self.tab {
             0 => self.margins[0].focus_handle(cx),
             1 => self.paper.focus_handle(cx),
-            _ => self.from[0].focus_handle(cx),
+            2 => self.from[0].focus_handle(cx),
+            _ if self.starts(cx) => self.begins.focus_handle(cx),
+            _ => self.stands.focus_handle(cx),
         }
     }
 }
@@ -152,10 +107,13 @@ impl PageForm {
         let (section, formats) = (s.section(), &s.layout().formats);
         let was = Was {
             size: section.size,
-            margins: section.margins,
+            margins: section.margins_told(),
             gutter: section.gutter,
+            gutter_at_top: section.gutter_at_top,
             from: [section.header, section.footer],
             flags: [section.first_differs, formats.even_odd, formats.mirrored],
+            begins: BEGINS.iter().find(|b| b.0 == section.start).map_or("", |b| b.1),
+            stands: STANDS.iter().find(|b| b.0 == section.valign).map_or("", |b| b.1),
         };
         const FAR: (f32, f32) = (0.0, 1584.0);
         let mut amount = |name, range, value: f32| cx.new(|cx| Amount::new(name, measure, range, Some(value), w, cx));
@@ -170,19 +128,18 @@ impl PageForm {
         let gutter = amount("Gutter", FAR, was.gutter);
         let size = [amount("Width", PAPER_RANGE, was.size.0), amount("Height", PAPER_RANGE, was.size.1)];
         let from = [amount("Header from top", FAR, was.from[0]), amount("Footer from bottom", FAR, was.from[1])];
-        let mut choice = |name, options: Vec<&'static str>, value: &'static str| {
+        let mut choice = |name, options: Vec<SharedString>, value: SharedString| {
             cx.new(|cx| {
-                let options = options.into_iter().map(SharedString::from).collect();
                 let mut c = Combo::new(name, options, false, Leaving::Keeps, w, cx);
-                c.set(value.into(), w, cx);
+                c.set(value, w, cx);
                 c
             })
         };
-        let papers = PAPERS.iter().map(|p| p.0).chain([CUSTOM]).collect();
-        let paper = choice("Paper size", papers, paper_name(was.size).unwrap_or(CUSTOM));
-        let here = if s.sections_here().len() > 1 { "Selected sections" } else { "This section" };
-        let several = s.layout().sections.len() > s.sections_here().len();
-        let reach = several.then(|| choice("Apply to", vec![here, WHOLE], here));
+        let papers = PAPERS.iter().map(|p| p.0.into()).chain([CUSTOM.into()]).collect();
+        let paper = choice("Paper size", papers, paper_name(was.size).unwrap_or(CUSTOM).into());
+        let begins = choice("Section start", BEGINS.map(|b| b.1.into()).to_vec(), was.begins.into());
+        let stands = choice("Vertical alignment", STANDS.map(|b| b.1.into()).to_vec(), was.stands.into());
+        let reach = Reach::new(s, &[Scope::Sections, Scope::Selection, Scope::Onward, Scope::Document], w, cx);
 
         let mut watch = Vec::new();
         for a in margins.iter().chain(&size).chain(&from).chain([&gutter]) {
@@ -195,22 +152,33 @@ impl PageForm {
             watch.push(cx.observe_in(a, w, |f, _, w, cx| f.size_given(w, cx)));
         }
         watch.push(cx.observe_in(&paper, w, |f, _, w, cx| f.paper_chosen(w, cx)));
-        for c in [Some(&paper), reach.as_ref()].into_iter().flatten() {
+        for c in [&paper, &begins, &stands] {
             watch.push(cx.subscribe(c, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
         }
+        watch.push(cx.observe(&stands, |_, _, cx| cx.notify()));
+        watch.extend(reach.watch(cx));
         PageForm {
             tab: 0,
             wide: was.size.0 > was.size.1,
             flags: was.flags,
+            gutter_at_top: was.gutter_at_top,
             was,
             margins,
             gutter,
             paper,
             size,
             from,
+            begins,
+            stands,
+            later: s.sections_here().end > 1,
             reach,
             _watch: watch,
         }
+    }
+
+    /// Whether there will be something before what this is for.
+    fn starts(&self, cx: &App) -> bool {
+        self.later || self.reach.scope(cx) != Scope::Sections
     }
 
     fn value(a: &Entity<Amount>, cx: &App) -> Option<f32> {
@@ -273,8 +241,9 @@ impl PageForm {
     }
 
     /// What the user changed, or all there is when it is for other sections too.
-    fn changes(&self, cx: &App) -> Result<(bool, Vec<PageChange>), SharedString> {
-        let whole = self.reach.as_ref().is_some_and(|r| &*r.read(cx).value(cx) == WHOLE);
+    fn changes(&self, cx: &App) -> Result<(Scope, Vec<PageChange>), SharedString> {
+        let scope = self.reach.scope(cx);
+        let whole = scope == Scope::Document;
         let mut out = Vec::new();
         let given = |a: &Entity<Amount>| a.read(cx).changed(cx);
         let [w, h] = [given(&self.size[0])?, given(&self.size[1])?];
@@ -304,7 +273,18 @@ impl PageForm {
                 out.push(change(self.flags[i]));
             }
         }
-        Ok((whole, out))
+        if self.gutter_at_top != self.was.gutter_at_top {
+            out.push(PageChange::GutterAtTop(self.gutter_at_top));
+        }
+        let begins = self.begins.read(cx).value(cx);
+        if *begins != *self.was.begins && self.starts(cx) {
+            out.extend(BEGINS.iter().find(|b| *b.1 == *begins).map(|b| PageChange::Start(b.0)));
+        }
+        let stands = self.stands.read(cx).value(cx);
+        if *stands != *self.was.stands {
+            out.extend(STANDS.iter().find(|b| *b.1 == *stands).map(|b| PageChange::Align(b.0)));
+        }
+        Ok((scope, out))
     }
 
     // --- Drawing --------------------------------------------------------------------------------
@@ -328,50 +308,61 @@ impl PageForm {
                 .px(px(12.0))
                 .gap(px(7.0))
                 .on_click(cx.listener(move |f, _, _, cx| f.turn(wide, cx)))
-                .child(Sheet { size, margins, gutter: 0.0, number: None }.picture(18.0, 18.0))
+                .child(Sheet::new(size, margins).picture(18.0, 18.0))
                 .child(name)
         };
         let parts = [("Portrait", false), ("Landscape", true)].map(way).into();
         segments("orientation", Some(usize::from(self.wide)), parts, w, cx).role(Role::RadioGroup)
     }
 
+    /// On which side the room for the binding is.
+    fn binding(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let way = |(name, top): (&'static str, bool)| {
+            radio(name, self.gutter_at_top == top)
+                .h(px(26.0))
+                .px(px(10.0))
+                .on_click(cx.listener(move |f, _, _, cx| {
+                    f.gutter_at_top = top;
+                    cx.notify();
+                }))
+                .child(name)
+        };
+        let parts = [("Left", false), ("Top", true)].map(way).into();
+        segments("binding", Some(usize::from(self.gutter_at_top)), parts, w, cx).role(Role::RadioGroup)
+    }
+
     /// The page as it will be, or two of them that face each other.
     fn preview(&self, cx: &App) -> AnyElement {
-        let t = theme();
         let [top, bottom, left, right] = self.margins.each_ref().map(|a| Self::value(a, cx).unwrap_or(0.0));
         let margins = Edges { top, bottom, left, right };
         let gutter = Self::value(&self.gutter, cx).unwrap_or(0.0);
-        let page = Sheet { size: self.now(cx), margins, gutter, number: None };
+        let stands = self.stands.read(cx).value(cx);
+        let spot = STANDS.iter().find(|s| *s.1 == *stands && s.0 != VAlign::Top).map(|s| s.0);
+        let page = Sheet { gutter, gutter_at_top: self.gutter_at_top, spot, ..Sheet::new(self.now(cx), margins) };
         let pages = if self.flags[2] {
             let facing = Edges { left: right, right: left + gutter, ..margins };
-            vec![Sheet { margins: facing, gutter: 0.0, ..page }, page]
+            vec![Sheet { margins: facing, gutter: 0.0, ..page.clone() }, Sheet { gutter_at_top: false, ..page }]
         } else {
             vec![page]
         };
-        let wide = if pages.len() == 2 { 78.0 } else { 150.0 };
-        div()
-            .id("preview")
-            .role(Role::Image)
-            .aria_label("Preview of the page")
-            .h(px(262.0))
-            .flex_none()
-            .rounded(px(16.0))
-            .bg(t.fill)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .children(pages.into_iter().map(|p| p.picture(wide, 216.0)))
-            .into_any_element()
+        preview(&pages)
     }
 }
 
 impl Render for PageForm {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let column = || div().flex().flex_col().gap(px(14.0));
-        let amount = |name, a: &Entity<Amount>| line(name, div().w(px(104.0)).flex_none().child(a.clone()));
+        let boxed = |a: &Entity<Amount>| div().w(px(104.0)).flex_none().child(a.clone());
+        let amount = |name, a: &Entity<Amount>| line(name, boxed(a));
         let [top, bottom, left, right] = &self.margins;
         let sides = if self.flags[2] { ["Inside", "Outside"] } else { ["Left", "Right"] };
+        // In a bound book it is always on the inside.
+        let at_top = (!self.flags[2]).then(|| self.binding(w, cx));
+        let binding = line(
+            "Gutter, for the binding",
+            div().flex().items_center().gap(px(8.0)).children(at_top).child(boxed(&self.gutter)),
+        );
+        let choice = |name, c: &Entity<Combo>| line(name, div().w(px(180.0)).child(c.clone())).into_any_element();
         let cards = match self.tab {
             0 => vec![
                 card(
@@ -379,7 +370,7 @@ impl Render for PageForm {
                     vec![
                         pair(amount("Top", top), amount("Bottom", bottom)).into_any_element(),
                         pair(amount(sides[0], left), amount(sides[1], right)).into_any_element(),
-                        amount("Gutter, for the binding", &self.gutter).into_any_element(),
+                        binding.into_any_element(),
                     ],
                 ),
                 card(None, vec![line("Orientation", self.ways(w, cx)).into_any_element()]),
@@ -393,7 +384,7 @@ impl Render for PageForm {
                     amount("Height", &self.size[1]).into_any_element(),
                 ],
             )],
-            _ => vec![
+            2 => vec![
                 card(
                     Some("Distance from the edge of the page"),
                     vec![
@@ -403,14 +394,17 @@ impl Render for PageForm {
                 ),
                 card(Some("Headers and footers"), vec![self.flag(0, cx), self.flag(1, cx)]),
             ],
+            _ => {
+                let begins = self.starts(cx).then(|| choice("Section start", &self.begins));
+                vec![card(None, begins.into_iter().chain([choice("Vertical alignment", &self.stands)]).collect())]
+            }
         };
-        let reach = self.reach.clone().map(|r| labelled("Apply to", r).flex_none());
         div()
             .h_full()
             .flex()
             .gap(px(16.0))
             .child(column().flex_1().min_w_0().children(cards))
-            .child(column().w(px(184.0)).flex_none().child(self.preview(cx)).children(reach))
+            .child(column().w(px(184.0)).flex_none().child(self.preview(cx)).children(self.reach.view()))
     }
 }
 
@@ -431,8 +425,8 @@ impl Form for Entity<PageForm> {
         (640.0, Some(328.0))
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
-        let (whole, changes) = self.read(cx).changes(cx)?;
-        Ok((!changes.is_empty()).then(|| Deed::change(move |s| s.change_pages(whole, &changes))))
+        let (scope, changes) = self.read(cx).changes(cx)?;
+        Ok((!changes.is_empty()).then(|| Deed::change(move |s| s.change_pages(scope, &changes))))
     }
 }
 
@@ -531,7 +525,7 @@ impl Form for Entity<NumberForm> {
         let starts = &*f.from.read(cx).value(cx) == STARTS;
         f.start.read(cx).changed(cx)?;
         let start = f.start.read(cx).value(cx).filter(|_| starts).map(|n| n as i32);
-        Ok(Some(Deed::change(move |s| s.change_pages(false, &[PageChange::Numbers(format, start)]))))
+        Ok(Some(Deed::change(move |s| s.change_pages(Scope::Sections, &[PageChange::Numbers(format, start)]))))
     }
 }
 

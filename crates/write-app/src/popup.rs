@@ -5,6 +5,7 @@ use crate::{
     keytips::{Does, Part, listing, part},
     kit::{button, framed, icon, strong},
     motion::{From, appear, dim},
+    sheet::Sheet,
     size::px,
     theme::{floating, on, theme},
 };
@@ -81,7 +82,9 @@ pub enum Weight {
 pub struct Question {
     pub title: SharedString,
     pub text: SharedString,
-    pub answers: Vec<(&'static str, Act, Weight)>,
+    pub answers: Vec<(SharedString, Act, Weight)>,
+    /// What the first answers lead to, when that says more than words.
+    pictures: Vec<Sheet>,
     pub ring: Ring,
 }
 
@@ -96,19 +99,51 @@ impl Question {
     ) -> Question {
         let ring = Ring::new(&vec![0; answers.len()], cx);
         ring.part(0).focus(w, cx);
-        Question { title: title.into(), text: text.into(), answers, ring }
+        let answers = answers.into_iter().map(|(name, act, weight)| (name.into(), act, weight)).collect();
+        Question { title: title.into(), text: text.into(), answers, pictures: vec![], ring }
+    }
+
+    /// A choice between pages, each with its name below it, or none of them.
+    pub fn pages(
+        title: String,
+        text: String,
+        choices: Vec<(String, Sheet, Act)>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Question {
+        let mut q = Question::new(title, text, vec![("Cancel", Act::Escape, Weight::Other)], w, cx);
+        let (names, pictures): (Vec<_>, Vec<_>) =
+            choices.into_iter().map(|(name, sheet, act)| ((name.into(), act, Weight::Other), sheet)).unzip();
+        // Next to each other, and the way out below them.
+        let rows: Vec<usize> = names.iter().map(|_| 0).chain([1]).collect();
+        q.answers.splice(0..0, names);
+        (q.pictures, q.ring) = (pictures, Ring::new(&rows, cx));
+        q.ring.part(0).focus(w, cx);
+        q
     }
 
     /// The question over everything else, on a veil with the shape of the window.
     pub fn show(&self, veil: Stateful<Div>) -> AnyElement {
         let t = theme();
-        let buttons = self.answers.iter().enumerate().map(|(i, (name, act, weight))| {
+        let answer = |(i, (name, act, weight)): (usize, &(SharedString, Act, Weight))| {
             let act = act.clone();
-            button(name, *weight == Weight::Main)
-                .flex_1()
+            button(name.clone(), *weight == Weight::Main)
                 .track_focus(self.ring.part(i))
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
-        });
+        };
+        let mut answers = self.answers.iter().enumerate().map(answer);
+        let pictures: Vec<_> = self
+            .pictures
+            .iter()
+            .zip(answers.by_ref())
+            .map(|(sheet, answer)| {
+                let picture = div().flex().justify_center().child(sheet.picture(120.0, 120.0));
+                div().flex_1().flex().flex_col().gap(px(12.0)).child(picture).child(answer)
+            })
+            .collect();
+        let pictures = (!pictures.is_empty()).then(|| div().pt(px(12.0)).flex().gap(px(8.0)).children(pictures));
+        let gap = if pictures.is_some() { 0.0 } else { 12.0 };
+        let buttons: Vec<_> = answers.map(|a| a.flex_1()).collect();
         let card = div()
             .id("question")
             .role(Role::AlertDialog)
@@ -127,7 +162,8 @@ impl Question {
             .text_center()
             .child(strong(div()).text_size(px(16.0)).line_height(px(22.0)).child(self.title.clone()))
             .child(div().text_color(t.quiet).child(self.text.clone()))
-            .child(div().pt(px(12.0)).flex().gap(px(8.0)).children(buttons));
+            .children(pictures)
+            .child(div().pt(px(gap)).flex().gap(px(8.0)).children(buttons));
         let shade = veil.absolute().inset_0().occlude().flex().items_center().justify_center().child(appear(
             "question",
             From::Below,

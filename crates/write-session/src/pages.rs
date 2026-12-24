@@ -1,7 +1,13 @@
 //! Pages: paper and margins, breaks, headers and footers, and page numbers.
 use crate::{Error, Session};
 use std::{ops::Range, sync::Arc};
-use write_doc::{Editor, PageChange, ParaChange, Pos, Selection, Which, field::Field, format::Align, model::*};
+use write_doc::{
+    Editor, ParaChange, Pos, Selection, Which,
+    field::Field,
+    format::Align,
+    model::*,
+    page::{COLUMN_BREAK, PAGE_BREAK},
+};
 use write_layout::{Area, section::Section};
 
 /// The header or footer that is being written in.
@@ -25,7 +31,7 @@ impl Margin {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Away {
     /// Where the caret was in the text, unless undo led straight into the header.
-    from: Option<Selection>,
+    pub from: Option<Selection>,
     /// The header that was made to write in it, with the number of steps there were then. When
     /// nothing comes of it, it goes away again.
     made: Option<(NodeId, usize)>,
@@ -84,21 +90,6 @@ impl Session {
         &self.layout().sections[self.sections_here().start]
     }
 
-    /// Changes the pages of the selected sections, or of all of them.
-    pub fn change_pages(&mut self, whole: bool, changes: &[PageChange]) -> Result<(), Error> {
-        let range = if whole { 0..self.layout().sections.len() } else { self.sections_here() };
-        let ids: Vec<NodeId> = self.layout().sections[range].iter().map(|s| s.id).collect();
-        let margin = self.margin();
-        self.dress(|e| ids.iter().try_for_each(|id| e.change_page(*id, changes)))?;
-        // The page may show another header from now on.
-        match margin {
-            Some(m) if self.margin().map(|n| n.page) != Some(m.page) => {
-                self.enter_margin(m.page.min(self.layout().pages.len() - 1), m.footer)
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// The page that the caret is on.
     pub fn near_page(&self) -> usize {
         self.near
@@ -129,7 +120,19 @@ impl Session {
 
     /// Goes on on a new page. In a table that is the row with the caret.
     pub fn page_break(&mut self) -> Result<(), Error> {
-        if self.splits_table() { self.break_table() } else { self.break_pages(1) }
+        if self.splits_table() {
+            return self.break_table(|e, at| e.insert_object(at, ObjKind::InRun, PAGE_BREAK).map(Some));
+        }
+        self.break_pages(1)
+    }
+
+    /// Goes on in the next column.
+    pub fn column_break(&mut self) -> Result<(), Error> {
+        if !self.can_break() {
+            return Ok(());
+        }
+        self.let_go();
+        self.change(|e, at| e.insert_object(at, ObjKind::InRun, COLUMN_BREAK))
     }
 
     /// Puts an empty page where the caret is.
@@ -194,8 +197,12 @@ impl Session {
         story.paras().into_iter().find(|p| self.layout().shown(p.id).is_some()).map(|p| p.id)
     }
 
-    /// Goes to write in the header or footer of a page, which gets one when it has none.
+    /// Goes to write in the header or footer of a page, which gets one when it has none. An empty page
+    /// between two sections cannot have one.
     pub fn enter_margin(&mut self, page: usize, footer: bool) -> Result<(), Error> {
+        if self.layout().pages.get(page).is_none_or(|p| p.empty) {
+            return Ok(());
+        }
         let from = if self.in_margin() { self.away.and_then(|a| a.from) } else { Some(self.selection) };
         self.forget_empty()?;
         let Some(p) = self.layout().pages.get(page) else { return Ok(()) };
@@ -268,13 +275,13 @@ impl Session {
     }
 
     /// Selects what was selected before, as far as the text is still there.
-    fn return_to(&mut self, from: Selection) {
+    pub(crate) fn return_to(&mut self, from: Selection) {
         let anchor = if self.snapshot().para(from.anchor.para).is_some() { from.anchor } else { from.head };
         self.stand(self.snap(anchor), self.snap(from.head), false);
     }
 
     /// Takes back a header that was made to write in and is still empty.
-    fn forget_empty(&mut self) -> Result<(), Error> {
+    pub(crate) fn forget_empty(&mut self) -> Result<(), Error> {
         let made = self.away.as_mut().and_then(|a| a.made.take()).filter(|_| self.in_margin());
         let Some((id, steps)) = made else { return Ok(()) };
         let empty = self.snapshot().para(id).is_some_and(|p| p.is_empty());

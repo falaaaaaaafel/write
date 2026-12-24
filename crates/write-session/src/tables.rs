@@ -2,10 +2,9 @@
 use crate::{Error, Session, Unit};
 use std::{ops::Range, sync::Arc};
 use write_doc::{
-    Clip, ParaChange, Pos, Selection,
+    Clip, Editor, ParaChange, Pos, Selection,
     format::{Align, Formats, Merge, Rgb, RowHeight, VAlign},
     model::*,
-    page::PAGE_BREAK,
     table::{CellRange, Grid, GridCell, Laid, LaidRow, NARROWEST, Parts, Reach, TableChange, TableStyle},
 };
 use write_layout::{CellAt, Rect, RowBox, stronger};
@@ -271,14 +270,18 @@ impl Session {
         head.is_some_and(|h| self.snapshot().body().blocks.iter().any(|b| b.id() == h.table))
     }
 
-    /// The row with the caret begins a new page, and a new table with it.
-    pub(crate) fn break_table(&mut self) -> Result<(), Error> {
+    /// Makes a table of its own from the row with the caret on. `part` puts what parts them into the
+    /// paragraph between them, and says where the caret goes when it does not stay.
+    pub(crate) fn break_table(
+        &mut self,
+        part: impl FnOnce(&mut Editor, Pos) -> write_doc::Result<Option<Pos>>,
+    ) -> Result<(), Error> {
         let Some(range) = self.snapshot().cells(Selection::caret(self.selection.head)) else { return Ok(()) };
         self.let_go();
         let laid = self.laid(&range);
         self.dress_near(|e, selection| {
             if let Some(s) = e.change_table(&range, &TableChange::SplitTable, &laid)? {
-                *selection = Selection::caret(e.insert_object(s.head, ObjKind::InRun, PAGE_BREAK)?);
+                *selection = Selection::caret(part(e, s.head)?.unwrap_or(selection.head));
             }
             Ok(())
         })

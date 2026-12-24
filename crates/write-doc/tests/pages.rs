@@ -146,6 +146,24 @@ fn columns_keep_their_share_of_the_text() {
 }
 
 #[test]
+fn a_gutter_at_the_top_takes_nothing_from_the_width() {
+    let set = "<w:sectPr><w:pgSz w:w=\"12000\" w:h=\"16000\"/><w:pgMar w:top=\"1000\" w:right=\"1000\" w:bottom=\"1000\" w:left=\"1000\" w:header=\"0\" w:footer=\"0\" w:gutter=\"2000\"/><w:cols w:num=\"2\" w:equalWidth=\"0\"><w:col w:w=\"4000\" w:space=\"1000\"/><w:col w:w=\"3000\"/></w:cols></w:sectPr>";
+    let mut d = open(&(para("a") + set));
+    let id = end(&d);
+    let wide = [Margins(Edges { top: 50.0, left: 50.0, bottom: 50.0, right: 450.0 })];
+    // At first the text is 400 points wide, and afterwards it is 100 or nothing at all.
+    assert!(d.edit(None, |e| e.change_page(id, &wide).map(|()| None)).is_err());
+    change(&mut d, id, &[GutterAtTop(true)]);
+    assert!(part(&d, "word/settings.xml").contains("<w:gutterAtTop/>"));
+    change(&mut d, id, &wide);
+    assert!(setups(&d)[0].contains("<col w=\"1000\" space=\"250\"/><col w=\"750\"/>"), "{:?}", setups(&d));
+    // On pages that face each other it is always between them, and here nothing is left.
+    let was = setups(&d);
+    assert!(d.edit(None, |e| e.change_page(id, &[Mirrored(true)]).map(|()| None)).is_err());
+    assert_eq!((setups(&d), part(&d, "word/settings.xml").contains("mirrorMargins")), (was, false));
+}
+
+#[test]
 fn switches_of_the_whole_document_go_where_the_standard_wants_them() {
     let mut d = open(&(para("a") + A4));
     let id = end(&d);

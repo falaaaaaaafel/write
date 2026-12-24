@@ -1,7 +1,11 @@
 //! What the keyboard does to the text.
-use crate::{Error, Motion, Session, look::shows};
+use crate::{
+    Error, Motion, Session,
+    look::shows,
+    sections::{Crossing, put_on, styled},
+};
 use std::sync::Arc;
-use write_doc::{Clip, Editor, ParaChange, Pos, Selection, model::*, table::Reach};
+use write_doc::{Clip, Editor, Keep, ParaChange, Pos, Selection, model::*, table::Reach};
 
 /// What a change is for undo. Steps of one kind that follow each other can be taken back together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,8 +41,9 @@ impl Session {
             self.doc.break_typing();
         }
         self.last = step;
+        let crossing = self.crossing(selection);
         let run = |e: &mut Editor| -> write_doc::Result<Option<Selection>> {
-            let at = e.delete_chosen(selection)?;
+            let at = crossing.delete(e, selection)?;
             f(e, at).map(|p| Some(Selection::caret(p)))
         };
         let after = match step {
@@ -155,7 +160,7 @@ impl Session {
         }
     }
 
-    fn in_list(&self, id: NodeId) -> bool {
+    pub(crate) fn in_list(&self, id: NodeId) -> bool {
         self.layout.shown(id).is_some_and(|b| b.shaped.label > 0)
     }
 
@@ -175,12 +180,7 @@ impl Session {
         let next = lone.then_some(last && !first).filter(|n| *n).and_then(|_| self.next_style(here.para));
         self.change(|e, at| {
             let new = e.split(at)?;
-            if let Some(style) = &next {
-                let sect = e.para(new.para)?.props.get("sectPr").map(str::to_string);
-                let props = Props::default().with("sectPr", sect.as_deref());
-                let name = format!("<w:pStyle w:val=\"{style}\"/>");
-                e.set_props(new.para, &props.with("pStyle", (!style.is_empty()).then_some(&name)))?;
-            }
+            put_on(e, new, next.as_deref().map(styled))?;
             // What was chosen for the next letters holds in the new paragraph too.
             if let Some(l) = letters.filter(|_| next.is_none() && last) {
                 e.restyle_mark(new.para, |_| l)?;
@@ -202,7 +202,7 @@ impl Session {
     }
 
     /// The style that follows this paragraph's, when that is another. Empty stands for the usual one.
-    fn next_style(&self, id: NodeId) -> Option<String> {
+    pub(crate) fn next_style(&self, id: NodeId) -> Option<String> {
         let snap = self.snapshot();
         let own = snap.para(id)?.props.el("pStyle")?.val()?.to_string();
         let next = snap.styles.get(&format!("style:{own}"))?.get("w:next")?.val()?.to_string();
@@ -249,6 +249,9 @@ impl Session {
 
     /// Deletes what is selected, or else from the caret to where `motion` leads.
     pub fn erase(&mut self, motion: Motion) -> Result<(), Error> {
+        if let Some(section) = self.break_beside(motion).filter(|_| self.any_selected()) {
+            return self.join_sections(section, Keep::Second);
+        }
         if self.any_selected() {
             return if motion == Motion::Left { self.take_away() } else { self.change(|_, at| Ok(at)) };
         }
@@ -258,6 +261,10 @@ impl Session {
         if (back && first) || (!back && last) {
             if back && self.in_list(here.para) {
                 return self.format_paras(&[ParaChange::List(None)]);
+            }
+            // The end of a section goes first, and the paragraphs around it stay apart.
+            if let Some(section) = self.break_beside(motion) {
+                return self.join_sections(section, Keep::Second);
             }
             let Some(p) = self.neighbour(here.para, !back) else { return Ok(()) };
             if !self.beside(here.para, p.id) {
@@ -299,6 +306,9 @@ impl Session {
 
     /// Deletes what is selected. Whole rows and columns go with what is in them.
     fn take_away(&mut self) -> Result<(), Error> {
+        if let Some(section) = self.break_beside(Motion::Left) {
+            return self.join_sections(section, Keep::Second);
+        }
         match self.whole_parts() {
             Some(change) => self.change_table(&change),
             None => self.change(|_, at| Ok(at)),
@@ -338,12 +348,15 @@ impl Session {
         let Some(clip) = self.copy() else { return Ok(()) };
         // How much comes after the place in its paragraph. That stays, also when text before it goes.
         let rest = snap.para(to.para).map_or(0, |p| p.len().saturating_sub(to.at));
+        let crossing = self.crossing(selection);
         self.dress_near(|e, new| {
             let mut to = to;
             if !copy {
-                let gone = e.delete_chosen(selection)?;
+                let gone = crossing.delete(e, selection)?;
                 if is_after && to.para == end.para {
-                    to = Pos { para: gone.para, at: e.para(gone.para)?.len().saturating_sub(rest) };
+                    // It is one paragraph with where the text was, unless a section ends in between.
+                    let para = if matches!(crossing, Crossing::Apart(..)) { to.para } else { gone.para };
+                    to = Pos { para, at: e.para(para)?.len().saturating_sub(rest) };
                 }
             }
             *new = e.paste_whole(to, &clip)?;

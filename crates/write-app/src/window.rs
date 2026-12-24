@@ -4,6 +4,7 @@ use crate::{
     amount::Measure,
     border_form::BorderForm,
     choices::{self, Chosen, choose, settings},
+    column_form::ColumnForm,
     desk::{Desk, Event},
     dialog::{Closed, Dialog, StartForm},
     export::{ExportForm, Exported, Exporting},
@@ -18,6 +19,7 @@ use crate::{
     },
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
+    page_border_form::PageBorderForm,
     page_form::{NumberForm, PageForm},
     pages::Boxes,
     picture_tab::{AltForm, picture_menu},
@@ -398,9 +400,14 @@ impl Shell {
                 self.ask(act, w, cx)
             }
             Act::Frame | Act::Sort => self.ask(act, w, cx),
-            Act::PageSetup(_) | Act::PageNumbers | Act::AltText | Act::TableSize | Act::SplitCells => {
-                self.ask(act, w, cx)
-            }
+            Act::PageSetup(_) | Act::PageNumbers | Act::MoreColumns | Act::PageBorders => self.ask(act, w, cx),
+            Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
+            Act::SectionMenu(first, last) => self.section_menu(*first..=*last, w, cx),
+            Act::JoinSections(first) if self.keeps_which(*first, w, cx) => {}
+            // What takes the end of a section away may change how many pages look.
+            Act::Erase(motion) if self.erases_break(*motion, w, cx) => {}
+            Act::Cut if self.cuts_break(w, cx) => {}
+            Act::LinkMargin(true) if self.drops_margin(w, cx) => {}
             Act::InsertPicture => self.ask_for_pictures(false, w, cx),
             Act::ChangePicture => self.ask_for_pictures(true, w, cx),
             // It has closed something else.
@@ -492,6 +499,14 @@ impl Shell {
             Act::PageNumbers => {
                 let form = cx.new(|cx| NumberForm::new(&session.borrow(), w, cx));
                 Dialog::of("Page Number Format", form, 0, desk, w, cx)
+            }
+            Act::MoreColumns => {
+                let form = cx.new(|cx| ColumnForm::new(&session.borrow(), measure, w, cx));
+                Dialog::of("Columns", form, 0, desk, w, cx)
+            }
+            Act::PageBorders => {
+                let form = cx.new(|cx| PageBorderForm::new(&desk, &pen, w, cx));
+                Dialog::of("Page Borders", form, 0, desk, w, cx)
             }
             Act::AltText => {
                 let form = cx.new(|cx| AltForm::new(&session.borrow(), w, cx));

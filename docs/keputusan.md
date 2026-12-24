@@ -61,6 +61,7 @@ Pilihan wajar yang diambil selama perencanaan. Semuanya mudah diubah.
 - Ikon dan warna milik sendiri atau berlisensi bebas. Tidak ada logo, ikon, atau font Microsoft.
 - Aplikasi tidak menghubungi internet dan tidak mengirim data pemakaian. Satu pengecualian, diputuskan 24 Desember 2026: mencari data sebuah DOI, hanya ketika tombolnya ditekan.
 - Ukuran kertas dokumen baru mengikuti wilayah komputer: A4 atau Letter.
+- Pemisah section hanya memisahkan, sengaja berbeda dari Word. Memasang pemisah tidak mengubah tampilan teks di atas maupun di bawahnya, dan menghapusnya mengembalikan keadaan semula. Di Word, menghapus pemisah membuat teks di atasnya diam-diam memakai halaman section berikutnya. Di Write, bila halaman kedua section berbeda, aplikasi menyebut bedanya dan bertanya mana yang dipakai. Menghapus pilihan yang melewati pemisah tidak menggabungkan section selama di kedua sisinya masih ada teks; bila yang tersisa hanya teks di satu sisi, halamannya yang bertahan. Teks tempelan yang membawa pemisah juga tidak mengubah halaman di sekitarnya. Bentuk berkasnya tetap sama dengan buatan Word.
 - Salinan pemulihan disimpan otomatis di komputer.
 - Font pengganti yang sama lebar disertakan. Nama font di dalam file tidak pernah diganti.
 - Mode gelap mengikuti desktop, atau dipilih sendiri. Halaman tetap putih seperti di kertas, kecuali "Dark Page" dipilih. Itu hanya cara menampilkan: berkas dan PDF tidak berubah.

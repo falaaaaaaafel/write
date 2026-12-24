@@ -1,13 +1,12 @@
 //! Lines around what is selected and the colour behind it, for the dialog about both.
 use crate::{
     amount::Confirmed,
-    borders::{Pen, STYLES, WIDTHS, alike, draw_line},
-    combo::{Combo, Leaving},
+    borders::{Pen, alike, draw_line},
     desk::Desk,
     dialog::{Deed, Form},
-    home::drawn_line,
     inks::{Inks, Row},
     kit::{card, icon, line, mark_box, radio, segments},
+    line_boxes::LineBoxes,
     size::px,
     theme::{on_page, page_color, theme},
 };
@@ -49,9 +48,7 @@ pub struct BorderForm {
     was: Frame,
     /// The sides that get another line, or none.
     set: Vec<(Edge, Option<Line>)>,
-    style: LineStyle,
-    width: Entity<Combo>,
-    ink: Entity<Inks>,
+    pen: Entity<LineBoxes>,
     ground: Entity<Inks>,
     _watch: Vec<Subscription>,
 }
@@ -60,7 +57,7 @@ impl EventEmitter<Confirmed> for BorderForm {}
 
 impl Focusable for BorderForm {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.width.focus_handle(cx)
+        self.pen.focus_handle(cx)
     }
 }
 
@@ -90,48 +87,24 @@ impl BorderForm {
             _ if some => vec![Framed::Letters, Framed::Paragraphs],
             _ => vec![what],
         };
-        let pen = pen.stroke();
-        let width = cx.new(|cx| {
-            let names = WIDTHS.map(|w| SharedString::from(w.1)).to_vec();
-            let mut c = Combo::new("Width", names, false, Leaving::Keeps, w, cx);
-            c.set(WIDTHS.iter().find(|w| w.0 == pen.width).map_or("", |w| w.1).into(), w, cx);
-            c
-        });
-        let ink = cx.new(|cx| {
-            let mut i = Inks::new(Row::LETTERS, Some(None), &desk, w, cx);
-            i.choose(pen.color, cx);
-            i
-        });
+        let pen = cx.new(|cx| LineBoxes::new(pen.stroke(), &desk, w, cx));
         let ground = cx.new(|cx| Inks::new(Row::GROUND, was.shade, &desk, w, cx));
-        let mut watch = vec![
-            cx.observe(&width, |_, _, cx| cx.notify()),
-            cx.subscribe(&width, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
+        let watch = vec![
+            cx.observe(&pen, |_, _, cx| cx.notify()),
+            cx.observe(&ground, |_, _, cx| cx.notify()),
+            cx.subscribe(&pen, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
+            cx.subscribe(&ground, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
         ];
-        for i in [&ink, &ground] {
-            watch.push(cx.observe(i, |_, _, cx| cx.notify()));
-            watch.push(cx.subscribe(i, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
-        }
-        BorderForm {
-            desk,
-            tab: 0,
-            offered,
-            what,
-            was,
-            set: vec![],
-            style: pen.style,
-            width,
-            ink,
-            ground,
-            _watch: watch,
-        }
+        BorderForm { desk, tab: 0, offered, what, was, set: vec![], pen, ground, _watch: watch }
     }
 
-    /// The line that a side gets when it is pressed, unless its colour is written wrong.
-    fn pen(&self, cx: &App) -> Option<Line> {
-        let name = self.width.read(cx).value(cx);
-        let width = WIDTHS.iter().find(|w| *w.1 == *name).map_or(0.5, |w| w.0);
-        let color = self.ink.read(cx).changed(cx).ok()?.flatten();
-        Some(Line { style: self.style, width, color })
+    /// The line that a side gets when it is pressed. When its colour is written wrong, that is shown.
+    fn pen(&self, w: &mut Window, cx: &mut App) -> Option<Line> {
+        let line = self.pen.read(cx).line(cx).ok();
+        if line.is_none() {
+            self.pen.clone().update(cx, |p, cx| p.show_wrong(w, cx));
+        }
+        line
     }
 
     /// The line at a side, as it will be. `None` stands for different ones.
@@ -151,14 +124,14 @@ impl BorderForm {
 
     /// Draws the line at a side, or takes it away when it is there.
     fn turn(&mut self, side: Edge, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(pen) = self.pen(cx) else { return w.focus(&self.ink.focus_handle(cx), cx) };
+        let Some(pen) = self.pen(w, cx) else { return };
         let there = alike(self.at(side), &pen);
         self.put(side, (!there).then_some(pen));
         cx.notify();
     }
 
     fn put_all(&mut self, [around, inside]: [bool; 2], w: &mut Window, cx: &mut Context<Self>) {
-        let Some(pen) = self.pen(cx) else { return w.focus(&self.ink.focus_handle(cx), cx) };
+        let Some(pen) = self.pen(w, cx) else { return };
         for (side, ..) in self.sides().collect::<Vec<_>>() {
             let on = if Edge::Inside.has_side(side) { inside } else { around };
             self.put(side, on.then_some(pen));
@@ -183,7 +156,7 @@ impl BorderForm {
     /// What the user changed, or what is wrong with it.
     fn changes(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let shade = self.ground.read(cx).changed(cx)?;
-        self.ink.read(cx).changed(cx)?;
+        self.pen.read(cx).line(cx)?;
         let same = |(side, line): &&(Edge, Option<Line>)| match line {
             Some(l) => alike(self.was.line(*side), l),
             None => self.was.line(*side) == Some(None),
@@ -288,47 +261,6 @@ impl BorderForm {
             .p(px(10.0))
             .child(canvas(|_, _, _| (), draw).size_full())
     }
-
-    fn lines(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme();
-        let styles = STYLES.into_iter().filter_map(|(style, name)| Some((style?, name)));
-        let styles = styles.map(|(style, name)| {
-            let on = self.style == style;
-            radio(name, on)
-                .flex_1()
-                .flex_col()
-                .gap(px(4.0))
-                .h(px(46.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(if on { t.chosen_edge } else { gpui::transparent_black() })
-                .when(on, |d| d.bg(t.chosen))
-                .focus_visible(|s| s.border_color(t.accent))
-                .on_click(cx.listener(move |f, _, _, cx| {
-                    f.style = style;
-                    cx.notify();
-                }))
-                .child(drawn_line(style, 1.25, t.text).w(px(56.0)).h(px(10.0)))
-                .child(div().text_size(px(12.0)).line_height(px(16.0)).child(name))
-        });
-        let styles = div()
-            .id("line-styles")
-            .role(Role::RadioGroup)
-            .aria_label("Style")
-            .p(px(7.0))
-            .flex()
-            .gap(px(4.0))
-            .children(styles);
-        card(
-            Some("Line"),
-            vec![
-                styles.into_any_element(),
-                line("Width", div().w(px(104.0)).flex_none().child(self.width.clone())).into_any_element(),
-                line("Color", self.ink.clone()).into_any_element(),
-            ],
-        )
-        .into_any_element()
-    }
 }
 
 /// Draws lines around a little of what they are for.
@@ -379,7 +311,7 @@ impl Render for BorderForm {
         let about = self.about(w, cx);
         let sheet = self.sheet(cx);
         let rest = match self.tab {
-            0 => self.lines(cx),
+            0 => self.pen.clone().into_any_element(),
             _ => div().rounded(px(16.0)).bg(theme().surface).p(px(14.0)).child(self.ground.clone()).into_any_element(),
         };
         div().flex().flex_col().gap(px(12.0)).children(about).child(sheet).child(rest)

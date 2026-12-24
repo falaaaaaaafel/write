@@ -26,7 +26,7 @@ use gpui::{
 };
 use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use write_doc::{
-    Like, ParaChange, Pos,
+    Keep, Like, ParaChange, Pos,
     format::{Align, LineStyle},
     model::IdMap,
 };
@@ -166,6 +166,30 @@ impl Focusable for Desk {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Which pages these are, counted from one: "Page 2", or "Pages 1–3, 7".
+fn page_list(pages: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = vec![];
+    for n in pages.iter().map(|n| n + 1) {
+        match runs.last_mut() {
+            Some(r) if r.1 + 1 == n => r.1 = n,
+            _ => runs.push((n, n)),
+        }
+    }
+    const MOST: usize = 4;
+    let one = |r: &(usize, usize)| if r.0 == r.1 { r.0.to_string() } else { format!("{}–{}", r.0, r.1) };
+    let rest = if runs.len() > MOST { ", …" } else { "" };
+    let all = runs.iter().take(MOST).map(one).collect::<Vec<_>>().join(", ");
+    format!("{} {all}{rest}", if pages.len() == 1 { "Page" } else { "Pages" })
+}
+
+#[test]
+fn pages_are_counted_from_one() {
+    assert_eq!(page_list(&[1]), "Page 2");
+    assert_eq!(page_list(&[0, 1, 2, 6]), "Pages 1–3, 7");
+    assert_eq!(page_list(&[0, 2, 4, 6]), "Pages 1, 3, 5, 7");
+    assert_eq!(page_list(&[0, 2, 4, 6, 7, 9]), "Pages 1, 3, 5, 7–8, …");
 }
 
 impl Desk {
@@ -342,6 +366,11 @@ impl Desk {
         self.tell(cx, |s| s.go_to_page(page));
         self.go = Some(page);
         self.refresh(cx);
+    }
+
+    /// Shows where a section begins and puts the caret there.
+    pub(crate) fn go_to_section(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.edit(cx, |s| s.go_to_section(n));
     }
 
     /// Puts everything in its new place. Before the first drawing the room is not known, so this waits for it.
@@ -632,7 +661,13 @@ impl Desk {
             Act::ContinueNumbers => drop(self.edit(cx, Session::continue_numbers)),
             Act::PageBreak => drop(self.edit(cx, Session::page_break)),
             Act::BlankPage => drop(self.edit(cx, Session::blank_page)),
-            Act::Pages(changes) => drop(self.edit(cx, |s| s.change_pages(false, changes))),
+            Act::Pages(scope, changes) => drop(self.edit(cx, |s| s.change_pages(*scope, changes))),
+            Act::ColumnBreak => drop(self.edit(cx, Session::column_break)),
+            Act::SectionBreak(start) => drop(self.edit(cx, |s| s.section_break(*start))),
+            Act::JoinSections(first) => drop(self.edit(cx, |s| s.join_sections(*first, Keep::First))),
+            Act::JoinKeeping(first, keep) => drop(self.edit(cx, |s| s.join_sections(*first, *keep))),
+            Act::LinkMargin(on) => drop(self.edit(cx, |s| s.link_margin(*on))),
+            Act::DropMargin => drop(self.edit(cx, |s| s.link_margin(true))),
             Act::Margin(footer) => {
                 let page = self.current();
                 self.edit(cx, |s| s.enter_margin(page, *footer));
@@ -1114,15 +1149,21 @@ impl Desk {
                 let same = if m.shared() { "  ·  Same as Previous" } else { "" };
                 format!("Section {}{same}", m.section + 1)
             });
+            // What is written here changes all of these pages.
+            let count = session.layout().pages.len();
+            let pages = Some(session.margin_pages()).filter(|p| on && (several || p.len() < count));
+            let pages = pages.map(|p| if p.len() == count { "All pages".into() } else { page_list(&p) });
+            let told = [Some(name.to_string()), more.clone(), pages.clone()].into_iter().flatten();
+            let told = told.collect::<Vec<_>>().join(", ");
             // The one that is being written is only a sign, and the other one leads there.
             let chip = if on {
-                div().id(name).aria_label(name).debug_selector(|| name.into())
+                div().id(name).aria_label(told).debug_selector(|| name.into())
             } else {
                 press(name, name, Act::Margin(footer), true)
             };
             let chip = chip
                 .absolute()
-                .left(size::px((r.x - self.scroll.0) / z + 6.0))
+                .left(size::px(((r.x - self.scroll.0) / z).max(0.0) + 6.0))
                 .top(size::px(y))
                 .h(size::px(HIGH))
                 .px(size::px(9.0))
@@ -1141,7 +1182,8 @@ impl Desk {
                     if on { t.on_accent } else { t.rose },
                 ))
                 .child(name)
-                .children(more.map(|m| div().opacity(0.85).child(m)));
+                .children(more.map(|m| div().opacity(0.85).child(m)))
+                .children(pages.map(|p| div().debug_selector(|| p.clone()).opacity(0.85).child(format!("·  {p}"))));
             Some(chip.into_any_element())
         };
         [false, true].into_iter().filter_map(chip).collect()

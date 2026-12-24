@@ -3,13 +3,13 @@ use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::{Path, PathBuf};
 use write_doc::{
-    CharChange, Edge, Line, PageChange, ParaChange, Wrapping,
+    CharChange, Edge, Keep, Line, PageChange, ParaChange, Start, Wrapping,
     format::{Align, LineHeight, LineStyle, VAlign},
     lists::ListKind,
     table::TableChange,
     theme::Paint,
 };
-use write_session::{Appearance, Case, DOCUMENTS, Layer, Motion, PdfWishes, Toggle, Unit, with_extension};
+use write_session::{Appearance, Case, DOCUMENTS, Layer, Motion, PdfWishes, Scope, Toggle, Unit, with_extension};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub enum Drop {
     Margins,
     Orientation,
     Size,
+    Columns,
+    Breaks,
     Position,
     Wrap,
     Table,
@@ -110,6 +112,8 @@ impl Drop {
             Drop::Margins => "Margins",
             Drop::Orientation => "Orientation",
             Drop::Size => "Size",
+            Drop::Columns => "Columns",
+            Drop::Breaks => "Breaks",
             Drop::Position => "Position",
             Drop::Wrap => "Wrap Text",
             Drop::Table => "Table",
@@ -246,8 +250,20 @@ pub enum Act {
     /// Goes on on a new page, or puts an empty one where the caret is.
     PageBreak,
     BlankPage,
-    /// Changes the pages of the sections that are selected.
-    Pages(Vec<PageChange>),
+    /// Goes on in the next column, or begins a new section.
+    ColumnBreak,
+    SectionBreak(Start),
+    /// Changes the pages of a part of the document.
+    Pages(Scope, Vec<PageChange>),
+    /// Makes one section of this one and the next. When their pages differ, the user says which to keep.
+    JoinSections(usize),
+    JoinKeeping(usize, Keep),
+    /// What can be done with these sections, which share a card in the pane with the pages.
+    SectionMenu(usize, usize),
+    /// Lets a header be that of the section before, or gives the section one of its own.
+    LinkMargin(bool),
+    /// Links it although that takes its text away.
+    DropMargin,
     /// To write in the header of the page, or in its footer.
     Margin(bool),
     /// To the next page that shows another header, or to one before.
@@ -261,6 +277,9 @@ pub enum Act {
     /// Dialogs: for the pages, opened at one of its tabs, and for how pages are numbered.
     PageSetup(usize),
     PageNumbers,
+    /// Dialogs for columns and for the lines around pages.
+    MoreColumns,
+    PageBorders,
 
     /// Lets the user choose files for new pictures, or one instead of the selected picture.
     InsertPicture,
@@ -398,6 +417,7 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("enter", Enter, TEXT),
         ("shift-enter", LineBreak, TEXT),
         ("ctrl-enter", PageBreak, DESK),
+        ("ctrl-shift-enter", ColumnBreak, DESK),
         ("alt-shift-p", NumberHere(false), DESK),
         ("tab", Tab(false), DESK),
         ("shift-tab", Tab(true), DESK),

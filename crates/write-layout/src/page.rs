@@ -51,6 +51,8 @@ pub struct Page {
     pub zones: Vec<Zone>,
     /// Which of the headers and footers of its section it shows.
     pub which: Which,
+    /// It is only there to bring the next one to the right side, and has no headers either.
+    pub empty: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

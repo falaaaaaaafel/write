@@ -240,7 +240,7 @@ impl Engine {
 
     /// Forgets all that was made with definitions that are not the same any more.
     fn forget(&mut self, changed: &Changed, now: &Formats) {
-        let pages = |f: &Formats| (f.even_odd, f.mirrored);
+        let pages = |f: &Formats| (f.even_odd, f.mirrored, f.gutter_at_top, f.framed_margins);
         let kept = self.past.as_ref().is_some_and(|p| {
             let mut blocks = p.scene.snap.stories.iter().flat_map(|s| &s.blocks);
             pages(&p.scene.formats) == pages(now) && (changed.is_empty() || !blocks.any(|b| changed.in_block(b)))

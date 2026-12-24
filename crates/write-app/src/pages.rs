@@ -5,13 +5,15 @@ use crate::{
     desk::Desk,
     files::paper,
     kit::{bare, big, flag, group, icon, opener, shelf, small},
-    page_form::{Sheet, paper_name},
+    page_form::paper_name,
     popup::{Item, Pick},
+    sections::{break_items, column_items, orientation_items, page_choice, turned},
+    sheet::{A4, Sheet},
     size::px,
     theme::theme,
     window::Shell,
 };
-use gpui::{AnyElement, Context, Div, Entity, Focusable, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, IntoElement, Window, div, prelude::*};
 use std::rc::Rc;
 use write_doc::{
     PageChange, ParaChange, Which,
@@ -19,7 +21,7 @@ use write_doc::{
     page::PAPERS,
     table::{NARROWEST, TableChange},
 };
-use write_session::{Margin, Session};
+use write_session::{Margin, Scope, Session};
 
 /// The boxes for numbers that the ribbon shows all the time.
 pub(crate) struct Boxes {
@@ -109,24 +111,9 @@ fn edges([top, bottom, left, right]: [f32; 4]) -> Edges<f32> {
     Edges { top: top * k, bottom: bottom * k, left: left * k, right: right * k }
 }
 
-const A4: (f32, f32) = (595.3, 841.9);
-
-fn turned((w, h): (f32, f32)) -> (f32, f32) {
-    (h, w)
-}
-
-/// A picture of a page with words next to it.
-fn row(sheet: Sheet, side: f32, name: SharedString, more: Option<String>) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(14.0))
-        .py(px(4.0))
-        .child(div().w(px(side)).flex().justify_center().child(sheet.picture(side, side)))
-        .child(div().flex().flex_col().child(name).children(more.map(|m| {
-            div().text_size(px(12.0)).line_height(px(16.0)).text_color(theme().quiet).whitespace_nowrap().child(m)
-        })))
-        .into_any_element()
+/// A change to the pages of the sections that the selection touches.
+fn here(change: PageChange) -> Act {
+    Act::Pages(Scope::Sections, vec![change])
 }
 
 /// What a header is called, by the pages that show it.
@@ -195,7 +182,7 @@ impl Shell {
 
     pub(crate) fn layout_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let page = self.session(cx, |s| s.can_begin_page()).unwrap_or(false);
+        let breaks = self.session(cx, |s| s.can_begin_page() || s.can_begin_section()).unwrap_or(false);
         let b = &self.boxes;
         shelf()
             .child(group(
@@ -206,7 +193,15 @@ impl Shell {
                     .child(self.opener("page-margins", t.blue, Drop::Margins))
                     .child(self.opener("page-turn", t.blue, Drop::Orientation))
                     .child(self.opener("page-size", t.blue, Drop::Size))
-                    .child(big("page-break", t.blue, "Page Break", Act::PageBreak, page))
+                    .child(self.opener("columns", t.blue, Drop::Columns))
+                    .child(match breaks {
+                        true => self.opener("page-break", t.blue, Drop::Breaks).into_any_element(),
+                        false => {
+                            let of = Drop::Breaks;
+                            big("page-break", t.blue, of.name(), Act::Drop(of), false).into_any_element()
+                        }
+                    })
+                    .child(big("page-borders", t.blue, "Page Borders…", Act::PageBorders, true))
                     .child(big("sliders-horizontal", t.quiet, "Page Setup…", Act::PageSetup(0), true)),
             ))
             .child(group(
@@ -240,9 +235,12 @@ impl Shell {
         let t = theme();
         let now = self.session(cx, |s| {
             let beside = [false, true].map(|next| s.margin_beside(next).is_some());
-            s.margin().map(|m| (m.footer, beside, s.section().first_differs, s.layout().formats.even_odd))
+            let (first, even) = (s.section().first_differs, s.layout().formats.even_odd);
+            s.margin().map(|m| (m.footer, beside, first, even, s.can_link().then(|| m.shared())))
         });
-        let Some((footer, [before, after], first, even)) = now.flatten() else { return div().into_any_element() };
+        let Some((footer, [before, after], first, even, link)) = now.flatten() else {
+            return div().into_any_element();
+        };
         let b = &self.boxes;
         shelf()
             .child(group("Insert", self.opener("page-number", t.rose, Drop::PageNumber)))
@@ -263,11 +261,13 @@ impl Shell {
             .child(group(
                 "Options",
                 column()
-                    .gap(px(6.0))
+                    .gap(px(if link.is_some() { 3.0 } else { 6.0 }))
                     .px(px(6.0))
                     .items_start()
-                    .child(flag("Different First Page", first, Act::Pages(vec![PageChange::FirstDiffers(!first)])))
-                    .child(flag("Different Odd & Even Pages", even, Act::Pages(vec![PageChange::EvenDiffers(!even)]))),
+                    .child(flag("Different First Page", first, here(PageChange::FirstDiffers(!first))))
+                    .child(flag("Different Odd & Even Pages", even, here(PageChange::EvenDiffers(!even))))
+                    // The first section has none before it.
+                    .children(link.map(|on| flag("Link to Previous", on, Act::LinkMargin(!on)))),
             ))
             .child(group(
                 "Position",
@@ -293,8 +293,8 @@ impl Shell {
         let measure = Measure::with(paper(cx));
         let section = s.section();
         let size = if section.size.0 > section.size.1 { turned(A4) } else { A4 };
-        let plain = Sheet { size: A4, margins: edges(MARGINS[0].1), gutter: 0.0, number: None };
-        let pages = |changes| Act::Pages(changes);
+        let plain = Sheet::plain();
+        let pages = |changes| Act::Pages(Scope::Sections, changes);
         match of {
             Drop::Margins => {
                 let mirrored = s.layout().formats.mirrored;
@@ -317,37 +317,20 @@ impl Shell {
                         sides.1,
                         n(to.right)
                     );
-                    let sheet = Sheet { size, margins: to, ..plain };
+                    let sheet = Sheet::new(size, to);
                     let mut changes = vec![PageChange::Margins(to)];
                     if mirrored != book {
                         changes.push(PageChange::Mirrored(book));
                     }
-                    Item::Row(Pick {
-                        name: name.into(),
-                        face: Rc::new(move || row(sheet, 48.0, name.into(), Some(more.clone()))),
-                        act: pages(changes),
-                        more: None,
-                        on: same && mirrored == book,
-                    })
+                    page_choice(name, Some(more), pages(changes), same && mirrored == book, sheet)
                 };
                 let all = MARGINS.into_iter().map(|m| choice(m, false)).chain([choice(MIRRORED, true)]);
                 let custom = Item::act("sliders-horizontal", t.blue, "Custom Margins…", Act::PageSetup(0), true);
                 all.chain([Item::Line, custom]).collect()
             }
-            Drop::Orientation => {
-                let wide = section.size.0 > section.size.1;
-                let way = |name: &'static str, to: bool| {
-                    let sheet = Sheet { size: if to { turned(A4) } else { A4 }, ..plain };
-                    Item::Row(Pick {
-                        name: name.into(),
-                        face: Rc::new(move || row(sheet, 48.0, name.into(), None)),
-                        act: pages(vec![PageChange::Landscape(to)]),
-                        more: None,
-                        on: wide == to,
-                    })
-                };
-                vec![way("Portrait", false), way("Landscape", true)]
-            }
+            Drop::Orientation => orientation_items(s),
+            Drop::Columns => column_items(s),
+            Drop::Breaks => break_items(s),
             Drop::Size => {
                 let now = paper_name(section.size);
                 let wide = section.size.0 > section.size.1;
@@ -356,7 +339,7 @@ impl Shell {
                     let more = format!("{} × {}", measure.write(size.0), measure.write(size.1));
                     // All of them on the same scale, so that the pictures tell them apart.
                     let side = 40.0 * (size.1 / 1190.0).max(0.4);
-                    let sheet = Sheet { size, ..plain };
+                    let sheet = Sheet { size, ..plain.clone() };
                     let to = if wide { turned(size) } else { size };
                     Item::Row(Pick {
                         name: name.into(),
@@ -390,7 +373,7 @@ impl Shell {
                 let place = |name: &'static str, footer: bool, align: Align| Pick {
                     name: name.into(),
                     face: Rc::new(move || {
-                        let sheet = Sheet { number: Some((footer, align)), ..plain };
+                        let sheet = Sheet { number: Some((footer, align)), ..Sheet::plain() };
                         div()
                             .size_full()
                             .flex()
@@ -487,8 +470,8 @@ impl Shell {
                 Of::Right => Act::Paras(vec![ParaChange::Right(v)]),
                 Of::Before => Act::Paras(vec![ParaChange::Before(v)]),
                 Of::After => Act::Paras(vec![ParaChange::After(v)]),
-                Of::Header => Act::Pages(vec![PageChange::HeaderFrom(v)]),
-                Of::Footer => Act::Pages(vec![PageChange::FooterFrom(v)]),
+                Of::Header => here(PageChange::HeaderFrom(v)),
+                Of::Footer => here(PageChange::FooterFrom(v)),
                 Of::Height => Act::PictureHeight(v),
                 Of::Width => Act::PictureWidth(v),
                 Of::Row => {

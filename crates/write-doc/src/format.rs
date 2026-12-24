@@ -384,6 +384,10 @@ pub struct Formats {
     pub even_odd: bool,
     /// Left and right margins change places on even pages.
     pub mirrored: bool,
+    /// The room for the binding is above the text and not beside it.
+    pub gutter_at_top: bool,
+    /// Whether lines around a page that are measured from the text go around its header and its footer.
+    pub framed_margins: (bool, bool),
     pub auto_hyphenate: bool,
 }
 
@@ -460,6 +464,18 @@ pub(crate) fn on(e: Option<&El>) -> Option<bool> {
 
 fn tw(e: &El, attr: &str) -> Option<f32> {
     e.attr(attr).and_then(twips)
+}
+
+impl Snapshot {
+    /// Whether something is turned on in the settings of the document.
+    pub(crate) fn has_setting(&self, name: &str) -> bool {
+        on(self.settings.get(name).as_ref()).unwrap_or(false)
+    }
+
+    /// Whether the room for the binding is above the text and not beside it.
+    pub(crate) fn gutter_at_top(&self) -> bool {
+        self.has_setting("gutterAtTop") && !self.has_setting("mirrorMargins")
+    }
 }
 
 /// Lays one property over another. Some elements hold several settings that combine one by one.
@@ -596,6 +612,7 @@ impl Formats {
             ..Style::default()
         };
         let compat = snap.settings.get("compat");
+        let setting = |name: &str| snap.has_setting(name);
         let mode = compat
             .iter()
             .flat_map(El::els)
@@ -617,9 +634,11 @@ impl Formats {
                 .and_then(|e| twips(e.val()?))
                 .filter(|t| *t > 0.0)
                 .unwrap_or(36.0),
-            even_odd: on(snap.settings.get("evenAndOddHeaders").as_ref()).unwrap_or(false),
-            mirrored: on(snap.settings.get("mirrorMargins").as_ref()).unwrap_or(false),
-            auto_hyphenate: on(snap.settings.get("autoHyphenation").as_ref()).unwrap_or(false),
+            even_odd: setting("evenAndOddHeaders"),
+            mirrored: setting("mirrorMargins"),
+            gutter_at_top: snap.gutter_at_top(),
+            framed_margins: (!setting("bordersDoNotSurroundHeader"), !setting("bordersDoNotSurroundFooter")),
+            auto_hyphenate: setting("autoHyphenation"),
         }
     }
 

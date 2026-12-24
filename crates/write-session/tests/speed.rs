@@ -4,7 +4,7 @@ mod util;
 use std::{path::Path, time::Instant};
 use util::fonts;
 use write_doc::{CharChange, PageChange, ParaChange, format::Align, lists::ListKind};
-use write_session::{Query, Session, Toggle};
+use write_session::{Query, Scope, Session, Toggle};
 
 #[test]
 #[ignore = "needs a long document"]
@@ -45,7 +45,7 @@ fn long_document() {
     time("one list", &mut |s| s.set_list(Some(&ListKind::number(0))).unwrap());
     time("one style", &mut |s| s.use_named("Quote").unwrap());
     time("blank page", &mut |s| s.blank_page().unwrap());
-    time("margins", &mut |s| s.change_pages(true, &[PageChange::Gutter(20.0)]).unwrap());
+    time("margins", &mut |s| s.change_pages(Scope::Document, &[PageChange::Gutter(20.0)]).unwrap());
     time("number pages", &mut |s| s.number_pages(true, Align::Center).unwrap());
     let middle = s.layout().pages.len() / 2;
     let mut time = |name: &str, f: &mut dyn FnMut(&mut Session)| {

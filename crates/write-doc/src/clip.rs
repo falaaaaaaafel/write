@@ -180,17 +180,17 @@ fn cut(blocks: &[Block], from: Option<Pos>, to: Option<Pos>) -> Vec<Block> {
 
 /// A copy without the marks that tell one place in a file from another.
 fn whole(g: &Group) -> Arc<Group> {
-    let kids = g
-        .kids
-        .iter()
-        .filter(|k| !matches!(k, Block::Section(_)))
-        .map(|k| match k {
-            Block::Para(p) => Block::Para(Arc::new(part_of(p, 0..p.len(), p.props.clone()))),
-            Block::Group(g) => Block::Group(whole(g)),
-            other => other.clone(),
-        })
-        .collect();
-    Arc::new(Group { attrs: String::new(), kids, ..g.clone() })
+    Arc::new(Group { attrs: String::new(), kids: copies(&g.kids), ..g.clone() })
+}
+
+/// The same for a number of blocks.
+pub(crate) fn copies(blocks: &[Block]) -> Vec<Block> {
+    let copy = |b: &Block| match b {
+        Block::Para(p) => Block::Para(Arc::new(part_of(p, 0..p.len(), p.props.clone()))),
+        Block::Group(g) => Block::Group(whole(g)),
+        other => other.clone(),
+    };
+    blocks.iter().filter(|b| !matches!(b, Block::Section(_))).map(copy).collect()
 }
 
 /// A part of a paragraph. Halves of links, fields and the like are left out.
@@ -216,8 +216,22 @@ impl Editor<'_> {
 
     /// The same, and returns where the piece is now, from its start to its end.
     pub fn paste_whole(&mut self, at: Pos, clip: &Clip) -> Result<Selection> {
+        // Sections end in the text itself, and what is around the new ones keeps its pages.
+        let end = |b: &Block| if let Block::Para(p) = b { p.props.el("sectPr") } else { None };
+        let in_text = self.in_text(at.para)?;
+        let first = clip.blocks.iter().find_map(end).filter(|_| in_text);
+        let (at, headers) = match &first {
+            Some(s) => self.part_for_sections(at, s)?,
+            None => (at, vec![]),
+        };
         let mut graft = Graft::new(self, at.para, clip);
-        let fit = |b: &Block| Ok((matches!(b, Block::Para(_)), graft.fitted(b)?));
+        let fit = |b: &Block| match b {
+            Block::Para(p) if !in_text && p.props.has("sectPr") => {
+                let p = Para { props: p.props.with("sectPr", None), ..(**p).clone() };
+                Ok((true, graft.fitted(&Block::Para(Arc::new(p)))?))
+            }
+            b => Ok((matches!(b, Block::Para(_)), graft.fitted(b)?)),
+        };
         let kept: Vec<(bool, String)> = clip.blocks.iter().map(fit).collect::<Result<_>>()?;
         if let ([(true, xml)], true) = (&kept[..], clip.open) {
             let head = self.insert_items(at, &items_in(xml)?)?;
@@ -231,6 +245,13 @@ impl Editor<'_> {
         };
         let all: String = kept.iter().map(|(_, x)| x.as_str()).collect();
         let new = self.insert_xml(right, false, &all)?;
+        if first.is_some() {
+            let mut ends = Vec::new();
+            for n in &new {
+                ends.extend(self.end_in(*n)?.map(|e| self.para(e)).transpose()?.and_then(|p| p.props.el("sectPr")));
+            }
+            self.keep_headers(right, &headers, &ends)?;
+        }
         if let (Some(left), Some((true, _)), Some(first)) = (left, kept.first(), new.first()) {
             self.join(left, *first)?;
         }

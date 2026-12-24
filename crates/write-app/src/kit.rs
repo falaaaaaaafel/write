@@ -424,7 +424,7 @@ pub fn card(title: Option<&'static str>, lines: Vec<AnyElement>) -> Div {
 }
 
 /// A line on a card: a name, and at its end what can be set.
-pub fn line(name: &'static str, control: impl IntoElement) -> Div {
+pub fn line(name: impl Into<SharedString>, control: impl IntoElement) -> Div {
     div()
         .min_h(px(44.))
         .pl(px(14.))
@@ -434,7 +434,7 @@ pub fn line(name: &'static str, control: impl IntoElement) -> Div {
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .child(div().flex_none().child(name))
+        .child(div().flex_none().child(name.into()))
         .child(control)
 }
 
@@ -547,6 +547,21 @@ pub fn radio(name: &'static str, on: bool) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
 }
 
+/// One of these with a picture above its name.
+pub fn radio_tile(name: &'static str, on: bool, picture: impl IntoElement) -> Stateful<Div> {
+    let t = theme();
+    radio(name, on)
+        .flex_1()
+        .flex_col()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(if on { t.chosen_edge } else { gpui::transparent_black() })
+        .when(on, |d| d.bg(t.chosen))
+        .focus_visible(|s| s.border_color(t.accent))
+        .child(picture)
+        .child(div().text_size(px(12.0)).line_height(px(16.0)).child(name))
+}
+
 /// Choices of which one holds, next to each other, with a thumb that slides below that one.
 pub fn segments(
     id: &'static str,
@@ -600,12 +615,12 @@ pub fn segments(
 }
 
 /// A button with a word on it. The main one is what most people want.
-pub fn button(name: &'static str, main: bool) -> Stateful<Div> {
-    let t = theme();
+pub fn button(name: impl Into<SharedString>, main: bool) -> Stateful<Div> {
+    let (t, name) = (theme(), name.into());
     div()
-        .id(name)
+        .id(name.clone())
         .role(Role::Button)
-        .aria_label(name)
+        .aria_label(name.clone())
         .debug_selector(|| name.to_string())
         .tab_index(0)
         .h(px(34.))

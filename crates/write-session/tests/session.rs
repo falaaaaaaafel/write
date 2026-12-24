@@ -1,17 +1,20 @@
 //! Writing in an open document: the caret, the keyboard, the clipboard and the file.
 use proptest::prelude::*;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 use write_doc::{
-    CharChange, Document, Edge, Line, PageChange, ParaChange, Pos, Wrapping,
+    CharChange, Columns, Document, Edge, Keep, Line, PageChange, ParaChange, Pos, Start, Wrapping,
     format::*,
     lists::ListKind,
     model::*,
     table::{AutoFit, Grid, Parts, TableChange},
     theme::Paint,
 };
-use write_layout::{Engine, Layout, Rect, What};
+use write_layout::{Engine, Layout, Rect, What, section::Section};
 use write_session::{
-    DOCUMENTS, Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Session, Unit, with_extension,
+    DOCUMENTS, Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Scope, Session, Unit, with_extension,
 };
 
 mod util;
@@ -529,7 +532,12 @@ enum Op {
     Match,
     Clear,
     Replace(String, String),
-    Pages(bool, PageChange),
+    Pages(Scope, PageChange),
+    /// Ends a section, or with `None` a column.
+    Part(Option<Start>),
+    /// Joins a section with the next, whose pages stay unless this is on.
+    Join(usize, bool),
+    Link(bool),
     Margin(usize, bool),
     Leave,
     PageBreak(bool),
@@ -540,6 +548,9 @@ enum Op {
     Take(usize),
     Picture(Change),
     NewTable(usize, usize),
+    /// Selects from a place in one section to one in another. There is a page that lies if there was only
+    /// one section.
+    Across([usize; 4]),
     /// Selects from one cell of a table to another.
     Cells(usize, usize),
     Table(TableChange),
@@ -591,6 +602,13 @@ fn op() -> impl Strategy<Value = Op> {
         Just(ParaChange::Tabs(vec![Tab { at: 100.0, align: TabAlign::Right, leader: Some('.') }])),
         Just(ParaChange::Clear),
     ];
+    let starts = prop::sample::select(vec![
+        Start::NextPage,
+        Start::Continuous,
+        Start::NextColumn,
+        Start::EvenPage,
+        Start::OddPage,
+    ]);
     let pages = prop_oneof![
         on().prop_map(PageChange::Landscape),
         (0u8..60).prop_map(|n| PageChange::HeaderFrom(f32::from(n) * 2.0)),
@@ -600,7 +618,10 @@ fn op() -> impl Strategy<Value = Op> {
         on().prop_map(PageChange::Mirrored),
         (300u16..900).prop_map(|n| PageChange::Size(f32::from(n), f32::from(1100 - n))),
         (on(), 0i32..9).prop_map(|(b, n)| PageChange::Numbers("upperRoman".into(), b.then_some(n))),
+        (1..4usize, 10u8..40).prop_map(|(n, s)| PageChange::Columns(Columns::even(n, f32::from(s)))),
+        starts.clone().prop_map(PageChange::Start),
     ];
+    let scope = prop::sample::select(vec![Scope::Sections, Scope::Selection, Scope::Onward, Scope::Document]);
     let side = prop::sample::select(vec![Align::Left, Align::Center, Align::Right]);
     let list = prop_oneof![
         Just(None),
@@ -654,12 +675,16 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         2 => (1..4usize, 1..4usize).prop_map(|(r, c)| Op::NewTable(r, c)),
         8 => (any::<usize>(), any::<usize>()).prop_map(|(a, z)| Op::Cells(a, z)),
+        3 => any::<[usize; 4]>().prop_map(Op::Across),
         10 => table.prop_map(Op::Table),
         1 => (side.clone(), down).prop_map(|(a, d)| Op::AlignCells(a, d)),
         2 => on().prop_map(Op::Insert),
         2 => any::<usize>().prop_map(Op::Take),
         5 => picture.prop_map(Op::Picture),
-        2 => (on(), pages).prop_map(|(b, c)| Op::Pages(b, c)),
+        4 => (scope, pages).prop_map(|(s, c)| Op::Pages(s, c)),
+        3 => prop::option::weighted(0.8, starts).prop_map(Op::Part),
+        2 => (any::<usize>(), on()).prop_map(|(n, first)| Op::Join(n, first)),
+        2 => on().prop_map(Op::Link),
         2 => (0..4usize, on()).prop_map(|(p, f)| Op::Margin(p, f)),
         2 => Just(Op::Leave),
         2 => on().prop_map(Op::PageBreak),
@@ -738,8 +763,8 @@ fn page_numbers_in_tables() {
     s.go(Down, false);
     assert!(see(&s).contains("|a1"));
     s.number_here(false).unwrap();
-    s.change_pages(false, &[PageChange::Numbers("upperRoman".into(), Some(2))]).unwrap();
-    s.change_pages(false, &[PageChange::HeaderFrom(0.0)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::Numbers("upperRoman".into(), Some(2))]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::HeaderFrom(0.0)]).unwrap();
     s.undo().unwrap();
     assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
 }
@@ -785,6 +810,47 @@ fn unsound(t: &Group) -> Option<String> {
     None
 }
 
+/// The section of every block of the body.
+fn section_of_blocks(s: &Session) -> HashMap<NodeId, Section> {
+    let blocks = &s.snapshot().body().blocks;
+    let all = &s.layout().sections;
+    all.iter().flat_map(|x| blocks[x.blocks.clone()].iter().map(|b| (b.id(), x.clone()))).collect()
+}
+
+/// The blocks that a change to the pages of a part of the document leaves alone.
+fn spared(s: &Session, scope: Scope) -> Vec<NodeId> {
+    let blocks = &s.snapshot().body().blocks;
+    let find = |id: NodeId| blocks.iter().position(|b| b.find_para(&mut |p| (p.id == id).then_some(())).is_some());
+    let Some((from, to)) = s.snapshot().ordered(s.selection()) else { return vec![] };
+    let (Some(a), Some(z)) = (find(from.para), find(to.para)) else { return vec![] };
+    // The setup at the end is written anew when it changes, so it is not looked for.
+    let all = blocks.iter().filter(|b| !matches!(b, Block::Section(_))).map(Block::id).enumerate();
+    match scope {
+        Scope::Selection => {
+            // An empty paragraph right below, where the section ends, is there for just that.
+            let text = |n: &usize| matches!(blocks[*n], Block::Para(_) | Block::Group(_));
+            let end = (z + 1..blocks.len()).find(text).filter(|n| {
+                blocks[*n].find_para(&mut |p| (p.is_empty() && p.props.has("sectPr")).then_some(())).is_some()
+            });
+            all.filter(|(n, _)| *n < a || *n > z && Some(*n) != end).map(|b| b.1).collect()
+        }
+        Scope::Onward => all.filter(|(n, _)| *n < a).map(|b| b.1).collect(),
+        _ => vec![],
+    }
+}
+
+/// The blocks that look the same whatever becomes of the selected text. None when only a break is selected.
+fn untouched(s: &Session) -> Vec<NodeId> {
+    let from = s.snapshot().ordered(s.selection()).map(|(from, _)| from.para);
+    let top = s.snapshot().body().blocks.iter().any(|b| Some(b.id()) == from);
+    if s.any_selected() && top && s.break_beside(Left).is_none() { spared(s, Scope::Selection) } else { vec![] }
+}
+
+fn words(s: &Session) -> Vec<String> {
+    let text = s.snapshot().body().paras().iter().map(|p| p.plain()).collect::<Vec<_>>().join(" ");
+    text.split_whitespace().map(String::from).collect()
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -802,12 +868,26 @@ proptest! {
                 Op::Enter => s.enter().unwrap(),
                 Op::Break => s.line_break().unwrap(),
                 Op::Tab(b) => s.tab(b).unwrap(),
-                Op::Erase(m) => s.erase(m).unwrap(),
+                Op::Erase(m) => {
+                    let (was, spared) = (section_of_blocks(&s), untouched(&s));
+                    s.erase(m).unwrap();
+                    let now = section_of_blocks(&s);
+                    for id in spared {
+                        prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that goes: {}", see(&s));
+                    }
+                }
                 Op::CopyPaste(cut) => {
+                    let (was, spared) = (section_of_blocks(&s), untouched(&s));
                     let clip = if cut { s.cut().unwrap() } else { s.copy() };
                     if let Some(c) = clip {
+                        // Text that is not selected comes before it then.
+                        s.go(ParaDown, false);
                         s.go(ParaDown, false);
                         s.paste(&c).unwrap();
+                    }
+                    let now = section_of_blocks(&s);
+                    for id in spared {
+                        prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that moves: {}", see(&s));
                     }
                 }
                 Op::Text(t) => s.paste_text(&t).unwrap(),
@@ -850,14 +930,55 @@ proptest! {
                     }
                 }
                 Op::Clear => s.clear().unwrap(),
-                Op::Pages(whole, c) => match s.change_pages(whole, &[c]) {
-                    Err(Error::Edit(_)) | Ok(()) => {}
-                    Err(e) => panic!("{e}"),
-                },
+                Op::Pages(scope, c) => {
+                    let (was, spared) = (section_of_blocks(&s), spared(&s, scope));
+                    match s.change_pages(scope, &[c]) {
+                        Err(Error::Edit(_)) | Ok(()) => {}
+                        Err(e) => panic!("{e}"),
+                    }
+                    let now = section_of_blocks(&s);
+                    for id in spared {
+                        prop_assert!(was[&id].same_pages(&now[&id]), "{scope:?} leaves the rest as it is: {}", see(&s));
+                    }
+                }
+                Op::Part(start) => {
+                    let (can, was) = (s.can_begin_section(), section_of_blocks(&s));
+                    let (all, lone) = (s.layout().sections.len(), !s.any_selected());
+                    match start {
+                        Some(start) => s.section_break(start).unwrap(),
+                        None => s.column_break().unwrap(),
+                    }
+                    if start.is_some() {
+                        let now = s.layout().sections.len();
+                        prop_assert!(now <= all + usize::from(can));
+                        prop_assert!(!lone || now == all + usize::from(can), "one more section: {}", see(&s));
+                    }
+                    for (id, section) in section_of_blocks(&s) {
+                        let same = was.get(&id).is_none_or(|w| w.same_pages(&section));
+                        prop_assert!(same || !lone, "a break changes no pages: {}", see(&s));
+                    }
+                }
+                Op::Join(n, first) => {
+                    let (all, text) = (s.layout().sections.len(), words(&s));
+                    let n = n % all;
+                    s.join_sections(n, if first { Keep::First } else { Keep::Second }).unwrap();
+                    let left = if n + 1 < all { all - 1 } else { all };
+                    prop_assert_eq!((s.layout().sections.len(), words(&s)), (left, text));
+                }
+                Op::Link(on) => {
+                    let can = s.can_link();
+                    s.link_margin(on).unwrap();
+                    if can {
+                        prop_assert_eq!(s.margin().map(|m| m.shared()), Some(on));
+                    }
+                }
                 Op::Margin(page, footer) => {
                     let page = page.min(s.layout().pages.len() - 1);
+                    let empty = s.layout().pages[page].empty;
                     s.enter_margin(page, footer).unwrap();
-                    prop_assert_eq!(s.margin().map(|m| (m.page, m.footer)), Some((page, footer)));
+                    if !empty {
+                        prop_assert_eq!(s.margin().map(|m| (m.page, m.footer)), Some((page, footer)));
+                    }
                 }
                 Op::Leave => {
                     s.leave_margin().unwrap();
@@ -907,6 +1028,23 @@ proptest! {
                     s.insert_table(columns, rows).unwrap();
                     let look = s.table_look().expect("the caret is in the new table");
                     prop_assert_eq!((look.rows, look.columns), (rows, columns));
+                }
+                Op::Across([m, n, from, to]) => {
+                    s.leave_margin().unwrap();
+                    let own = |s: &Session| -> Vec<std::sync::Arc<Para>> {
+                        let blocks = s.snapshot().body().blocks.iter();
+                        blocks.filter_map(|b| if let Block::Para(p) = b { Some(p.clone()) } else { None }).collect()
+                    };
+                    let at = |p: &Para, at: usize| Pos { para: p.id, at: at % (p.len() + 1) };
+                    if s.layout().sections.len() == 1 {
+                        let all = own(&s);
+                        let p = &all[m % all.len()];
+                        s.select(at(p, 0), at(p, p.len()));
+                        drop(s.change_pages(Scope::Selection, &[PageChange::Landscape(true)]));
+                    }
+                    let all = own(&s);
+                    let (a, z) = (m % all.len(), n % all.len());
+                    s.select(at(&all[a.min(z)], from), at(&all[a.max(z)], to));
                 }
                 Op::Cells(from, to) => {
                     let tables: Vec<_> = tables(s.snapshot());
@@ -964,6 +1102,21 @@ proptest! {
         // What was laid out change by change is the same as when it is done at once.
         prop_assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
         let again = Document::open(&s.draft().save().unwrap()).unwrap();
+        let sections = |snap: &write_doc::Snapshot, all: &[Section]| -> Vec<String> {
+            all.iter().map(|x| {
+                let mut margins: Vec<_> = x.headers.iter().chain(&x.footers).map(|(which, part)| {
+                    let text = snap.story(part).map(|t| t.paras().iter().map(|p| p.plain()).collect::<Vec<_>>());
+                    format!("{which:?}{text:?}")
+                }).collect();
+                margins.sort();
+                let mut x = x.clone();
+                x.own.sort_by_key(|o| format!("{o:?}"));
+                (x.id, x.headers, x.footers) = (NodeId::NONE, HashMap::new(), HashMap::new());
+                format!("{x:?}{margins:?}")
+            }).collect()
+        };
+        let laid = Engine::new(fonts()).layout(again.snapshot());
+        prop_assert_eq!(sections(again.snapshot(), &laid.sections), sections(s.snapshot(), &s.layout().sections));
         // A header that nothing shows any more, because adding it was undone, is not in the file.
         let margins = s.layout().sections.iter().flat_map(|x| x.headers.values().chain(x.footers.values()));
         let shown: Vec<String> =

@@ -168,7 +168,14 @@ fn sp01_sp02_the_larger_space_counts() {
     };
     near(gap("<w:spacing w:after=\"240\"/>", "<w:spacing w:before=\"80\"/>"), 12.0);
     near(gap("<w:spacing w:after=\"80\"/>", "<w:spacing w:before=\"240\"/>"), 12.0);
-    near(gap("<w:spacing w:after=\"200\"/><w:contextualSpacing/>", "<w:spacing w:before=\"40\"/>"), 2.0);
+    let quiet = "<w:contextualSpacing/>";
+    let (after, before) = (|n| format!("<w:spacing w:after=\"{n}\"/>"), |n| format!("<w:spacing w:before=\"{n}\"/>"));
+    // The example of the standard, and `word-rules2` Q1a to Q1d.
+    near(gap(&(after(200) + quiet), &before(240)), 2.0);
+    near(gap(&(after(200) + quiet), &before(400)), 10.0);
+    near(gap(&after(200), &(before(400) + quiet)), 10.0);
+    near(gap(&(after(400) + quiet), &before(400)), 0.0);
+    near(gap(&after(400), &(before(400) + quiet)), 20.0);
 }
 
 /// Measured in Word: cases border-group-between-bands, border-group-between-rule-fill and header-footer-border-groups.
@@ -949,6 +956,326 @@ fn sc02_columns_before_a_continuous_section_end_level() {
     assert_eq!(l.pages[0].zones.len(), 2);
 }
 
+/// The end of a section with some columns, in an empty paragraph as Word writes it.
+fn section(kind: &str, more: &str) -> String {
+    format!("<w:p>{}</w:p>", section_in(kind, more))
+}
+
+fn section_in(kind: &str, more: &str) -> String {
+    format!(
+        "<w:pPr><w:sectPr><w:type w:val=\"{kind}\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/>{more}</w:sectPr></w:pPr>"
+    )
+}
+
+const TWO: &str = "<w:cols w:num=\"2\" w:space=\"720\"/>";
+
+/// The top of the line with a text, in lines below the margin when every one is 11.5 points high.
+fn top(all: &[Seen], text: &str) -> f32 {
+    all.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("no {text} in {all:?}")).top - 72.0
+}
+
+/// Cases of Word's own files `word-balance` and `word-balance2`, where the space between a section and
+/// the next one is the space after the first and that before the second, and not the larger of them.
+#[test]
+fn sc10_space_around_the_end_of_a_section_adds_up() {
+    let after = |tw: u32| format!("<w:spacing w:after=\"{tw}\"/>");
+    let before = |tw: u32| format!("<w:spacing w:before=\"{tw}\"/>");
+    let four = |tw: u32| (0..4).map(|n| p(&after(tw), &format!("{n}"))).collect::<String>();
+    let gap = |text: &str, rest: &str| {
+        let last = section("continuous", "");
+        let l = body(&lay(&open(&format!(
+            "{}{}{text}{}{rest}{last}",
+            p("", "top"),
+            section("nextPage", ""),
+            section("continuous", TWO)
+        ))));
+        (
+            top(&l, "end")
+                - l.iter()
+                    .filter(|l| l.text.parse::<u8>().is_ok())
+                    .map(|l| l.top + l.height - 72.0)
+                    .fold(0.0, f32::max),
+            l,
+        )
+    };
+    near(gap(&four(120), &p(&before(240), "end")).0, 18.0);
+    near(gap(&four(240), &p(&before(120), "end")).0, 18.0);
+    near(gap(&four(120), &p("", "end")).0, 6.0);
+    // Paragraphs of one style can leave out their own part here too (`continuous-context` of docxide).
+    let quiet = |space: &str| format!("<w:spacing {space}/><w:contextualSpacing/>");
+    near(gap(&(0..2).map(|n| p(&quiet("w:after=\"240\""), &format!("{n}"))).collect::<String>(), &p("", "end")).0, 0.0);
+    near(gap(&four(0), &p(&quiet("w:before=\"240\""), "end")).0, 0.0);
+    // The space after the last line of the first column counts too, when it reaches further down.
+    let text = format!("{}{}{}{}{}", p("", "0"), p("", "1"), p(&after(480), "2"), p("", "3"), p("", "4"));
+    let (space, l) = gap(&text, &p(&before(240), "end"));
+    near(space, 36.0);
+    near(top(&l, "3"), top(&l, "0"));
+    // And so it is without columns.
+    let one = format!("{}{}{}", p(&after(120), "0"), section("nextPage", ""), p(&before(240), "end"));
+    near(top(&body(&lay(&open(&(one + &section("continuous", ""))))), "end"), 11.5 + 18.0);
+}
+
+/// The paragraph that only ends a section takes its own space after off what the next one begins with
+/// (`word-rules2` Q2a), and all columns begin below the space after the text above them.
+#[test]
+fn sc10_columns_begin_level() {
+    let end = |kind: &str, more: &str| section(kind, more).replace("<w:pPr>", "<w:pPr><w:spacing w:after=\"200\"/>");
+    let above = p("<w:spacing w:after=\"200\"/>", "top") + &end("nextPage", "");
+    let text: String = (0..4).map(|n| p("", &format!("{n}"))).collect();
+    let l = body(&lay(&open(&format!("{above}{text}{}{}", section("continuous", TWO), section("continuous", "")))));
+    near(top(&l, "0"), 21.5);
+    near(top(&l, "2"), 21.5);
+    let l = body(&lay(&open(&format!(
+        "{}{}{}",
+        end("nextPage", ""),
+        p("<w:spacing w:before=\"1440\"/>", "0"),
+        section("nextPage", "")
+    ))));
+    near(top(&l, "0"), 62.0);
+}
+
+/// `word-balance` W1a: the end of a paragraph after a column break is a line of its own in the next column.
+#[test]
+fn sc11_a_column_break_at_the_end_of_a_paragraph_leaves_a_line() {
+    let broken = "<w:p><w:r><w:t>one</w:t></w:r><w:r><w:br w:type=\"column\"/></w:r></w:p>";
+    let l = body(&lay(&open(&format!("{broken}{}{}", p("", "two"), section("nextPage", TWO)))));
+    near(top(&l, "two"), 11.5);
+    // Pages after the one with the break end level again (`word-balance2` C2).
+    let rest: String = (0..130).map(|n| p("", &format!("{n}"))).collect();
+    let l = body(&lay(&open(&format!("{broken}{rest}{}{}", section("nextPage", TWO), section("continuous", "")))));
+    let last = l.iter().map(|l| l.page).max().unwrap();
+    let count = |left: bool| l.iter().filter(|s| s.page == last && (s.left < 200.0) == left).count();
+    assert!(last == 1 && count(true).abs_diff(count(false)) <= 1, "{} and {}", count(true), count(false));
+    let within = "<w:p><w:r><w:t>one</w:t></w:r><w:r><w:br w:type=\"column\"/><w:t>two</w:t></w:r></w:p>";
+    near(top(&body(&lay(&open(&format!("{within}{}", section("nextPage", TWO))))), "two"), 0.0);
+}
+
+/// `word-next-column` N1: a column that a section begins in keeps the space before its first paragraph.
+#[test]
+fn sc05_a_section_begins_in_the_next_column() {
+    let text = format!(
+        "{}{}{}{}",
+        p("", "one"),
+        section("nextPage", TWO),
+        p("<w:spacing w:before=\"1440\"/>", "two"),
+        section("nextColumn", TWO)
+    );
+    let l = body(&lay(&open(&text)));
+    let two = l.iter().find(|l| l.text == "two").unwrap();
+    near(two.top, 72.0 + 72.0);
+    near(two.left, 315.65);
+    assert_eq!(two.page, 0);
+    // The page keeps the columns that it has, and the ones of the section are on the next (`word-next-column` N4
+    // and `word-column-stops` CS1).
+    let wide =
+        "<w:cols w:num=\"2\" w:equalWidth=\"0\"><w:col w:w=\"2000\" w:space=\"720\"/><w:col w:w=\"6306\"/></w:cols>";
+    let long = (0..30).map(|_| LONG).collect::<Vec<_>>().join(" ");
+    let text = format!("{}{}{}{}", p("", "one"), section("nextPage", TWO), p("", &long), section("nextColumn", wide));
+    let l = body(&lay(&open(&text)));
+    let lefts = |page: usize| {
+        let mut all: Vec<i32> = l.iter().filter(|s| s.page == page).map(|s| s.left.round() as i32).collect();
+        all.dedup();
+        all
+    };
+    assert_eq!((lefts(0), lefts(1)), (vec![72, 316], vec![72, 208]));
+    let widest = |page: usize, left: f32| {
+        l.iter().filter(|s| s.page == page && s.left > left).map(|s| s.right - s.left).fold(0.0, f32::max)
+    };
+    assert!(widest(0, 300.0) < 208.0 && widest(1, 200.0) > 250.0);
+}
+
+/// The rectangles of the lines around a page.
+fn frame(l: &Layout, page: usize) -> Vec<[f32; 4]> {
+    let rules = l.pages[page].items.iter().filter_map(|i| match &i.what {
+        What::Rule { from, to, border } => Some((from, to, border.width / 2.0)),
+        _ => None,
+    });
+    rules
+        .map(
+            |(a, z, half)| {
+                if a.1 == z.1 { [a.0, a.1 - half, z.0, z.1 + half] } else { [a.0 - half, a.1, a.0 + half, z.1] }
+            },
+        )
+        .collect()
+}
+
+/// A page of a file from a set that docx4j measured in Word: A4 with margins of 72 points, headers at 35.4 points
+/// and thin lines on all sides at 24 points from the text.
+fn framed(attrs: &str, sides: &[&str], more: &str, parts: &[(&str, &str, String)], settings: &str) -> Layout {
+    let line = |s: &&str| format!("<w:{s} w:val=\"single\" w:sz=\"4\" w:space=\"24\" w:color=\"000000\"/>");
+    let borders: String = sides.iter().map(line).collect();
+    let refs: String =
+        (0..parts.len()).map(|n| format!("<w:{}Reference w:type=\"default\" r:id=\"rIdT{n}\"/>", parts[n].1)).collect();
+    let sect = format!(
+        "<w:sectPr>{refs}<w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/><w:pgBorders{attrs}>{borders}</w:pgBorders>{more}</w:sectPr>"
+    );
+    let text: String = (0..70).map(|n| p("", &format!("{n}"))).collect();
+    let settings = ("settings.xml", "settings", format!("<w:settings>{settings}</w:settings>"));
+    let parts: Vec<_> = parts.iter().cloned().chain([settings]).collect();
+    lay(&open_with(&parts, &format!("{text}{sect}")))
+}
+
+const BOX: [&str; 4] = ["top", "left", "bottom", "right"];
+
+#[track_caller]
+fn around(l: &Layout, page: usize, [left, top, right, bottom]: [f32; 4]) {
+    let all = frame(l, page);
+    assert_eq!(all.len(), 4, "{all:?}");
+    let edge = |n: usize, f: fn(f32, f32) -> f32| all.iter().map(|r| r[n]).reduce(f).unwrap();
+    let got = [edge(0, f32::min), edge(1, f32::min), edge(2, f32::max), edge(3, f32::max)];
+    let near = got.iter().zip([left, top, right, bottom]).all(|(a, b)| (a - b).abs() < 0.35);
+    assert!(near, "{got:?} is not {:?}", [left, top, right, bottom]);
+}
+
+#[test]
+fn pb01_lines_around_pages_are_where_word_draws_them() {
+    // From the text (wpb01) and from the edge of the paper (wpb02).
+    around(&framed("", &BOX, "", &[], ""), 0, [47.54, 47.54, 547.9, 794.64]);
+    around(&framed(" w:offsetFrom=\"page\"", &BOX, "", &[], ""), 0, [24.0, 24.0, 571.42, 818.16]);
+    // Two sides alone are as long as the text (wpb10), or as the paper (wpd54).
+    let two = |attrs: &str| frame(&framed(attrs, &["top", "bottom"], "", &[], ""), 0);
+    assert!(two("").iter().all(|r| (r[0] - 72.0).abs() < 0.3 && (r[2] - 523.4).abs() < 0.3), "{:?}", two(""));
+    let page = two(" w:offsetFrom=\"page\"");
+    assert!(page.iter().all(|r| r[0].abs() < 0.3 && (r[2] - 595.3).abs() < 0.3), "{page:?}");
+}
+
+#[test]
+fn pb02_lines_around_pages_go_around_headers_and_footers() {
+    let part = |kind: &str, tag: &str| {
+        (format!("{kind}1.xml"), kind.to_string(), format!("<w:{tag}>{}</w:{tag}>", p("", "some text")))
+    };
+    let (head, foot) = (part("header", "hdr"), part("footer", "ftr"));
+    let refs = |p: &(String, String, String)| (p.0.clone(), p.1.clone(), p.2.clone());
+    let lay = |parts: &[(String, String, String)], more: &str, settings: &str| {
+        let parts: Vec<_> = parts.iter().map(|p| (p.0.as_str(), p.1.as_str(), p.2.clone())).collect();
+        framed("", &BOX, more, &parts, settings)
+    };
+    let both = [refs(&head), refs(&foot)];
+    // wpb08, wpb09, wpd44 and wpd47.
+    around(&lay(&both, "", ""), 0, [47.54, 10.8, 547.9, 831.12]);
+    let (not_head, not_foot) = ("<w:bordersDoNotSurroundHeader/>", "<w:bordersDoNotSurroundFooter/>");
+    around(&lay(&both, "", &format!("{not_head}{not_foot}")), 0, [47.54, 47.54, 547.9, 794.64]);
+    around(&lay(&both, "", not_head), 0, [47.54, 47.54, 547.9, 831.12]);
+    around(&lay(&[refs(&head)], "", ""), 0, [47.54, 10.8, 547.9, 794.64]);
+    // A first page without a header of its own has nothing to go around (wpd61).
+    let first = lay(&[refs(&head)], "<w:titlePg/>", "");
+    around(&first, 0, [47.54, 47.54, 547.9, 794.64]);
+    around(&first, 1, [47.54, 10.8, 547.9, 794.64]);
+}
+
+#[test]
+fn pb03_lines_can_be_around_the_first_page_only_or_all_but_that() {
+    let count = |attrs: &str| {
+        let l = framed(attrs, &BOX, "", &[], "");
+        l.pages.iter().enumerate().map(|(n, _)| frame(&l, n).len()).collect::<Vec<_>>()
+    };
+    assert_eq!(count(" w:display=\"allPages\""), [4, 4]);
+    assert_eq!(count(" w:display=\"firstPage\""), [4, 0]);
+    assert_eq!(count(" w:display=\"notFirstPage\""), [0, 4]);
+    // They are drawn over the text, unless the file says otherwise.
+    let last = |attrs: &str| {
+        let l = framed(attrs, &BOX, "", &[], "");
+        matches!(l.pages[0].items.last().unwrap().what, What::Rule { .. })
+    };
+    assert!(last("") && !last(" w:zOrder=\"back\""));
+}
+
+/// `wpc01`, `wpc06` and `wpc07`: sections that share a page.
+#[test]
+fn pb04_a_page_has_the_lines_of_the_section_that_it_begins_in() {
+    let borders = |attrs: &str, space: u32| {
+        let line = |s: &str| format!("<w:{s} w:val=\"single\" w:sz=\"4\" w:space=\"{space}\"/>");
+        format!("<w:pgBorders{attrs}>{}</w:pgBorders>", BOX.map(line).concat())
+    };
+    let text = |n: usize| (0..n).map(|n| p("", &format!("{n}"))).collect::<String>();
+    let lay = |attrs: &str| {
+        let (a, b) = (section("nextPage", &borders("", 24)), section("continuous", &borders(attrs, 4)));
+        lay(&open(&format!("{}{a}{}{b}", text(20), text(120))))
+    };
+    let l = lay("");
+    around(&l, 0, [47.54, 47.54, 547.9, 794.64]);
+    around(&l, 1, [67.46, 67.46, 527.98, 774.72]);
+    let count = |attrs: &str| (0..3).map(|n| frame(&lay(attrs), n).len()).collect::<Vec<_>>();
+    assert_eq!(count(" w:display=\"firstPage\""), [4, 0, 0]);
+    assert_eq!(count(" w:display=\"notFirstPage\""), [4, 4, 4]);
+}
+
+/// `word-watertight-sections` SC3 and `word-watertight-settings` ST3.
+#[test]
+fn hd09_the_gutter_can_be_at_the_top() {
+    let sect = section("nextPage", "").replace("w:left=\"1440\"/>", "w:left=\"1440\" w:gutter=\"1440\"/>");
+    let text = |settings: &str| {
+        let part = ("settings.xml", "settings", format!("<w:settings>{settings}</w:settings>"));
+        let first = body(&lay(&open_with(&[part], &(p("", "text") + &sect)))).remove(0);
+        (first.left, first.top)
+    };
+    assert_eq!(text(""), (144.0, 72.0));
+    assert_eq!(text("<w:gutterAtTop/>"), (72.0, 144.0));
+    // Pages that are bound at the side have it there.
+    assert_eq!(text("<w:mirrorMargins/><w:gutterAtTop/>"), (144.0, 72.0));
+}
+
+/// The numbers of the pages, up to the empty one at the end, when section B begins on the page of section A and counts from `start`. All
+/// numbers are from `word-watertight-sections` SC2 and `word-watertight-pages` PG2.
+fn numbers(a: usize, b: usize, start: &str, then: &str) -> Vec<i32> {
+    let text = |n: usize| (0..n).map(|n| p("", &format!("{n}"))).collect::<String>();
+    let from = format!("<w:pgNumType w:start=\"{start}\"/>");
+    let (first, second) = (section("nextPage", ""), section("continuous", &from));
+    let l = lay(&open(&format!("{}{first}{}{second}{then}", text(a), text(b))));
+    l.pages[..l.pages.len() - 1].iter().map(|p| p.number).collect()
+}
+
+#[test]
+fn hd05_a_count_that_begins_on_a_page_of_another_section_goes_on_after_it() {
+    assert_eq!(numbers(20, 110, "7", ""), [1, 8, 9]);
+    assert_eq!(numbers(20, 60, "1", ""), [1, 2]);
+    // Nothing of the section fits on the page before.
+    assert_eq!(numbers(60, 80, "7", ""), [1, 7, 8]);
+    // A section without a count of its own goes on with the one before it, and the last new count wins.
+    let more = |kind: &str, start: &str| p("", "more") + &section(kind, start);
+    assert_eq!(numbers(20, 5, "7", &more("nextPage", "")), [1, 8]);
+    let (long, from) = ((0..60).map(|_| p("", "c")).collect::<String>(), "<w:pgNumType w:start=\"20\"/>");
+    assert_eq!(numbers(20, 5, "7", &(long.clone() + &section("continuous", ""))), [1, 8]);
+    assert_eq!(numbers(20, 5, "7", &(long + &section("continuous", from))), [1, 21]);
+}
+
+/// `word-rules2` Q7c: a paragraph over columns of different widths is as low as it can be.
+#[test]
+fn sc02_columns_of_different_widths_end_level_too() {
+    let cols =
+        "<w:cols w:num=\"2\" w:equalWidth=\"0\"><w:col w:w=\"2000\" w:space=\"720\"/><w:col w:w=\"6306\"/></w:cols>";
+    let text = p("", &format!("{LONG} {LONG} {LONG} {LONG}"));
+    let l = body(&lay(&open(&format!("{text}{}{}", section("continuous", cols), section("continuous", "")))));
+    let count = |left: bool| l.iter().filter(|s| (s.left < 200.0) == left && !s.text.is_empty()).count();
+    assert!(count(true).abs_diff(count(false)) <= 1, "{} and {} lines", count(true), count(false));
+}
+
+/// Columns that the file gives no width at all must not stop anything.
+#[test]
+fn columns_without_any_width_still_show_their_text() {
+    let cols = "<w:cols w:num=\"2\" w:equalWidth=\"0\"><w:col w:w=\"0\" w:space=\"0\"/><w:col w:w=\"0\"/></w:cols>";
+    for kind in ["continuous", "nextPage"] {
+        let l = body(&lay(&open(&format!("{}{}{}", p("", "one two"), section(kind, cols), section("continuous", "")))));
+        let text: String = l.iter().map(|s| s.text.as_str()).collect();
+        assert!(text.contains("one") && l.iter().all(|s| s.left.is_finite() && s.top.is_finite()), "{text}");
+    }
+}
+
+/// What is known of Word, though SC-12 has not been measured there: columns without text have no line beside
+/// them.
+#[test]
+fn sc12_a_line_stands_between_columns_with_text() {
+    let lines = |n: usize| {
+        let text: String = (0..n).map(|n| p("", &format!("{n}"))).collect();
+        let cols = "<w:cols w:num=\"3\" w:space=\"720\" w:sep=\"1\"/>";
+        let l = lay(&open(&(text + &section("nextPage", cols))));
+        frame(&l, 0).iter().map(|r| ((r[0] + r[2]) / 2.0).round() as i32).collect::<Vec<_>>()
+    };
+    assert!(lines(20).is_empty());
+    assert_eq!(lines(80), [216]);
+    assert_eq!(lines(140), [216, 379]);
+}
+
 #[test]
 fn clicks_find_the_place_the_caret_is_drawn_at() {
     let arabic = "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>שלום עולם</w:t></w:r></w:p>";
@@ -1095,6 +1422,22 @@ fn pages_after_a_change_are_taken_over_when_they_begin_as_before() {
     assert_eq!(lines(&after), lines(&lay(&d)));
     // Nothing is left to do when nothing changed.
     assert!(kept(&after, &e.layout(d.snapshot())).iter().all(|s| *s));
+
+    // One paragraph more moves the others along, in this section and in the next one. A block of the body can
+    // hold several paragraphs.
+    let chapters = |from: usize| {
+        let all = |n: std::ops::Range<usize>| n.map(chapter).collect::<String>();
+        format!("<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>{}", all(from..from + 5), all(from + 5..from + 6))
+    };
+    let mut d = open(&(chapters(0) + &section("nextPage", "") + &chapters(6) + &section("nextPage", "")));
+    let mut e = engine();
+    let before = e.layout(d.snapshot());
+    let id = d.snapshot().body().paras()[31 * 5 + 2].id;
+    d.edit(None, |e| e.split(Pos { para: id, at: 0 }).map(|_| None)).unwrap();
+    let after = e.layout(d.snapshot());
+    let same = kept(&before, &after);
+    assert!(same.iter().filter(|s| !**s).count() <= 2, "only one chapter is new: {same:?}");
+    assert_eq!(lines(&after), lines(&lay(&d)));
 }
 
 #[test]

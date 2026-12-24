@@ -1,5 +1,5 @@
-//! The rulers above and beside the pages: the margins of the page with the caret, and the indents and tab
-//! stops of the paragraph there. All of it can be pulled with the mouse. Everything here is in the
+//! The rulers above and beside the pages: the margins and columns of the page with the caret, and the
+//! indents and tab stops of the paragraph there. All of it can be pulled with the mouse. Everything here is in the
 //! dialogs for paragraphs and pages too, where it can be done with the keyboard.
 use crate::{
     act::{Act, Do},
@@ -114,7 +114,11 @@ impl Rulers {
             _ if foot && near(Grip::Hanging, NEAR + 1.0) => Some(Grip::Hanging),
             _ if foot && near(Grip::Right, NEAR + 1.0) => Some(Grip::Right),
             _ if stop.is_some() => stop.map(Grip::Stop),
-            _ => [Side::Left, Side::Right].map(Grip::Margin).into_iter().find(|g| near(*g, NEAR)),
+            _ => {
+                let margins = [Side::Left, Side::Right].map(Grip::Margin);
+                let gaps = (0..r.gaps.len()).flat_map(|n| [false, true].map(|end| Grip::Gap(n, end)));
+                margins.into_iter().chain(gaps).find(|g| near(*g, NEAR))
+            }
         }
     }
 
@@ -143,6 +147,7 @@ impl Rulers {
             self.drag = None;
             let act = match grip {
                 Grip::Margin(_) => Act::PageSetup(0),
+                Grip::Gap(..) => Act::MoreColumns,
                 Grip::Stop(_) => Act::TabStops,
                 _ => Act::Paragraph,
             };
@@ -209,13 +214,14 @@ impl Rulers {
             Grip::Margin(Side::Right) => r.paper.0,
             Grip::Margin(Side::Bottom) => r.paper.1,
             Grip::Right => r.place(r.area.1 - r.area.0),
+            Grip::Gap(n, end) => r.at(Grip::Gap(n, !end)),
             _ => r.place(0.0),
         };
         if free {
             return to;
         }
         // The margin catches what comes near, wherever the steps are.
-        let edge = if matches!(grip, Grip::Margin(_)) { zero } else { r.place(r.area.1 - r.area.0) };
+        let edge = if matches!(grip, Grip::Margin(_) | Grip::Gap(..)) { zero } else { r.place(r.area.1 - r.area.0) };
         if (edge - to).abs() * self.desk.read(cx).factor() < 3.0 {
             return r.allowed(grip, edge);
         }
@@ -230,7 +236,7 @@ impl Rulers {
         {
             let style = match grip {
                 Some(Grip::Margin(Side::Top | Side::Bottom)) => CursorStyle::ResizeRow,
-                Some(Grip::Margin(_)) => CursorStyle::ResizeColumn,
+                Some(Grip::Margin(_) | Grip::Gap(..)) => CursorStyle::ResizeColumn,
                 _ => CursorStyle::Arrow,
             };
             w.set_cursor_style(style, hit);
@@ -273,6 +279,13 @@ impl Rulers {
         let whole = Bounds::from_corners(point(x(0.0), top), point(x(r.paper.0), foot));
         let inside = Bounds::from_corners(point(sides[0], top), point(sides[1], foot));
         band(whole, inside, w);
+        let gaps = match self.drag.as_ref().filter(|d| d.moved) {
+            Some(d) => r.gaps_with(d.grip, d.to),
+            None => r.gaps.clone(),
+        };
+        for (from, to) in gaps {
+            w.paint_quad(fill(Bounds::from_corners(point(x(from), top), point(x(to), foot)), theme().press));
+        }
         let zero = r.place(0.0);
         let measure = Measure::with(paper(cx));
         for (v, mark) in marks(-zero, r.paper.0 - zero, k / ratio(), measure) {
@@ -362,6 +375,10 @@ impl Rulers {
             Grip::Margin(Side::Right) => format!("Right Margin {}", write(r.paper.0 - d.to)),
             Grip::Margin(Side::Top) => format!("Top Margin {}", write(d.to)),
             Grip::Margin(Side::Bottom) => format!("Bottom Margin {}", write(r.paper.1 - d.to)),
+            Grip::Gap(n, _) => {
+                let space = r.gaps_with(d.grip, d.to).get(n).map_or(0.0, |g| g.1 - g.0);
+                format!("Column Spacing {}", write(space))
+            }
             Grip::First => format!("First Line {}", write(r.from(d.to))),
             Grip::Hanging => format!("Hanging {}", write(r.from(d.to))),
             Grip::Left => format!("Left Indent {}", write(r.from(d.to))),

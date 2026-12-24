@@ -420,13 +420,33 @@ impl Document {
     /// Adds a header, a footer or another part with text of its own. Returns the link to it from the
     /// body and its first block. Like a picture, it stays when its use is undone.
     pub(crate) fn add_story(&mut self, kind: &str, root: &str, body: &str) -> Result<(String, NodeId)> {
-        let frame = &self.stories[0].file.frame;
-        let folder = frame.part.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
-        let head = crate::xml::root_like(root, &frame.head);
+        let head = crate::xml::root_like(root, &self.stories[0].file.frame.head);
         let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{head}{body}</{root}>");
+        self.add_part_of_text(kind, xml, None)
+    }
+
+    /// Adds a copy of a header or footer as it is now, with all that it links to. Of the marks that a
+    /// document has only once, such as the names of paragraphs, it has none.
+    pub(crate) fn copy_story(&mut self, part: &str, kind: &str) -> Result<(String, NodeId)> {
+        let gone = || Error::Edit("that header or footer no longer exists".into());
+        let file = self.stories.iter().find(|s| s.file.frame.part == part).ok_or_else(gone)?.file.clone();
+        let story = self.snapshot.story(part).ok_or_else(gone)?;
+        let mut xml = file.frame.head.clone();
+        crate::clip::copies(&story.blocks).iter().for_each(|b| store::write_block(b, &|_| None, &mut xml));
+        xml.push_str(&file.frame.tail);
+        self.add_part_of_text(kind, xml, Some(part))
+    }
+
+    /// Adds a part and reads it. It links to the same things as the part `like`.
+    fn add_part_of_text(&mut self, kind: &str, xml: String, like: Option<&str>) -> Result<(String, NodeId)> {
+        let main = self.stories[0].file.frame.part.clone();
+        let folder = main.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
         let kind_of = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
         let part = self.package.add_part(&format!("{folder}{kind}"), "xml", &kind_of, xml.into_bytes())?;
-        let rel = self.package.add_rel(&self.stories[0].file.frame.part, kind, &part, false)?;
+        if let Some(like) = like {
+            self.package.copy_rels(like, &part);
+        }
+        let rel = self.package.add_rel(&main, kind, &part, false)?;
         let new = read_story(&self.package, &self.store, &part, None, self.stories.len(), &mut self.ids)?;
         let first = *new.file.roots.first().ok_or_else(|| Error::Edit("this part would be empty".into()))?;
         self.stories.push(new);
@@ -485,6 +505,12 @@ impl Document {
             }
         }
         self.commit()
+    }
+
+    /// One definition as it is right now.
+    pub(crate) fn entry(&self, sheet: &str, key: &str) -> Option<String> {
+        let map = &self.sheets[SHEETS.iter().position(|s| *s == sheet).expect("sheet names are fixed")].map;
+        Some(map.get(key)?.into_value().ok()?.into_string().ok()?.to_string())
     }
 
     /// Replaces, adds or (with `None`) removes one definition, such as a style.

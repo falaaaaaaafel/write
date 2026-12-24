@@ -204,6 +204,13 @@ impl Package {
         })
     }
 
+    /// Gives a part the links of another one in the same folder.
+    pub(crate) fn copy_rels(&mut self, from: &str, to: &str) {
+        if let Some(rels) = self.get(&rels_name(from)).cloned() {
+            self.set(&rels_name(to), rels);
+        }
+    }
+
     /// Adds a part under a free name such as `word/media/image3.png` and declares its type.
     pub fn add_part(&mut self, stem: &str, ext: &str, content_type: &str, data: Vec<u8>) -> Result<String> {
         let name =

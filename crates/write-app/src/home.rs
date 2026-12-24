@@ -650,7 +650,9 @@ impl Shell {
             | Drop::PenWidth
             | Drop::PenColor
             | Drop::Borders => self.table_items(of, s, cx),
-            Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size => self.page_items(of, s, cx),
+            Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size | Drop::Columns | Drop::Breaks => {
+                self.page_items(of, s, cx)
+            }
             Drop::Spacing => {
                 let now = look.para(|p| p.line);
                 let rows = [1.0, 1.15, 1.5, 2.0, 2.5, 3.0].map(|n: f32| {

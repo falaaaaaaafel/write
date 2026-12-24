@@ -1,14 +1,15 @@
 //! The pages as small pictures, grouped by section.
 use crate::{
+    act::{Act, Do},
     desk::Desk,
-    kit::{scroll_bar, strong, tile},
+    kit::{icon, press, scroll_bar, strong, tile},
     paint::View,
     size::{px, ratio, usual},
     theme::{Tint, on_page, theme},
 };
 use gpui::{
-    AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable, KeyDownEvent, Render, Role, ScrollDelta,
-    ScrollEvent, SharedString, Subscription, Window, canvas, div, fill, prelude::*,
+    AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Render, Role,
+    ScrollDelta, ScrollEvent, SharedString, Subscription, Window, canvas, div, fill, prelude::*,
 };
 use std::{ops::Range, sync::Arc};
 use write_doc::model::IdMap;
@@ -194,24 +195,48 @@ impl Nav {
                     (_, true) => format!("{}, landscape", many(section, last)).into(),
                     _ => many(section, last).into(),
                 };
-                let head =
-                    strong(div()).flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(t.text).child(name);
+                let head = strong(div())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(t.text)
+                    .child(name.clone());
                 let columns = layout.sections.iter().take(last + 1).skip(section).any(|s| s.columns.len() > 1);
                 let sign = match (wide, columns) {
                     (true, _) => "rectangle",
                     (_, true) => "columns",
                     _ => "file",
                 };
+                let menu = Act::SectionMenu(section, last);
+                let options = SharedString::from(format!("Section {} Options", section + 1));
+                let options = press(("options", section), options, menu.clone(), true)
+                    .flex_none()
+                    .size(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .hover(|s| s.bg(theme().hover))
+                    .child(icon("dots-three", 18.0, t.text));
                 let bar = div()
+                    .id(("section", section))
+                    .debug_selector(|| format!("{name} in the pane"))
+                    .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                        cx.stop_propagation();
+                        w.dispatch_action(Box::new(Do(menu.clone())), cx);
+                    })
                     .flex_1()
-                    .px(px(10.0))
+                    .pl(px(10.0))
+                    .pr(px(5.0))
                     .flex()
                     .items_center()
                     .gap(px(7.0))
                     .bg(t.soft)
                     .rounded_t(px(14.0))
                     .child(tile(sign, t.strong, 20.0))
-                    .child(head);
+                    .child(head)
+                    .child(options);
                 div().size_full().flex().flex_col().when(i > 0, |d| d.pt(px(APART))).child(bar).into_any_element()
             }
             Row::Pages(section, pages, end) => {

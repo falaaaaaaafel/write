@@ -27,7 +27,7 @@ fn every_blank_has_its_sign() {
     assert_eq!(signs(&s, 0), [vec![Space, FixedSpace, Tab, LineBreak], vec![Hyphen, Space, Paragraph]]);
     assert_eq!(signs(&s, 1), [[Paragraph]]);
     assert_eq!(signs(&s, 2), [[PageBreak, Paragraph]]);
-    assert_eq!(signs(&s, 3), [[ColumnBreak, Paragraph]]);
+    assert_eq!(signs(&s, 3), [[ColumnBreak], [Paragraph]]);
     // Each stands where its character is.
     let b = s.layout().shown(s.snapshot().body().paras()[0].id).unwrap();
     let all = b.signs(0);

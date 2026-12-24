@@ -21,7 +21,7 @@ Tanggal riset: 23 Desember 2026. Dokumen ini punya dua bagian: **Bagian A** beri
 | **U** | Saya ukur sendiri di sini |
 | **?** | Tidak diketahui atau sumber saling bertentangan |
 
-Ada 234 aturan ber-ID di Bagian A. Yang statusnya "D" saja (77 aturan) paling perlu diuji ulang sebelum dianggap pasti.
+Ada 242 aturan ber-ID di Bagian A. Yang statusnya "D" saja (82 aturan) paling perlu diuji ulang sebelum dianggap pasti.
 
 Bila S dan M berbeda, **ikuti M**: tujuannya cocok dengan Word, bukan dengan standar.
 
@@ -38,6 +38,7 @@ Bila S dan M berbeda, **ikuti M**: tujuannya cocok dengan Word, bukan dengan sta
 | `DX` | Kode dan catatan `sverrejb/docxide-pdf` @a4f7f499b71e, diuji pengembangnya terhadap PDF Word (terutama ekspor daring dari Word Mac) |
 | `DL` | Kode dan catatan uji `dolanmiu/docx` @718264c758f1, folder `scripts/layout-probes`; kode seperti "P1", "Q6b" adalah nama uji di sana. Word 16 Mac desktop |
 | `LO` | Kode sumber LibreOffice @b45288a16f14 |
+| `D4` | Catatan ukur garis tepi halaman `plutext/docx4j` (CR-101), diukur pengembangnya di Word; kode seperti "wpb06" adalah nama berkas ujinya |
 
 Keterbatasan sumber: edisi spesifikasi yang bisa saya buka adalah edisi lama, dari salinan GitHub, karena learn.microsoft.com dan ecma-international.org diblokir jaringan kerja saya. **Sebelum sebuah aturan M dikunci menjadi uji, cocokkan dulu dengan edisi terbaru.** Klon LibreOffice hanya satu commit, jadi pesan commit tidak terbaca; yang dipakai adalah komentar di kode. Rincian ada di B.8.
 
@@ -122,7 +123,7 @@ Yang sering salah dibaca: 3.370 dari 4.176 dokumen dalam pul saya memuat elemen 
 
 | ID | Masukan | Hasil yang diharapkan | Sumber | Status |
 |---|---|---|---|---|
-| SP-01 | `after=240` diikuti `before=80` | 12 pt: diambil yang terbesar, tidak dijumlahkan. | P1 §17.3.1.33 | S |
+| SP-01 | `after=240` diikuti `before=80` | 12 pt: diambil yang terbesar, tidak dijumlahkan. Tepatnya: `after` paragraf atas, ditambah selisihnya bila `before` paragraf bawah lebih besar. | P1 §17.3.1.33 | S |
 | SP-02 | Gaya sama; paragraf 1 `after=200` + `contextualSpacing`; paragraf 2 `before=240` tanpa itu | 2 pt. Yang dibuang hanya bagian milik paragraf ber-`contextualSpacing`. LibreOffice memberi hasil lain pada kasus serupa (200/400: Word 200, LibreOffice 400). | P1 §17.3.1.9; DL P1, Q1 | S, D |
 | SP-03 | `beforeLines` dan `before` sama-sama ada | `beforeLines` menang. `beforeAutospacing` mengalahkan keduanya. | P1 §17.3.1.33 | S |
 | SP-04 | `beforeAutospacing`/`afterAutospacing` menyala | 14 pt. Nol di atas paragraf pertama dokumen, sel, atau kepala halaman; nol di bawah paragraf terakhir sel; nol antara dua paragraf daftar yang sama. | DL TX6a–c, LI12, A0, A1, A3 | D |
@@ -132,7 +133,7 @@ Yang sering salah dibaca: 3.370 dari 4.176 dokumen dalam pul saya memuat elemen 
 | SP-08 | Mode <15; `pageBreakBefore`, `before` 48 pt, paragraf sebelumnya `after` 24 pt | Tersisa 24 pt (48 bila `after` sebelumnya 0). | DX | D |
 | SP-09 | Paragraf pertama bagian baru `before=1440`; paragraf kosong penutup bagian lama `after=200` | 1240 tw di puncak halaman baru. | DL Q2c, U7a | D |
 | SP-10 | `<w:br w:type="page"/>` tepat di puncak halaman | Selalu maju, jadi bisa menghasilkan halaman kosong. `pageBreakBefore` di puncak halaman tidak menambah halaman. | DX | D |
-| SP-11 | Pemisah halaman di akhir paragraf tanpa teks sesudahnya | Tanda paragraf tetap di halaman lama, kecuali `splitPgBreakAndParaMark` menyala. | P4 §14.7.3.38 | S |
+| SP-11 | Pemisah halaman di akhir paragraf tanpa teks sesudahnya | Tanda paragraf tetap di halaman lama, kecuali `splitPgBreakAndParaMark` menyala. Pemisah kolom berbeda (SC-11). | P4 §14.7.3.38 | S |
 | SP-12 | Dua paragraf berbingkai sama | Bingkai menyatu bila keempat garis dan indentasinya sama; `between` boleh berbeda, dan yang dipakai milik paragraf atas. Di sambungannya garis atas dan bawah tidak digambar; bila ada `between`, garis itu digambar di sana dan menempati tebalnya ditambah `space`-nya. Ruang bingkai bawah baris terakhir harus ikut muat di halaman. | P1 §17.3.1; DL TX5, B4a; PDF Word (`run-borders`, kelompok `cases`) | S, D, U |
 
 ## A.4 Pemisahan baris, perataan, tab, pemenggalan, kerning
@@ -213,22 +214,35 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 |---|---|---|---|---|
 | SC-01 | `w:type` tidak ada | `nextPage`. | P1 §17.6.22 | S |
 | SC-02 | Dua kolom diikuti bagian `continuous` | Kolom bagian sebelumnya diratakan ke tinggi terkecil yang muat. `noColumnBalance` mematikannya. | P4 §14.7.3.27; DL W1–W9 | S, D |
-| SC-03 | SC-02 dengan pemisah kolom eksplisit di dalamnya | Tidak diratakan. | DL S1–S7, C1–C2 | D |
+| SC-03 | SC-02 dengan pemisah kolom eksplisit di dalamnya | Tidak diratakan di halaman yang memuat pemisah itu; halaman sesudahnya diratakan lagi. | DL S1–S7, C1–C2 | D |
 | SC-04 | Bagian dua kolom sepanjang 2,5 halaman, lalu `continuous` | Hanya halaman terakhir yang diratakan. | DX | D |
-| SC-05 | `type=nextColumn` | Lanjut ke kolom berikut hanya bila jumlah kolom sama dan masih ada kolom tersisa; selain itu ke halaman baru. LibreOffice memperlakukannya sebagai halaman baru untuk semua dokumen mode ≥15. | DL Q5a–d, N1–N6; LO | D |
+| SC-05 | `type=nextColumn` | Lanjut ke kolom berikut hanya bila jumlah kolom sama dan masih ada kolom tersisa; selain itu ke halaman baru. Di halaman bersama itu letak dan lebar kolom tetap milik bagian lama; kolom bagian baru berlaku mulai halaman berikutnya. `before` paragraf pertamanya berlaku seperti di awal bagian (SP-09), dan `pgNumType start`-nya tidak dipakai. LibreOffice memperlakukannya sebagai halaman baru untuk semua dokumen mode ≥15. | DL Q5a–d, N1–N6, CS1, SC1; LO | D |
 | SC-06 | `type=oddPage` atau `evenPage` yang jatuh di sisi salah, atau penomoran yang diulang | Satu halaman kosong disisipkan: ikut dihitung, tanpa kepala dan kaki halaman. Penomoran yang diulang (`pgNumType start`) hanya memicunya bila dokumen memakai `evenAndOddHeaders` atau `mirrorMargins`; dua halaman berurutan lalu tidak pernah di sisi yang sama. | PDF Word; P1 §17.18.77; DL H3 | U, S |
 | SC-07 | `cols num=3`, `equalWidth` tidak ada | Tiga kolom sama lebar; rentang 1–45. `equalWidth=0` harus disertai `w:col` sebanyak `num`. | P1 §17.6.4; OI §2.1.211 | S, M |
 | SC-08 | Bagian `continuous` dengan orientasi atau ukuran kertas lain | Mulai di halaman baru. | LO | D |
 | SC-09 | Paragraf kosong yang hanya memuat `sectPr` | Tingginya nol, kecuali ia satu-satunya isi bagian. Setelah tabel di mode 15 barisnya tetap ada. | DX; DL S1–S7, H8 | D |
+| SC-10 | Bagian `continuous`: paragraf teks terakhir `after=120`, paragraf kosong penutup, lalu paragraf pertama `before=240` | 18 pt: di sini `after` dan `before` dijumlahkan, dan yang mengurangi `before` hanya `after` milik paragraf penutup. Tiap kolom berakhir di bawah `after` paragraf terakhirnya; bagian baru mulai di bawah yang terendah, dan semua kolomnya mulai sejajar. `contextualSpacing` tetap berlaku antara dua paragraf bergaya sama. | DL S1–S7, W2a–b, W5; DX (`continuous-context`) | D |
+| SC-11 | Pemisah kolom di akhir paragraf tanpa teks sesudahnya | Tanda paragrafnya pindah ke kolom berikut dan menempati satu baris di sana (bandingkan SP-11). | DL W1a–b, C1–C2 | D |
+| SC-12 | `cols sep=1`, teks tidak sampai ke kolom terakhir | Garis hanya digambar di antara kolom yang berisi teks, setinggi kolom terpanjang. | perilaku Word yang umum diketahui, belum diukur | — |
 | HD-01 | Bagian 2 tidak punya `headerReference` jenis tertentu | Mewarisi dari bagian sebelumnya untuk jenis yang sama. Pada bagian pertama: kosong. | P1 §17.10; OI §2.1.292–297 | S, M |
 | HD-02 | `titlePg` menyala, tanpa header `first` | Bagian pertama dokumen: kepala kosong. Bagian lain: memakai header `first` milik bagian sebelumnya (standar menulis kosong). | P1 §17.10.6; OI §2.1.297 | S, M |
 | HD-03 | `evenAndOddHeaders` tidak ada, header `even` tersedia | Header `even` tidak dipakai. | P1 §17.10.1 | S |
 | HD-03b | Halaman pertama bagian dengan `pgNumType start=2` dan `evenAndOddHeaders` | Memakai header `even`: Word menentukan ganjil/genap dari nomor awal bagian, bukan urutan halaman. | OI §2.1.292(a) | M |
 | HD-04 | Header lebih tinggi dari margin atas, atau footer lebih tinggi dari margin bawah | Isi halaman terdorong ke bawah, atau berakhir lebih atas. Margin negatif berarti mutlak: isi tidak terdorong. Teks juga menghindari objek mengambang yang tertambat di header dan footer, di tempat objek itu digambar. | P1 §17.6.11 | S |
-| HD-05 | `pgNumType start=1` pada bagian `continuous` di tengah halaman | Halaman itu memakai nomor lama; nomor baru berlaku mulai halaman berikutnya. | DL PG2, SC2 | D |
+| HD-05 | `pgNumType start=1` pada bagian `continuous` di tengah halaman | Halaman itu memakai nomor lama; tetapi terhitung sebagai halaman pertama hitungan baru: halaman berikutnya bernomor `start` + 1. Bila tidak ada isi bagian itu yang muat di halaman tersebut, halaman berikutnya bernomor `start`. | DL PG2, SC2 | D |
 | HD-06 | `pgNumType` tanpa `fmt` | Desimal. `chapSep` bawaan tanda hubung. | P1 §17.6.12 | S |
 | HD-07 | `lnNumType start=3` | Nilai berarti jumlah baris yang dilewati, bukan nomor awal. | OI §2.1.213 | M |
 | HD-08 | Bingkai (`framePr`) atau tabel mengambang di header atau footer | Tidak menambah tinggi header atau footer; teks di sampingnya yang mengalah. Kecuali bingkai dengan `yAlign="inline"`, yang ditata seperti paragraf biasa. Tabel sesudah bingkai yang menempel pada teks header turun ke bawah bingkai yang paling rendah. | PDF Word (12 dokumen nyata) | U |
+| HD-09 | `gutterAtTop` | Ruang jilid ditambahkan di atas teks, bukan di kiri. Jarak header dari tepi tidak berubah. Diabaikan bila `mirrorMargins` menyala. | DL SC3, ST3; P1 §17.15.1.49 | D, S |
+
+Garis tepi halaman diukur di Word oleh proyek docx4j (CR-101, 79 berkas uji); berkasnya dipakai lagi di uji kami.
+
+| ID | Masukan | Hasil yang diharapkan | Sumber | Status |
+|---|---|---|---|---|
+| PB-01 | `pgBorders`, `offsetFrom` `text` (bawaan) atau `page` | Dari teks: tepi dalam garis berjarak `space` dari teks. Dari kertas: tepi luarnya berjarak `space` dari tepi kertas. Sisi yang tidak punya garis di sebelahnya berlanjut sampai batas teks, atau sampai tepi kertas. | D4 wpb01–05, wpb10, wpd53–56 | D |
+| PB-02 | `offsetFrom=text`, halaman punya header atau footer | Garis atas dan bawah diukur dari jarak header dan footer, bukan dari margin, kecuali `bordersDoNotSurroundHeader` atau `…Footer` menyala; masing-masing hanya berlaku untuk sisinya. Halaman pertama tanpa header sendiri tidak mengelilingi apa pun. | D4 wpb08–09, wpd44–47, wpd61 | D |
+| PB-03 | `display=firstPage` atau `notFirstPage`; `zOrder` | Hanya halaman pertama bagian, atau semua kecuali itu. Garis digambar di atas teks, kecuali `zOrder=back`. | D4 wpb06–07, wpb12 | D |
+| PB-04 | Dua bagian berbagi halaman | Seluruh halaman memakai garis dan margin bagian yang membuka halaman itu. Bagian yang mulai di tengahnya menganggap halaman itu halaman pertamanya, jadi `firstPage`-nya tidak pernah tampak. | D4 wpc01–09 | D |
 
 ## A.8 Tabel
 

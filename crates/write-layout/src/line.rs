@@ -153,7 +153,10 @@ pub fn break_lines(
         }
         let end = at;
         let last = end == s.clusters.len();
-        let marked = last && force != Some(Force::Line);
+        // What comes after such a break is a line of its own, even when there is nothing (SC-11). A page
+        // break keeps the end of the paragraph with it (SP-11).
+        let parts = matches!(force, Some(Force::Line | Force::Column));
+        let marked = last && !parts;
         let (height, base, need) = b.height(from..end, marked);
         let begin = s.clusters.get(from.max(s.label)).map_or(s.len, |c| c.at);
         let stop = if last { s.len } else { s.clusters[end].at };
@@ -162,8 +165,7 @@ pub fn break_lines(
         y = top + height;
         from = end;
         if last {
-            // A line break at the very end leaves an empty line, a page break does not (SP-11).
-            if force == Some(Force::Line) {
+            if parts {
                 let (height, base, need) = b.height(end..end, true);
                 let limit = (r.width - f.right).max(f.left + 1.0);
                 let none = Fill { end, tabs: vec![], limit, force: None };

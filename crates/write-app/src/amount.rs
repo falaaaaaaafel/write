@@ -128,7 +128,7 @@ impl Focusable for Amount {
 impl Amount {
     /// A box for a value, which stays empty when there is not one.
     pub fn new(
-        name: &'static str,
+        name: impl Into<SharedString>,
         measure: Measure,
         range: (f32, f32),
         value: Option<f32>,
@@ -218,7 +218,8 @@ impl Amount {
     fn step(&mut self, up: bool, cx: &mut Context<Self>) {
         let now = self.measure.read(self.text(cx)).unwrap_or(0.0);
         let step = self.step.unwrap_or(self.measure.step());
-        let to = self.measure.next(step, now, up).clamp(self.range.0, self.range.1);
+        // Where there is no room for the least, there is none for the most either.
+        let to = self.measure.next(step, now, up).min(self.range.1).max(self.range.0);
         self.show(&self.measure.write(to), cx);
         cx.emit(Moved);
     }

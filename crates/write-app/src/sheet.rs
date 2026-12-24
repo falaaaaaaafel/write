@@ -1,0 +1,217 @@
+//! Small pictures of pages: their paper and margins, the columns of the text and the lines around it.
+use crate::{
+    paint::{hair, stroke},
+    size::{px, usual},
+    theme::{on_page, page_color, theme},
+};
+use gpui::{AnyElement, Bounds, Pixels, Window, canvas, div, fill, point, prelude::*, size};
+use write_doc::format::{Align, Border, Edges, LineStyle, VAlign};
+use write_layout::section::Section;
+
+/// The paper of pictures that are not about a page of the document.
+pub const A4: (f32, f32) = (595.3, 841.9);
+
+/// A page as a small picture.
+#[derive(Clone, Debug)]
+pub struct Sheet {
+    pub size: (f32, f32),
+    pub margins: Edges<f32>,
+    pub gutter: f32,
+    /// The binding is above the text and not beside it.
+    pub gutter_at_top: bool,
+    /// The width of each column and the space after it. Without any, there is one as wide as the page.
+    pub columns: Vec<(f32, f32)>,
+    /// A line between the columns.
+    pub rule: bool,
+    /// Where text is that does not fill the page. Without it, it does.
+    pub spot: Option<VAlign>,
+    /// Lines around the page, and whether they are measured from the text.
+    pub lines: Edges<Option<Border>>,
+    pub from_text: bool,
+    /// A page number: at the bottom or the top, and on which side.
+    pub number: Option<(bool, Align)>,
+}
+
+impl Sheet {
+    pub fn new(size: (f32, f32), margins: Edges<f32>) -> Sheet {
+        Sheet {
+            size,
+            margins,
+            gutter: 0.0,
+            gutter_at_top: false,
+            columns: vec![],
+            rule: false,
+            spot: None,
+            lines: Edges::default(),
+            from_text: false,
+            number: None,
+        }
+    }
+
+    /// A page with margins as most have them.
+    pub fn plain() -> Sheet {
+        Sheet::new(A4, Edges { top: 72.0, bottom: 72.0, left: 72.0, right: 72.0 })
+    }
+
+    /// The first page of a section.
+    pub fn of(s: &Section) -> Sheet {
+        Sheet {
+            gutter: s.gutter,
+            gutter_at_top: s.gutter_at_top,
+            columns: s.columns.clone(),
+            rule: s.rule,
+            spot: Some(s.valign).filter(|v| *v != VAlign::Top),
+            lines: s.borders.lines,
+            from_text: s.borders.from_text,
+            ..Sheet::new(s.size, s.margins)
+        }
+    }
+
+    /// Draws the page as large as there is room for.
+    pub fn draw(&self, b: Bounds<Pixels>, w: &mut Window) {
+        let t = on_page();
+        let k = (usual(b.size.width) / self.size.0).min(usual(b.size.height) / self.size.1);
+        let (wide, high) = (self.size.0 * k, self.size.1 * k);
+        let corner = b.center() - point(px(wide / 2.0), px(high / 2.0));
+        let at = |x: f32, y: f32| corner + point(px(x * k), px(y * k));
+        let area = |x: f32, y: f32, w: f32, h: f32| Bounds::new(at(x, y), size(px(w * k), px(h * k)));
+        let sheet = area(0.0, 0.0, self.size.0, self.size.1);
+        w.paint_quad(fill(sheet, t.box_edge).corner_radii(px(3.0)));
+        w.paint_quad(fill(sheet.inset(px(1.0)), t.paper).corner_radii(px(2.0)));
+        let m = self.margins;
+        let (mut left, mut top) = (m.left, m.top.abs());
+        if self.gutter > 0.0 {
+            let one = 1.0 / k;
+            let binding = if self.gutter_at_top {
+                area(one, one, self.size.0 - 2.0 * one, self.gutter)
+            } else {
+                area(one, one, self.gutter, self.size.1 - 2.0 * one)
+            };
+            w.paint_quad(fill(binding, t.chosen));
+            *if self.gutter_at_top { &mut top } else { &mut left } += self.gutter;
+        }
+        let (inner, tall) = (self.size.0 - left - m.right, self.size.1 - top - m.bottom.abs());
+        if inner <= 0.0 || tall <= 0.0 {
+            return;
+        }
+        let body = area(left, top, inner, tall);
+        let own = [(inner, 0.0)];
+        let columns = if self.columns.is_empty() { &own[..] } else { &self.columns };
+        let mut x = left;
+        for (n, (column, space)) in columns.iter().enumerate() {
+            let last = n + 1 == columns.len();
+            let part = area(x, top, *column, tall);
+            w.paint_quad(fill(part, t.accent.opacity(0.07)));
+            self.text(part, usual(b.size.height), n * 2, w);
+            if self.rule && !last {
+                let line = area(x + column + space / 2.0, top, 0.0, tall);
+                w.paint_quad(fill(line.dilate(px(0.5)), t.accent));
+            }
+            x += column + space;
+        }
+        self.draw_lines(sheet, body, k, w);
+        if let Some((bottom, align)) = self.number {
+            let long = body.size.width * 0.16;
+            let x = match align {
+                Align::Center => (body.size.width - long) / 2.0,
+                Align::Right => body.size.width - long,
+                _ => px(0.0),
+            };
+            let bar = (usual(b.size.height) / 60.0).clamp(1.2, 3.5);
+            let thick = px(bar * 2.2);
+            let y = if bottom {
+                (body.bottom() + sheet.bottom() - thick) / 2.0
+            } else {
+                (sheet.top() + body.top() - thick) / 2.0
+            };
+            let mark = Bounds::new(point(body.left() + x, y), size(long, thick));
+            w.paint_quad(fill(mark, t.rose).corner_radii(px(2.0)));
+        }
+    }
+
+    /// Text as bars: a paragraph of four lines, and then another one.
+    fn text(&self, b: Bounds<Pixels>, all: f32, first: usize, w: &mut Window) {
+        let high = usual(b.size.height);
+        let (bar, pitch) = ((all / 60.0).clamp(1.2, 3.5), (high / 13.0).clamp(3.0, 14.0));
+        let lines = (0..).map(|i| (i + first) % 4).scan(0.0, |y: &mut f32, i| {
+            let at = *y;
+            *y += if i == 3 { pitch * 1.5 } else { pitch };
+            Some((at, i))
+        });
+        let room = if self.spot.is_some() { high * 0.45 } else { high - pitch * 0.4 };
+        let lines: Vec<_> = lines.take_while(|(y, _)| y + bar <= room).collect();
+        let taken = lines.last().map_or(0.0, |(y, _)| y + bar);
+        let from = match self.spot {
+            Some(VAlign::Center) => (high - taken) / 2.0,
+            Some(VAlign::Bottom) => high - taken,
+            _ => pitch * 0.4,
+        };
+        for (y, i) in lines {
+            let long = b.size.width * [0.98, 0.94, 1.0, 0.55][i];
+            let line = Bounds::new(b.origin + point(px(0.0), px(from + y)), size(long, px(bar)));
+            w.paint_quad(fill(line, on_page().accent.opacity(0.45)).corner_radii(px(bar / 2.0)));
+        }
+    }
+
+    /// The lines around the page. In a large picture two of them stand for a double one.
+    fn draw_lines(&self, sheet: Bounds<Pixels>, body: Bounds<Pixels>, k: f32, w: &mut Window) {
+        let l = &self.lines;
+        let large = sheet.size.height > px(150.0);
+        let least = hair(w);
+        let thick = |b: Border| px(b.width.clamp(1.0, if large { 3.0 } else { 1.6 })).max(least);
+        let from = if self.from_text { body } else { sheet };
+        let way = if self.from_text { 1.0 } else { -1.0 };
+        for turn in [1.0, -1.0] {
+            // How far out a side is.
+            let out = |b: Option<Border>| {
+                let Some(b) = b else { return px(0.0) };
+                let apart = if large && b.style == LineStyle::Double { thick(b) * turn } else { px(0.0) };
+                px(b.space * k) * way + apart
+            };
+            let (left, right) = (from.left() - out(l.left), from.right() + out(l.right));
+            let (top, bottom) = (from.top() - out(l.top), from.bottom() + out(l.bottom));
+            // The ones that lie also fill the corners.
+            let end = |b: Option<Border>| b.map_or(px(0.0), |b| thick(b) / 2.0);
+            let (a, z) = (left - end(l.left), right + end(l.right));
+            let sides = [
+                (l.top, point(a, top), point(z, top)),
+                (l.bottom, point(a, bottom), point(z, bottom)),
+                (l.left, point(left, top), point(left, bottom)),
+                (l.right, point(right, top), point(right, bottom)),
+            ];
+            let sides = sides.map(|(b, p, q)| (b.map(|b| (b, thick(b))), p, q));
+            for (line, p, q) in sides {
+                let Some((b, thick)) = line else { continue };
+                let double = b.style == LineStyle::Double;
+                if turn > 0.0 || (double && large) {
+                    let style = if double { LineStyle::Single } else { b.style };
+                    stroke(p, q, thick, style, b.color.map_or(on_page().text, page_color), w);
+                }
+            }
+        }
+    }
+
+    pub fn picture(&self, wide: f32, high: f32) -> AnyElement {
+        let sheet = self.clone();
+        canvas(|_, _, _| (), move |b, (), w, _| sheet.draw(b, w)).w(px(wide)).h(px(high)).flex_none().into_any_element()
+    }
+}
+
+/// The page as it will be, large next to what it is made of.
+pub fn preview(pages: &[Sheet]) -> AnyElement {
+    let wide = if pages.len() == 2 { 78.0 } else { 150.0 };
+    div()
+        .id("preview")
+        .role(gpui::Role::Image)
+        .aria_label("Preview of the page")
+        .h(px(262.0))
+        .flex_none()
+        .rounded(px(16.0))
+        .bg(theme().fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .children(pages.iter().map(|p| p.picture(wide, 216.0)))
+        .into_any_element()
+}

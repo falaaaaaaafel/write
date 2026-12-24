@@ -408,11 +408,11 @@ impl Editor<'_> {
         };
         let first = a.and_then(|a| a.table.paras().last().map(|p| p.id)).unwrap_or(from.para);
         let last = z.and_then(|z| z.table.paras().first().map(|p| p.id)).unwrap_or(to.para);
-        self.sweep(&story.blocks, first, last)?;
         let mut at = between.map(|para| Pos { para, at: 0 });
         if a.is_none() {
             at = Some(Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from });
         }
+        self.sweep(&story.blocks, first, last)?;
         if z.is_none() {
             let end = Pos { at: self.delete_in(to.para, 0..to.at)?, ..to };
             at = at.or(Some(end));

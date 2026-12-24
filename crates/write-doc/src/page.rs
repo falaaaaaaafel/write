@@ -2,7 +2,8 @@
 use crate::{
     Editor, Error, Result, StyleDraft,
     edit::Pos,
-    format::{Edges, Formats, twips},
+    format::{Edges, Formats, VAlign, on, twips},
+    lines::Line,
     model::{NodeId, OBJECT, Obj, ObjKind, Props},
     order,
     store::Item,
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 /// What ends a page in the middle of a section.
 pub const PAGE_BREAK: &str = "<w:br w:type=\"page\"/>";
+pub const COLUMN_BREAK: &str = "<w:br w:type=\"column\"/>";
 
 /// Which pages of a section show a header or footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,12 +32,135 @@ impl Which {
             _ => Which::Default,
         }
     }
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Which::Default => "default",
             Which::First => "first",
             Which::Even => "even",
         }
+    }
+}
+
+/// Where a section begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    NextPage,
+    Continuous,
+    NextColumn,
+    EvenPage,
+    OddPage,
+}
+
+const STARTS: [(Start, &str); 5] = [
+    (Start::NextPage, "nextPage"),
+    (Start::Continuous, "continuous"),
+    (Start::NextColumn, "nextColumn"),
+    (Start::EvenPage, "evenPage"),
+    (Start::OddPage, "oddPage"),
+];
+
+impl Start {
+    /// The kind by its name in files.
+    pub fn of(name: Option<&str>) -> Start {
+        STARTS.iter().find(|s| Some(s.1) == name).map_or(Start::NextPage, |s| s.0)
+    }
+}
+
+/// The columns of a section, in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Columns {
+    pub widths: Widths,
+    /// How wide the pages are that widths of their own were made for. On others they keep their share.
+    pub room: Option<f32>,
+    /// A line between them.
+    pub rule: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Widths {
+    /// So many of the same width with so much space between them.
+    Even(usize, f32),
+    /// The width of each, and the space after it.
+    Each(Vec<(f32, f32)>),
+}
+
+impl Widths {
+    /// What the setup of a section says.
+    pub fn of(setup: &El) -> Widths {
+        let Some(e) = setup.get("w:cols") else { return Widths::Even(1, 36.0) };
+        let n = |e: &El, a: &str| e.attr(a).and_then(twips);
+        let own = |c: &El| Some((n(c, "w:w")?, n(c, "w:space").unwrap_or(0.0)));
+        let each: Vec<_> = e.els().filter(|c| c.name == "w:col").filter_map(own).collect();
+        if matches!(e.attr("w:equalWidth"), Some("0" | "false" | "off")) && !each.is_empty() {
+            return Widths::Each(each);
+        }
+        let count = e.attr("w:num").and_then(|v| v.parse().ok()).unwrap_or(1);
+        Widths::Even(count.clamp(1, MOST_COLUMNS), n(e, "w:space").unwrap_or(36.0))
+    }
+
+    /// The width of each column and the space after it, where there is so much room for all of them.
+    pub fn over(&self, room: f32) -> Vec<(f32, f32)> {
+        match self {
+            Widths::Each(all) => all.clone(),
+            Widths::Even(n, space) => {
+                let wide = ((room - space * n.saturating_sub(1) as f32) / *n as f32).max(5.0);
+                (0..*n).map(|i| (wide, if i + 1 < *n { *space } else { 0.0 })).collect()
+            }
+        }
+    }
+}
+
+/// The most space between so many columns of the same width that leaves each of them its least width.
+pub fn most_space(room: f32, count: usize) -> f32 {
+    ((room - count as f32 * LEAST_COLUMN) / (count as f32 - 1.0).max(1.0)).max(0.0)
+}
+
+impl Columns {
+    pub fn even(count: usize, space: f32) -> Columns {
+        Columns { widths: Widths::Even(count, space), room: None, rule: false }
+    }
+    pub fn each(widths: &[(f32, f32)]) -> Columns {
+        Columns { widths: Widths::Each(widths.to_vec()), room: None, rule: false }
+    }
+    pub fn made_for(self, room: f32) -> Columns {
+        Columns { room: Some(room), ..self }
+    }
+}
+
+/// Lines around the pages of a section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Borders {
+    pub line: Line,
+    /// Lines that are there already stay as they are. A side without one gets the line of another side, or
+    /// this one when there is none.
+    pub keep: bool,
+    /// Where there is one: above, on the left, below and on the right.
+    pub sides: [bool; 4],
+    /// They are measured from the text, or else from the edge of the paper.
+    pub from_text: bool,
+    /// How far they are from there. Without one, lines stay as far as they are.
+    pub space: Option<f32>,
+    pub pages: BorderPages,
+}
+
+/// How far such lines are from the edge of the paper, and from the text, when nothing else is said.
+pub const BORDERS_APART: [f32; 2] = [24.0, 4.0];
+
+/// Which pages of a section have lines around them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderPages {
+    All,
+    First,
+    NotFirst,
+}
+
+const BORDER_PAGES: [(BorderPages, &str); 3] =
+    [(BorderPages::All, "allPages"), (BorderPages::First, "firstPage"), (BorderPages::NotFirst, "notFirstPage")];
+
+impl BorderPages {
+    /// The kind by its name in files.
+    pub fn of(name: Option<&str>) -> BorderPages {
+        BORDER_PAGES.iter().find(|p| Some(p.1) == name).map_or(BorderPages::All, |p| p.0)
     }
 }
 
@@ -57,10 +182,19 @@ pub enum PageChange {
     /// How pages are numbered, by the name in files, and the first number when it does not go on
     /// from the section before.
     Numbers(Arc<str>, Option<i32>),
+    /// Where the section begins.
+    Start(Start),
+    Columns(Columns),
+    /// Where text stands on a page that it does not fill.
+    Align(VAlign),
+    /// Lines around the pages, or none.
+    Borders(Option<Borders>),
     /// Other headers and footers on even pages. This one holds for the whole document.
     EvenDiffers(bool),
     /// Left and right change places on even pages, for two-sided printing, in the whole document.
     Mirrored(bool),
+    /// The room for the binding is above the text and not beside it, in the whole document.
+    GutterAtTop(bool),
 }
 
 /// Paper to choose from: its name with the width and height in twentieths of a point.
@@ -86,6 +220,9 @@ pub const PAPER_RANGE: (f32, f32) = (7.2, 1584.0);
 
 /// Less room for text than this is of no use.
 const LEAST_ROOM: f32 = 28.0;
+/// The narrowest column that Word allows, and the most of them.
+pub const LEAST_COLUMN: f32 = 36.0;
+pub const MOST_COLUMNS: usize = 45;
 
 fn twentieths(points: f32) -> String {
     format!("{:.0}", points * 20.0)
@@ -96,27 +233,31 @@ struct Now {
     size: (f32, f32),
     margins: Edges<f32>,
     gutter: f32,
+    /// The gutter is above the text and not beside it.
+    above: bool,
 }
 
 impl Now {
-    fn of(s: &El) -> Now {
+    fn of(s: &El, above: bool) -> Now {
         let n = |el: &str, attr: &str, or: f32| s.get(el).and_then(|e| twips(e.attr(attr)?)).unwrap_or(or);
         let m = |attr: &str| n("w:pgMar", attr, 72.0);
         Now {
             size: (n("w:pgSz", "w:w", 612.0), n("w:pgSz", "w:h", 792.0)),
             margins: Edges { top: m("w:top"), left: m("w:left"), bottom: m("w:bottom"), right: m("w:right") },
             gutter: n("w:pgMar", "w:gutter", 0.0),
+            above,
         }
     }
     /// The width and height that are left for text.
     fn room(&self) -> (f32, f32) {
         let m = &self.margins;
-        (self.size.0 - m.left - m.right - self.gutter, self.size.1 - m.top.abs() - m.bottom.abs())
+        let (wide, high) = if self.above { (0.0, self.gutter) } else { (self.gutter, 0.0) };
+        (self.size.0 - m.left - m.right - wide, self.size.1 - m.top.abs() - m.bottom.abs() - high)
     }
 }
 
 /// The element with this name inside a page setup, made when there is none.
-fn part<'a>(s: &'a mut El, name: &str) -> &'a mut El {
+pub(crate) fn part<'a>(s: &'a mut El, name: &str) -> &'a mut El {
     if s.get(name).is_none() {
         let mut new = El::new(name);
         if name == "w:pgMar" {
@@ -154,9 +295,87 @@ fn switch(s: &mut El, name: &str, on: bool) {
     }
 }
 
+/// Puts an element that says one thing in the place of the one that is there, or takes that away.
+fn put_val(s: &mut El, name: &str, val: Option<&str>) {
+    s.kids.retain(|k| !matches!(k, Node::El(e) if e.name == name));
+    if let Some(v) = val {
+        order::place(s, El::new(name).with("w:val", v), order::SECTPR);
+    }
+}
+
+pub(crate) fn set_start(s: &mut El, start: Start) {
+    // A new page needs no words.
+    let name = STARTS.iter().find(|k| k.0 == start && start != Start::NextPage).map(|k| k.1);
+    put_val(s, "w:type", name);
+}
+
+fn set_columns(s: &mut El, c: &Columns, room: f32) {
+    let e = part(s, "w:cols");
+    e.kids.clear();
+    let (count, space) = match &c.widths {
+        Widths::Even(n, space) => (*n, *space),
+        Widths::Each(all) => (all.len(), all.first().map_or(0.0, |c| c.1)),
+    };
+    // For one column the space means nothing.
+    if count > 1 {
+        e.set("w:space", twentieths(space));
+    }
+    let mut say = |name: &str, value: Option<usize>| match value {
+        Some(v) => e.set(name, v),
+        None => e.unset(name),
+    };
+    say("w:num", (count > 1).then_some(count));
+    say("w:sep", c.rule.then_some(1));
+    let each = if let Widths::Each(all) = &c.widths { &all[..] } else { &[] };
+    let share = c.room.map_or(1.0, |r| room.max(1.0) / r.max(1.0));
+    say("w:equalWidth", (!each.is_empty()).then_some(0));
+    for (i, (wide, space)) in each.iter().enumerate() {
+        let mut col = El::new("w:col").with("w:w", twentieths(*wide * share));
+        if i + 1 < each.len() {
+            col.set("w:space", twentieths(*space * share));
+        }
+        e.kids.push(Node::El(col));
+    }
+}
+
+fn set_borders(s: &mut El, borders: Option<&Borders>) {
+    let old = s.get("w:pgBorders").cloned();
+    s.kids.retain(|k| !matches!(k, Node::El(e) if e.name == "w:pgBorders"));
+    let Some(f) = borders.filter(|f| f.sides.contains(&true)) else { return };
+    let mut new = old.clone().unwrap_or_else(|| El::new("w:pgBorders"));
+    new.kids.clear();
+    let mut say = |name: &str, value: Option<&str>| match value {
+        Some(v) => new.set(name, v),
+        None => new.unset(name),
+    };
+    // All of them need no words.
+    let pages = BORDER_PAGES.iter().find(|p| p.0 == f.pages && f.pages != BorderPages::All).map(|p| p.1);
+    say("w:display", pages);
+    say("w:offsetFrom", (!f.from_text).then_some("page"));
+    for (name, _) in ["w:top", "w:left", "w:bottom", "w:right"].iter().zip(f.sides).filter(|(_, on)| *on) {
+        // A side that had none gets the line of another one.
+        let there = old.as_ref().and_then(|o| o.get(name).or_else(|| o.els().next()));
+        let apart = there.and_then(|e| e.attr("w:space")?.parse().ok());
+        let apart = f.space.or(apart).unwrap_or(BORDERS_APART[usize::from(f.from_text)]);
+        let mut line = match there {
+            Some(e) if f.keep => e.clone(),
+            _ => f.line.element(name, apart),
+        };
+        line.name = name.to_string();
+        line.set("w:space", format!("{apart:.0}"));
+        new.kids.push(Node::El(line));
+    }
+    order::place(s, new, order::SECTPR);
+}
+
 impl PageChange {
-    fn apply(&self, s: &mut El) {
-        let now = Now::of(s);
+    /// Whether it holds for the whole document, whatever part it is meant for.
+    pub fn is_for_all(&self) -> bool {
+        matches!(self, PageChange::EvenDiffers(_) | PageChange::Mirrored(_) | PageChange::GutterAtTop(_))
+    }
+
+    fn apply(&self, s: &mut El, above: bool) {
+        let now = Now::of(s, above);
         match self {
             PageChange::Size(w, h) => set_size(s, (*w, *h)),
             PageChange::Landscape(wide) => {
@@ -193,15 +412,45 @@ impl PageChange {
                     s.kids.retain(|k| !matches!(k, Node::El(e) if e.name == "w:pgNumType"));
                 }
             }
-            PageChange::EvenDiffers(_) | PageChange::Mirrored(_) => {}
+            PageChange::Start(start) => set_start(s, *start),
+            PageChange::Columns(c) => set_columns(s, c, now.room().0),
+            PageChange::Align(at) => {
+                let name = match at {
+                    VAlign::Top => None,
+                    VAlign::Center => Some("center"),
+                    VAlign::Bottom => Some("bottom"),
+                };
+                put_val(s, "w:vAlign", name);
+            }
+            PageChange::Borders(f) => set_borders(s, f.as_ref()),
+            PageChange::EvenDiffers(_) | PageChange::Mirrored(_) | PageChange::GutterAtTop(_) => {}
         }
-        fit_columns(s, now.room().0);
+        fit_columns(s, now.room().0, above);
     }
 }
 
-/// Columns whose widths were set one by one keep their share of the text when that gets wider.
-fn fit_columns(s: &mut El, was: f32) {
-    let factor = Now::of(s).room().0.max(1.0) / was.max(1.0);
+/// How wide the narrowest column is, if there are several.
+fn narrowest(s: &El, room: f32) -> Option<f32> {
+    let all = Widths::of(s).over(room);
+    if all.len() > 1 { all.into_iter().map(|c| c.0).min_by(f32::total_cmp) } else { None }
+}
+
+/// Fails when there is too little room for text, or in a column. `before` is how wide the narrowest one was.
+fn has_room(s: &El, above: bool, before: Option<f32>) -> Result<()> {
+    let (w, h) = Now::of(s, above).room();
+    if w < LEAST_ROOM || h < LEAST_ROOM {
+        return Err(Error::Edit("the margins leave no room for text".into()));
+    }
+    let least = before.map_or(LEAST_COLUMN, |b| b.min(LEAST_COLUMN)) - 0.1;
+    if narrowest(s, w).is_some_and(|n| n < least) {
+        return Err(Error::Edit("the columns would be too narrow".into()));
+    }
+    Ok(())
+}
+
+/// Columns whose widths were set one by one keep their share of the room for text when that changes.
+fn fit_columns(s: &mut El, was: f32, above: bool) {
+    let factor = Now::of(s, above).room().0.max(1.0) / was.max(1.0);
     let Some(cols) = s.get_mut("w:cols").filter(|_| (factor - 1.0).abs() > 0.001) else { return };
     for c in cols.els_mut().filter(|c| c.name == "w:col") {
         for a in ["w:w", "w:space"] {
@@ -234,7 +483,7 @@ impl Editor<'_> {
         })
     }
 
-    fn change_setup(&mut self, section: NodeId, f: impl FnOnce(&mut El) -> Result<()>) -> Result<()> {
+    pub(crate) fn change_setup(&mut self, section: NodeId, f: impl FnOnce(&mut El) -> Result<()>) -> Result<()> {
         let (mut e, place) = self.setup(section)?;
         f(&mut e)?;
         let xml = e.to_string();
@@ -247,32 +496,52 @@ impl Editor<'_> {
 
     /// Changes the pages of a section, which goes by the node that ends it.
     pub fn change_page(&mut self, section: NodeId, changes: &[PageChange]) -> Result<()> {
+        let was = self.binds_above()?;
         for c in changes {
             match c {
                 PageChange::EvenDiffers(on) => self.set_switch("evenAndOddHeaders", *on)?,
                 PageChange::Mirrored(on) => self.set_switch("mirrorMargins", *on)?,
+                PageChange::GutterAtTop(on) => self.set_switch("gutterAtTop", *on)?,
                 _ => {}
             }
         }
-        if changes.iter().all(|c| matches!(c, PageChange::EvenDiffers(_) | PageChange::Mirrored(_))) {
+        let above = self.binds_above()?;
+        if above != was {
+            for s in self.sections(section)? {
+                self.change_setup(s, |e| {
+                    let room = Now::of(e, was).room().0;
+                    fit_columns(e, room, above);
+                    has_room(e, above, narrowest(e, room))
+                })?;
+            }
+        }
+        if changes.iter().all(PageChange::is_for_all) {
             return Ok(());
         }
         self.change_setup(section, |e| {
-            changes.iter().for_each(|c| c.apply(e));
-            let (w, h) = Now::of(e).room();
-            if w < LEAST_ROOM || h < LEAST_ROOM {
-                return Err(Error::Edit("the margins leave no room for text".into()));
-            }
-            Ok(())
+            // Columns that were too narrow before are no reason to refuse something else.
+            let set = changes.iter().any(|c| matches!(c, PageChange::Columns(_)));
+            let before = narrowest(e, Now::of(e, above).room().0).filter(|_| !set);
+            changes.iter().for_each(|c| c.apply(e, above));
+            has_room(e, above, before)
         })
+    }
+
+    /// Whether the room for the binding is above the text, also when this edit has just moved it.
+    fn binds_above(&self) -> Result<bool> {
+        Ok(self.has_switch("gutterAtTop")? && !self.has_switch("mirrorMargins")?)
+    }
+
+    fn has_switch(&self, name: &str) -> Result<bool> {
+        let xml = self.setting(name).map(|xml| parse_fragment(&xml)).transpose()?;
+        Ok(on(xml.as_ref()).unwrap_or(false))
     }
 
     /// Turns something in the settings of the document on or off.
     fn set_switch(&mut self, name: &str, on: bool) -> Result<()> {
-        let there = self.snapshot().settings.get(name).is_some();
         match on {
             true => self.define("settings", name, Some(&format!("<w:{name}/>"))),
-            false if there => self.define("settings", name, None),
+            false if self.setting(name).is_some() => self.define("settings", name, None),
             false => Ok(()),
         }
     }
@@ -280,17 +549,12 @@ impl Editor<'_> {
     /// Gives a section a header or footer with one empty paragraph, and returns that paragraph.
     pub fn add_margin(&mut self, section: NodeId, footer: bool, which: Which) -> Result<NodeId> {
         let (kind, root) = if footer { ("footer", "w:ftr") } else { ("header", "w:hdr") };
-        let width = Now::of(&self.setup(section)?.0).room().0;
+        let above = self.binds_above()?;
+        let width = Now::of(&self.setup(section)?.0, above).room().0;
         let style = self.margin_style(kind, width)?;
         let (rel, first) =
             self.add_story(kind, root, &format!("<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr></w:p>"))?;
-        self.change_setup(section, |e| {
-            let name = format!("w:{kind}Reference");
-            let same = |k: &El| k.name == name && Which::of(k.attr("w:type")) == which;
-            e.kids.retain(|k| !matches!(k, Node::El(k) if same(k)));
-            order::place(e, El::new(&name).with("w:type", which.name()).with("r:id", &rel), order::SECTPR);
-            Ok(())
-        })?;
+        self.refer(section, footer, which, Some(&rel))?;
         Ok(first)
     }
 

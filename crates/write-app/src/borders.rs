@@ -3,7 +3,7 @@ use crate::{
     act::Act,
     home::drawn_line,
     kit::icon,
-    paint::stroke,
+    paint::{hair, stroke},
     popup::{Item, Pick},
     size::px,
     theme::{on_page, page_color, theme},
@@ -91,7 +91,7 @@ pub(crate) fn draw_line(b: Border, from: gpui::Point<Pixels>, to: gpui::Point<Pi
         LineStyle::Double => (1.6, LineStyle::Single),
         style => (b.width.clamp(0.75, 1.6), style),
     };
-    stroke(from, to, px(thick), style, ink, w);
+    stroke(from, to, px(thick).max(hair(w)), style, ink, w);
 }
 
 /// A line of the pen next to what it is called.

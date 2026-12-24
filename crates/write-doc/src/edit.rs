@@ -8,7 +8,7 @@ use crate::{
     store::{self, Item, items_of},
     xml::{El, parse_fragment},
 };
-use loro::{LoroMap, LoroText, TreeParentId};
+use loro::{LoroMap, LoroText, TreeID, TreeParentId};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -479,8 +479,8 @@ impl Editor<'_> {
         let snap = self.snapshot().clone();
         let story = snap.stories.iter().find(|s| s.para(from.para).is_some()).cloned();
         let story = story.ok_or_else(|| Error::Edit("the selection is outside the document".into()))?;
-        self.sweep(&story.blocks, from.para, to.para)?;
         let from = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
+        self.sweep(&story.blocks, from.para, to.para)?;
         self.delete_in(to.para, 0..to.at)?;
         let ((tree, a), (_, b)) = (self.doc.node(from.para)?, self.doc.node(to.para)?);
         if tree.parent(a) == tree.parent(b) {
@@ -489,22 +489,32 @@ impl Editor<'_> {
         Ok(from)
     }
 
-    /// Takes away everything between two paragraphs, but not those themselves.
+    /// Takes away everything between two paragraphs, but not those themselves. What is left of the first
+    /// one must be known by then.
     pub(crate) fn sweep(&mut self, blocks: &[Block], from: NodeId, to: NodeId) -> Result<()> {
         let mut state = Sweep { from, to, inside: false, remove: vec![], clear: vec![] };
         state.walk(blocks);
         for id in state.clear {
             self.delete_in(id, 0..usize::MAX)?;
         }
+        let mut lost = Vec::new();
         for id in state.remove {
+            if let Some(end) = self.end_in(id)? {
+                lost.extend(self.para(end)?.props.el("sectPr"));
+            }
             self.remove(id)?;
         }
-        Ok(())
+        self.hand_on(&lost, from, to)
     }
 
     /// Appends paragraph `b` to `a` and removes `b`.
     pub(crate) fn join(&mut self, a: NodeId, b: NodeId) -> Result<()> {
-        let (first, second) = (self.para(a)?, self.para(b)?);
+        let first = self.para(a)?;
+        if let Some(lost) = first.props.el("sectPr") {
+            self.set_prop(a, "sectPr", None)?;
+            self.hand_on(&[lost], a, b)?;
+        }
+        let second = self.para(b)?;
         let items = items_of(&second, 0);
         store::put_items(&self.text(a)?, first.len(), &items)?;
         let base = if first.is_empty() { &second } else { &first };
@@ -654,6 +664,9 @@ impl Editor<'_> {
     pub(crate) fn add_story(&mut self, kind: &str, root: &str, body: &str) -> Result<(String, NodeId)> {
         self.doc.add_story(kind, root, body)
     }
+    pub(crate) fn copy_story(&mut self, part: &str, kind: &str) -> Result<(String, NodeId)> {
+        self.doc.copy_story(part, kind)
+    }
 
     pub fn remove(&mut self, id: NodeId) -> Result<()> {
         let (tree, at) = self.doc.node(id)?;
@@ -665,6 +678,69 @@ impl Editor<'_> {
         let (tree, at) = self.doc.node(id)?;
         let kids = tree.children(TreeParentId::Node(at)).unwrap_or_default();
         Ok(kids.into_iter().map(|k| self.doc.name_beside(id, k)).collect())
+    }
+
+    /// The block beside another one, in what holds both. Marks between them, such as that of a bookmark,
+    /// and the setup at the end of the body are none.
+    pub(crate) fn neighbour(&mut self, id: NodeId, after: bool) -> Result<Option<NodeId>> {
+        let (tree, node) = self.doc.node(id)?;
+        let all = tree.children(tree.parent(node).unwrap_or(TreeParentId::Root)).unwrap_or_default();
+        let at = all.iter().position(|n| *n == node).unwrap_or(0);
+        let mut beside: Box<dyn Iterator<Item = &TreeID>> =
+            if after { Box::new(all[at + 1..].iter()) } else { Box::new(all[..at].iter().rev()) };
+        let block = |n: &&TreeID| tree.get_meta(**n).is_ok_and(|m| !store::is_mark(&m));
+        Ok(beside.find(block).map(|n| self.doc.name_beside(id, *n)))
+    }
+
+    /// All that follows a node in what holds both.
+    pub(crate) fn after(&mut self, id: NodeId) -> Result<Vec<NodeId>> {
+        let (tree, node) = self.doc.node(id)?;
+        let all = tree.children(tree.parent(node).unwrap_or(TreeParentId::Root)).unwrap_or_default();
+        let next = all.iter().position(|n| *n == node).map_or(all.len(), |i| i + 1);
+        Ok(all[next..].iter().map(|n| self.doc.name_beside(id, *n)).collect())
+    }
+
+    /// All that comes before a node in what holds both.
+    pub(crate) fn before(&mut self, id: NodeId) -> Result<Vec<NodeId>> {
+        let (tree, node) = self.doc.node(id)?;
+        let all = tree.children(tree.parent(node).unwrap_or(TreeParentId::Root)).unwrap_or_default();
+        let at = all.iter().position(|n| *n == node).unwrap_or(0);
+        Ok(all[..at].iter().map(|n| self.doc.name_beside(id, *n)).collect())
+    }
+
+    /// Whether a node is a paragraph of the text itself: in no table, content control, header or note.
+    pub(crate) fn in_text(&mut self, id: NodeId) -> Result<bool> {
+        let body = self.doc.part_of(id).is_some_and(|p| p == self.snapshot().body().part);
+        Ok(body && self.is_para(id)? && self.top(id)? == id)
+    }
+
+    /// The block of a story that a node is in.
+    pub(crate) fn top(&mut self, id: NodeId) -> Result<NodeId> {
+        let (tree, mut at) = self.doc.node(id)?;
+        while let Some(TreeParentId::Node(up)) = tree.parent(at) {
+            at = up;
+        }
+        Ok(self.doc.name_beside(id, at))
+    }
+
+    pub(crate) fn is_para(&self, id: NodeId) -> Result<bool> {
+        Ok(self.meta(id)?.get("t").is_some())
+    }
+
+    /// The paragraph in a block of the body that ends a section. In a table there is none.
+    pub(crate) fn end_in(&mut self, block: NodeId) -> Result<Option<NodeId>> {
+        if self.is_para(block)? {
+            return Ok(self.meta(block)?.get("p.sectPr").is_some().then_some(block));
+        }
+        if store::is_table(&self.meta(block)?) {
+            return Ok(None);
+        }
+        for kid in self.kids_of(block)? {
+            if let Some(end) = self.end_in(kid)? {
+                return Ok(Some(end));
+            }
+        }
+        Ok(None)
     }
 
     /// Moves a node to the end of what another holds.
@@ -720,6 +796,11 @@ impl Editor<'_> {
             parse_fragment(x)?;
         }
         self.doc.set_entry(sheet, key, xml)
+    }
+
+    /// Something in the settings of the document, as it is right now.
+    pub(crate) fn setting(&self, name: &str) -> Option<String> {
+        self.doc.entry("settings", name)
     }
 
     /// Stores a picture and returns the link id to use from the story that holds `near`.

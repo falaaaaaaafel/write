@@ -1,6 +1,6 @@
 //! Pages of an open document: breaks, setup, and writing in headers and footers.
 use write_doc::{PageChange, Pos, Which, format::*, package::Package};
-use write_session::{Motion::*, Session, Unit};
+use write_session::{Motion::*, Scope, Session, Unit};
 
 mod util;
 use util::*;
@@ -121,12 +121,12 @@ fn page_setup_is_for_the_sections_that_are_selected() {
     let sizes = |s: &Session| s.layout().pages.iter().map(|p| p.size.0 > p.size.1).collect::<Vec<_>>();
     select(&mut s, (1, 1), (1, 1));
     assert_eq!(s.sections_here(), 1..2);
-    s.change_pages(false, &[PageChange::Landscape(true)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::Landscape(true)]).unwrap();
     assert_eq!((sizes(&s), see(&s).as_str()), (vec![false, true, false], "one¶t|wo¶three"));
     select(&mut s, (1, 1), (2, 1));
-    s.change_pages(false, &[PageChange::Landscape(true)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::Landscape(true)]).unwrap();
     assert_eq!(sizes(&s), [false, true, true]);
-    s.change_pages(true, &[PageChange::Landscape(false)]).unwrap();
+    s.change_pages(Scope::Document, &[PageChange::Landscape(false)]).unwrap();
     assert_eq!(sizes(&s), [false; 3]);
     s.undo().unwrap();
     assert_eq!(sizes(&s), [false, true, true]);
@@ -136,7 +136,7 @@ fn page_setup_is_for_the_sections_that_are_selected() {
 fn margins_that_leave_no_room_are_refused() {
     let mut s = sections();
     let wide = Edges { top: 72.0, bottom: 72.0, left: 300.0, right: 300.0 };
-    assert!(s.change_pages(false, &[PageChange::Margins(wide)]).is_err());
+    assert!(s.change_pages(Scope::Sections, &[PageChange::Margins(wide)]).is_err());
     assert!(!s.modified());
 }
 
@@ -217,13 +217,13 @@ fn another_first_page_gets_a_header_of_its_own() {
     let mut s = open(&(p("one") + &break_page() + &p("two")));
     s.enter_margin(0, false).unwrap();
     s.input("all").unwrap();
-    s.change_pages(false, &[PageChange::FirstDiffers(true)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::FirstDiffers(true)]).unwrap();
     assert_eq!(margin(&s), (0, false, Which::First, 0, false));
     s.input("first").unwrap();
     assert_eq!((shown(&s, 0).0.as_str(), shown(&s, 1).0.as_str()), ("first", "all"));
-    s.change_pages(false, &[PageChange::FirstDiffers(false)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::FirstDiffers(false)]).unwrap();
     assert_eq!((margin(&s).2, shown(&s, 0).0.as_str()), (Which::Default, "all"));
-    s.change_pages(false, &[PageChange::EvenDiffers(true)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::EvenDiffers(true)]).unwrap();
     s.enter_margin(1, false).unwrap();
     assert_eq!(margin(&s).2, Which::Even);
 }
@@ -304,16 +304,16 @@ fn numbers_follow_the_pages_and_their_format() {
     let mut s = open(&(p("one") + &break_page() + &p("two")));
     s.number_pages(true, Align::Center).unwrap();
     let label = |s: &Session| s.layout().pages.iter().map(|p| p.label.clone()).collect::<Vec<_>>();
-    s.change_pages(false, &[PageChange::Numbers("lowerRoman".into(), Some(4))]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::Numbers("lowerRoman".into(), Some(4))]).unwrap();
     assert_eq!(label(&s), ["iv", "v"]);
-    s.change_pages(false, &[PageChange::Numbers("decimal".into(), None)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::Numbers("decimal".into(), None)]).unwrap();
     assert_eq!(label(&s), ["1", "2"]);
 }
 
 #[test]
 fn even_pages_get_their_number_too() {
     let mut s = open(&(p("one") + &break_page() + &p("two")));
-    s.change_pages(false, &[PageChange::EvenDiffers(true), PageChange::FirstDiffers(true)]).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::EvenDiffers(true), PageChange::FirstDiffers(true)]).unwrap();
     s.number_pages(true, Align::Center).unwrap();
     assert_eq!((shown(&s, 0).1.as_str(), shown(&s, 1).1.as_str()), ("-", "1"));
     // The first page has one when it is asked for there.

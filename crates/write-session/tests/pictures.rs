@@ -6,7 +6,7 @@ use write_doc::{
     xml::{El, parse_part},
 };
 use write_layout::Rect;
-use write_session::{Error, Layer, Motion::*, NewPicture, Picture, Session, Toggle, Unit};
+use write_session::{Error, Layer, Motion::*, NewPicture, Picture, Scope, Session, Toggle, Unit};
 
 mod util;
 use util::*;
@@ -254,7 +254,7 @@ fn nine_places_on_the_page() {
     }
     // It keeps to its place when the page changes.
     let m = Edges { top: 36.0, left: 36.0, bottom: 36.0, right: 36.0 };
-    s.change_pages(true, &[PageChange::Margins(m)]).unwrap();
+    s.change_pages(Scope::Document, &[PageChange::Margins(m)]).unwrap();
     let (r, body) = (pic(&s).rect, s.layout().pages[0].body);
     near((r.right(), r.bottom()), (body.right(), body.bottom()));
     sound(&mut s);

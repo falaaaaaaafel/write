@@ -10,13 +10,15 @@ use crate::{
     past::{Common, Done, Made, Past, Start},
     section::{Section, Start as Begin, sections},
     shape::{Force, Kind, NoteRef, Object, PageValues},
-    stack::{Filled, Joint, LOST, ParaPart, Part, Stack, before, frame_space, notes_on, own_space, space_between},
+    stack::{
+        Filled, Joint, LOST, ParaPart, Part, Stack, before, below, frame_space, notes_on, own_space, space_between,
+    },
     table::{TableBox, stronger},
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use write_doc::{
     Snapshot, Which,
-    format::{Border, Edges, Merge, ParaFormat, Rgb, TableFloat, VAlign},
+    format::{Border, Edges, LineStyle, Merge, ParaFormat, Rgb, TableFloat, VAlign},
     model::{Block, GroupKind, NodeId, Para},
     numbering::number,
 };
@@ -89,13 +91,21 @@ pub(crate) struct State {
     column: usize,
     /// The column that the section begins in on this page.
     first_column: usize,
+    /// The section that the columns are from. One that begins in the next column keeps those of the page (SC-05).
+    columned: usize,
     /// Where the next line goes.
     y: f32,
     /// Top of the columns, and the lowest point that any of them reaches.
     top: f32,
     low: f32,
+    /// The same with the space after the last paragraph of each column. A section that begins on the same
+    /// page goes below that (SC-10).
+    foot: f32,
     fresh: Fresh,
     prev: Option<Arc<ParaFormat>>,
+    /// The paragraph before only ends a section. It has no room of its own, but its space after comes off
+    /// the space before the next one (SP-09).
+    ended: bool,
     page: Draft,
     carry: Vec<(Arc<Stack>, usize)>,
     /// Up to this item, paragraphs that stay together have been seen to.
@@ -104,8 +114,9 @@ pub(crate) struct State {
     paired: usize,
     /// Of those, one that goes on after the page, with the number of its lines that are on it.
     split: Option<(usize, usize)>,
-    next_number: Option<i32>,
-    /// The section has a column break of its own, so its columns are not evened out (SC-03).
+    /// Where a section of this page begins to count its pages, and how far down the page it begins.
+    counts: Option<(i32, f32)>,
+    /// The section has a column break on this page, so its columns are not evened out here (SC-03).
     broken: bool,
 }
 
@@ -117,6 +128,12 @@ impl Draft {
 }
 
 impl State {
+    /// The space after the paragraph above, where something else than a paragraph comes next.
+    fn after(&self) -> f32 {
+        let counts = self.fresh == Fresh::No && !self.ended;
+        self.prev.as_ref().filter(|_| counts).map_or(0.0, |p| p.after)
+    }
+
     /// Whether nothing is on this page yet.
     fn blank(&self) -> bool {
         let p = &self.page;
@@ -148,11 +165,13 @@ impl State {
             && self.cuts == now.cuts
             && self.merged == now.merged
             && (self.section, self.column, self.first_column) == (now.section, now.column, now.first_column)
-            && (self.y, self.top, self.low) == (now.y, now.top, now.low)
+            && self.columned == now.columned
+            && (self.y, self.top, self.low, self.foot) == (now.y, now.top, now.low, now.foot)
+            && self.ended == now.ended
             && self.fresh == now.fresh
             && moved(self.chained.max(self.item)) == now.chained.max(now.item) as isize
             && moved(self.paired.max(self.item)) == now.paired.max(now.item) as isize
-            && self.next_number == now.next_number
+            && self.counts == now.counts
             && self.broken == now.broken
             && (p.section, p.first, p.number, p.body) == (q.section, q.first, q.number, q.body)
             && p.holes == q.holes
@@ -210,7 +229,7 @@ pub fn layout(e: &mut Engine, snap: &Arc<Snapshot>) -> Layout {
         for b in &snap.body().blocks[sec.blocks.clone()] {
             flatten(b, &part, None, &mut items);
         }
-        sec.blocks = start..items.len();
+        sec.items = start..items.len();
     }
     if !scene.endnotes.is_empty() {
         if let Some((g, part)) = &scene.separators[1] {
@@ -222,7 +241,7 @@ pub fn layout(e: &mut Engine, snap: &Arc<Snapshot>) -> Layout {
             g.kids.iter().for_each(|b| flatten(b, part, mark.as_ref(), &mut items));
         }
     }
-    secs.last_mut().expect("there is always one").blocks.end = items.len();
+    secs.last_mut().expect("there is always one").items.end = items.len();
     let secs = Arc::new(secs);
 
     let mut past = e.past.take();
@@ -306,9 +325,12 @@ impl<'a> Flow<'a> {
             section: 0,
             column: 0,
             first_column: 0,
+            columned: 0,
             y: 0.0,
             top: 0.0,
             low: 0.0,
+            foot: 0.0,
+            ended: false,
             fresh: Fresh::Section,
             prev: None,
             page: blank,
@@ -316,7 +338,7 @@ impl<'a> Flow<'a> {
             chained: 0,
             paired: 0,
             split: None,
-            next_number: None,
+            counts: None,
             broken: false,
         };
         Flow {
@@ -365,7 +387,7 @@ impl<'a> Flow<'a> {
             if n > first {
                 self.enter(n);
             }
-            let end = self.sections[n].blocks.end;
+            let end = self.sections[n].items.end;
             if self.run(end) {
                 return;
             }
@@ -481,6 +503,11 @@ impl<'a> Flow<'a> {
         self.side(self.s.section, self.s.page.number)
     }
 
+    /// The section that the columns are from.
+    fn columns(&self) -> &Section {
+        self.side(self.s.columned, self.s.page.number)
+    }
+
     /// A section as it is on the page with this number.
     fn side(&self, section: usize, number: i32) -> &Section {
         if number % 2 == 0 { &self.even[section] } else { &self.sections[section] }
@@ -497,7 +524,7 @@ impl<'a> Flow<'a> {
     }
 
     fn column(&self) -> (f32, f32) {
-        let s = self.section();
+        let s = self.columns();
         s.column(self.s.column.min(s.columns.len() - 1))
     }
 
@@ -541,8 +568,9 @@ impl<'a> Flow<'a> {
             zones: vec![],
             empty: false,
         };
-        (self.s.column, self.s.first_column) = (0, 0);
-        (self.s.y, self.s.top, self.s.low) = (body.y, body.y, body.y);
+        (self.s.column, self.s.first_column, self.s.columned) = (0, 0, section);
+        self.s.broken = false;
+        (self.s.y, self.s.top, self.s.low, self.s.foot) = (body.y, body.y, body.y, body.y);
         self.carried_notes();
         self.known.clear();
         self.waits = None;
@@ -638,13 +666,12 @@ impl<'a> Flow<'a> {
     /// The part of the page that the section has is done. `next` is how the one after it begins, unless
     /// it goes on.
     fn end_zone(&mut self, next: Option<Begin>) {
-        let s = self.section();
+        let (s, body) = (self.columns(), self.section().body());
         let (section, first, last) = (self.s.section, self.s.first_column, self.s.column);
         let (top, low) = (self.s.top, self.s.low.max(self.s.y));
         // Other sections have the columns before it, and those after it if the next one begins there.
         let past = if next == Some(Begin::NextColumn) { last + 1 } else { s.columns.len() };
-        let sec = s.body();
-        let (mut from, mut to) = (sec.x, sec.right());
+        let (mut from, mut to) = (body.x, body.right());
         if (first, past) != (0, s.columns.len()) {
             let all = (first..past.max(first + 1)).map(|c| s.column(c));
             let edges = all.map(|(x, w)| (x, x + w)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
@@ -656,10 +683,10 @@ impl<'a> Flow<'a> {
             let rect = Rect::new(from, top, to - from, own_low - top);
             self.s.page.zones.push(Zone { section, rect, next });
         }
-        // SC: the line between columns reaches as far down as the longest one.
-        let s = self.section();
-        if s.rule && s.columns.len() > 1 {
-            let lines: Vec<f32> = (1..s.columns.len())
+        // SC-12: the line between columns with text reaches as far down as the longest one.
+        let s = self.columns();
+        if s.rule && last > 0 {
+            let lines: Vec<f32> = (1..=last)
                 .map(|c| {
                     let (x, w) = s.column(c);
                     let gap = s.columns[c - 1].1;
@@ -688,14 +715,37 @@ impl<'a> Flow<'a> {
         self.done.push(Done { draft: Arc::new(self.s.page.clone()), made: None });
     }
 
+    /// The text of a column is done, and the space after it counts.
+    fn settle(&mut self) {
+        if self.s.fresh == Fresh::No
+            && !self.s.ended
+            && let Some(p) = &self.s.prev
+        {
+            let page = &self.s.page;
+            let y = (self.s.y + below(p, self.format_at(0).as_ref())).min(page.body.bottom() - page.notes_height);
+            self.s.foot = self.s.foot.max(y);
+        }
+    }
+
+    /// HD-05: the number after this page. When a section begins its own count in the middle of a page, that page
+    /// counts as its first, but it still shows the number that it had.
+    fn next_number(&mut self) -> i32 {
+        let end = self.s.low.max(self.s.y);
+        let (number, more) = self.s.counts.take().map_or((self.s.page.number, true), |(n, from)| (n, end > from));
+        if more { number.saturating_add(1) } else { number }
+    }
+
     /// Goes on in the next column, or on the next page after the last one.
     fn next_column(&mut self, why: Fresh) {
         if why == Fresh::Overflow && self.pushed_off() {
             return;
         }
+        if self.s.cut.is_none() {
+            self.settle();
+        }
         self.s.low = self.s.low.max(self.s.y);
         self.s.split = None;
-        if self.s.column + 1 < self.section().columns.len() {
+        if self.s.column + 1 < self.columns().columns.len() {
             self.s.column += 1;
             self.s.y = self.s.top;
             self.s.fresh = why;
@@ -744,9 +794,9 @@ impl<'a> Flow<'a> {
         if self.crowded_out() || why == Fresh::Overflow && self.pushed_off() {
             return;
         }
+        let n = self.next_number();
         self.end_page(None);
         self.s.split = None;
-        let n = self.s.next_number.take().unwrap_or(self.s.page.number.saturating_add(1));
         self.start_page(n, false, why);
         self.columns_start = Some((self.s.clone(), self.done.len()));
     }
@@ -760,7 +810,7 @@ impl<'a> Flow<'a> {
             start = Begin::NextPage;
         }
         if start == Begin::NextColumn
-            && !(old.columns.len() == new.columns.len() && self.s.column + 1 < new.columns.len())
+            && !(self.columns().columns.len() == new.columns.len() && self.s.column + 1 < new.columns.len())
         {
             start = Begin::NextPage;
         }
@@ -769,17 +819,18 @@ impl<'a> Flow<'a> {
                 if old.columns.len() > 1 && !self.s.broken {
                     self.balance(n - 1);
                 }
-                let low = self.s.low.max(self.s.y);
+                self.settle();
+                let low = self.s.foot.max(self.s.low).max(self.s.y);
                 self.end_zone(Some(start));
                 self.s.section = n;
-                (self.s.column, self.s.first_column) = (0, 0);
-                (self.s.y, self.s.top, self.s.low) = (low, low, low);
+                self.s.ended = true;
+                (self.s.column, self.s.first_column, self.s.columned) = (0, 0, n);
+                (self.s.y, self.s.top, self.s.low, self.s.foot) = (low, low, low, low);
                 self.s.page.limit = None;
                 if low > self.s.page.body.y + 0.1 && self.bottom() - low < 1.0 {
                     self.next_page(Fresh::Overflow);
                 }
-                // HD-05: a new count begins on the next page.
-                self.s.next_number = new.number_start;
+                self.s.counts = new.number_start.map(|n| (n, low)).or(self.s.counts.take());
             }
             Begin::NextColumn => {
                 self.end_zone(Some(start));
@@ -788,13 +839,13 @@ impl<'a> Flow<'a> {
                 self.s.column += 1;
                 self.s.first_column = self.s.column;
                 self.s.y = self.s.top;
-                self.s.fresh = Fresh::Break;
+                self.s.fresh = Fresh::Section;
             }
             Begin::NextPage | Begin::EvenPage | Begin::OddPage => {
-                self.end_page(Some(start));
                 let next = self.s.page.number.saturating_add(1);
-                let mut number = new.number_start.or(self.s.next_number.take()).unwrap_or(next);
-                self.s.next_number = None;
+                let count = self.next_number();
+                let mut number = new.number_start.unwrap_or(count);
+                self.end_page(Some(start));
                 let odd = number % 2 != 0;
                 if (start == Begin::EvenPage && odd) || (start == Begin::OddPage && !odd) {
                     number = number.saturating_add(1);
@@ -825,15 +876,18 @@ impl<'a> Flow<'a> {
 
     /// SC-02: makes the columns of a finished section equally long on its last page.
     fn balance(&mut self, section: usize) {
-        let end = self.sections[section].blocks.end;
+        let end = self.sections[section].items.end;
         let Some((start, pages)) = self.columns_start.clone() else { return };
         if start.section != section || self.done.len() != pages {
             return;
         }
-        let used: f32 = self.s.column as f32 * (self.bottom() - self.s.top) + (self.s.y - self.s.top);
+        // The text would fill this much of all columns, whatever their widths.
+        let columns = &self.columns().columns;
+        let wide = |to: usize| columns[..to].iter().map(|c| c.0).sum::<f32>();
+        let (full, last) = (self.bottom() - self.s.top, self.s.y - self.s.top);
+        let used = (wide(self.s.column) * full + columns[self.s.column].0 * last) / wide(columns.len());
         let whole = (self.s.clone(), self.known.clone());
-        let count = self.sections[section].columns.len() as f32;
-        let (mut low, mut high) = (used / count * 0.8, self.bottom() - self.s.top);
+        let (mut low, mut high) = (used * 0.8, full);
         let mut best = None;
         self.trial = true;
         for _ in 0..12 {
@@ -870,12 +924,13 @@ impl<'a> Flow<'a> {
         let modern = self.scene.formats.mode >= 15;
         let before = before(f);
         let space = match self.s.fresh {
-            Fresh::No => return space_between(self.s.prev.as_deref(), f),
+            Fresh::No if !self.s.ended => return space_between(self.s.prev.as_deref(), f),
             // SP-06
             Fresh::Overflow => 0.0,
             // SP-07 and SP-08
             Fresh::Break if modern => 0.0,
-            Fresh::Break | Fresh::Section => {
+            Fresh::No if f.contextual && self.s.prev.as_ref().is_some_and(|p| p.style == f.style) => 0.0,
+            _ => {
                 let after = self.s.prev.as_ref().map_or(0.0, |p| p.after);
                 if f.before_auto && self.s.prev.is_none() { 0.0 } else { (before - after).max(0.0) }
             }
@@ -993,7 +1048,7 @@ impl<'a> Flow<'a> {
 
         // SC-09: the empty paragraph that only ends a section takes no room.
         let ends_section = p.props.has("sectPr") && whole.shaped.clusters.is_empty() && whole.shaped.anchors.is_empty();
-        if ends_section && self.sections[self.s.section].blocks.len() > 1 {
+        if ends_section && self.sections[self.s.section].items.len() > 1 {
             let after_table = self.s.item > 0 && matches!(self.items[self.s.item - 1].block, Block::Group(_));
             if !(after_table && modern) {
                 let flat = Arc::new(whole.flat());
@@ -1002,6 +1057,8 @@ impl<'a> Flow<'a> {
                     let what = What::Text { para: flat, lines: 0..1, x, y: self.s.y };
                     self.s.page.main.push(BODY.put(what));
                 }
+                self.settle();
+                (self.s.prev, self.s.ended) = (Some(f), true);
                 self.s.item += 1;
                 return;
             }
@@ -1152,7 +1209,7 @@ impl<'a> Flow<'a> {
         self.s.y = low;
         self.s.low = self.s.low.max(low);
         self.s.fresh = Fresh::No;
-        self.s.prev = Some(f);
+        (self.s.prev, self.s.ended) = (Some(f), false);
         if end {
             self.s.cut = None;
             self.s.item += 1;
@@ -1172,9 +1229,14 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn next_joins(&mut self, f: &ParaFormat) -> bool {
-        let Some(Item { block: Block::Para(p), .. }) = self.items.get(self.s.item + 1) else { return false };
-        Joint::of(f, &self.scene.formats.para(&p.props, None)).is_some()
+    fn next_joins(&self, f: &ParaFormat) -> bool {
+        self.format_at(1).is_some_and(|next| Joint::of(f, &next).is_some())
+    }
+
+    /// The format of the paragraph so many blocks further on, if it is one.
+    fn format_at(&self, further: usize) -> Option<ParaFormat> {
+        let Block::Para(p) = &self.items.get(self.s.item + further)?.block else { return None };
+        Some(self.scene.formats.para(&p.props, None))
     }
 
     /// PG-03 to PG-06: moves on when this paragraph has to stay with the next ones and they do not
@@ -1192,7 +1254,7 @@ impl<'a> Flow<'a> {
         let mut first = true;
         let (mut split, mut waits) = (None, false);
         let room = self.bottom() - self.s.y;
-        let end = self.sections[self.s.section].blocks.end;
+        let end = self.sections[self.s.section].items.end;
         while let Some(next) = self.items.get(at).filter(|_| at < end).cloned() {
             if at > self.s.item && self.waits == Some(at) {
                 waits = true;
@@ -1442,7 +1504,7 @@ impl<'a> Flow<'a> {
             self.table(item, g);
             return;
         }
-        let y0 = self.s.y + self.s.prev.as_ref().filter(|_| self.s.fresh == Fresh::No).map_or(0.0, |p| p.after);
+        let y0 = self.s.y + self.s.after();
         let anchor = table_anchor(t.format.float.as_ref().expect("checked by the caller"));
         let rect = place(&anchor, (w, h), y0, (cx, cw), &sec);
         let owner = (g.id, 0);
@@ -1476,7 +1538,7 @@ impl<'a> Flow<'a> {
         let at = self.setting(item, &values);
         let (stack, (width, height)) = self.framed(&blocks, frame, cw, &at);
         let sec = self.section().clone();
-        let above = self.s.prev.as_ref().filter(|_| self.s.fresh == Fresh::No).map_or(0.0, |p| p.after);
+        let above = self.s.after();
         let rect = if frame.drop {
             Rect::new(cx, self.s.y + above, width, height)
         } else {
@@ -1535,7 +1597,7 @@ impl<'a> Flow<'a> {
         let n = t.rows.len();
         let starting = self.s.row == 0 && self.s.cuts.is_none();
         let mut y = self.s.y;
-        if starting && self.s.fresh == Fresh::No {
+        if starting && self.s.fresh == Fresh::No && !self.s.ended {
             y += self.s.prev.as_ref().map_or(0.0, |p| p.after + frame_space(p.borders.bottom));
         }
         let headers = t.headers();
@@ -1664,7 +1726,7 @@ impl<'a> Flow<'a> {
             (self.s.row, self.s.cuts) = (0, None);
             self.s.merged.clear();
             self.s.item += 1;
-            self.s.prev = None;
+            (self.s.prev, self.s.ended) = (None, false);
         } else if full {
             self.next_column(Fresh::Overflow);
         }
@@ -2038,6 +2100,7 @@ impl<'a> Flow<'a> {
             body: d.body,
             items: vec![],
             zones: d.zones.clone(),
+            empty: d.empty,
             which,
         };
         if d.empty {
@@ -2045,18 +2108,28 @@ impl<'a> Flow<'a> {
         }
         // Behind the text of the page come the headers, and before that what is in them.
         let mut below: Vec<Placed> = Vec::new();
+        let mut around = d.body;
+        let within = self.scene.formats.framed_margins;
         if let Some(part) = sec.headers.get(&which)
             && let Some(h) = self.header(part, &sec, &values)
         {
             self.margin_out(&h, Area::Header, &sec, &mut below);
+            if within.0 {
+                (around.y, around.h) = (sec.header, around.bottom() - sec.header);
+            }
         }
         if let Some(part) = sec.footers.get(&which)
             && let Some(f) = self.footer(part, &sec, &values)
         {
             self.margin_out(&f, Area::Footer, &sec, &mut below);
+            if within.1 {
+                around.h = sec.size.1 - sec.footer - around.y;
+            }
         }
-        let mut items = below;
-        page_frame(&sec, &d.body, &mut items);
+        let frame = if sec.borders.on(d.first) { page_frame(&sec, &around) } else { vec![] };
+        let (behind, before) = if sec.borders.behind { (frame, vec![]) } else { (vec![], frame) };
+        let mut items = behind;
+        items.extend(below);
         let layer = |all: &[(i64, Placed)]| {
             let mut all: Vec<&(i64, Placed)> = all.iter().collect();
             all.sort_by_key(|(o, _)| *o);
@@ -2078,6 +2151,7 @@ impl<'a> Flow<'a> {
         let scratch = &mut self.s.page;
         items.extend(scratch.back.drain(..).chain(scratch.front.drain(..)).map(|(_, p)| p));
         items.extend(layer(&d.front));
+        items.extend(before);
         page.items = items;
         page
     }
@@ -2266,23 +2340,46 @@ fn shift(p: &mut Placed, dy: f32) {
     }
 }
 
-fn page_frame(sec: &Section, body: &Rect, out: &mut Vec<Placed>) {
-    let b = &sec.borders;
-    let space = |b: Option<Border>| b.map_or(0.0, |b| b.space);
-    let (left, top, right, bottom) = if sec.borders_from_text {
-        (body.x - space(b.left), body.y - space(b.top), body.right() + space(b.right), body.bottom() + space(b.bottom))
-    } else {
-        (space(b.left), space(b.top), sec.size.0 - space(b.right), sec.size.1 - space(b.bottom))
+/// PB-01: the lines around a page. `text` is what those measured from the text go around.
+fn page_frame(sec: &Section, text: &Rect) -> Vec<Placed> {
+    let (all, from_text) = (&sec.borders.lines, sec.borders.from_text);
+    // The middle of the line on a side, where `out` points to the edge of the paper.
+    let line = |b: Option<Border>, text: f32, paper: f32, out: f32| {
+        let away = |b: Border| b.space + b.thickness() / 2.0;
+        b.map(|b| (b, out, if from_text { text + out * away(b) } else { paper - out * away(b) }))
     };
-    let mut rule = |from, to, border: Option<Border>| {
-        if let Some(border) = border {
-            out.push(BODY.put(What::Rule { from, to, border }));
+    let (left, right) = (line(all.left, text.x, 0.0, -1.0), line(all.right, text.right(), sec.size.0, 1.0));
+    let (top, bottom) = (line(all.top, text.y, 0.0, -1.0), line(all.bottom, text.bottom(), sec.size.1, 1.0));
+    let mut found = Vec::new();
+    for (side, ends, across) in [
+        (top, [left, right], true),
+        (bottom, [left, right], true),
+        (left, [top, bottom], false),
+        (right, [top, bottom], false),
+    ] {
+        let Some((b, out, at)) = side else { continue };
+        // Without a line there it goes on to the end of the text or of the paper.
+        let area = if from_text { *text } else { Rect::new(0.0, 0.0, sec.size.0, sec.size.1) };
+        let open = if across { [area.x, area.right()] } else { [area.y, area.bottom()] };
+        let double = b.style == LineStyle::Double;
+        // The outer line of a double one meets the outer line of the other.
+        for band in if double { &[1.0, -1.0][..] } else { &[0.0] } {
+            let mut to = open;
+            for (to, end) in to.iter_mut().zip(ends) {
+                let Some((e, out, at)) = end else { continue };
+                let same = double == (e.style == LineStyle::Double);
+                *to = match same {
+                    true => at + out * e.width * (band + 0.5),
+                    false => at + out * e.thickness() / 2.0,
+                };
+            }
+            let at = at + out * band * b.width;
+            let point = |along: f32| if across { (along, at) } else { (at, along) };
+            let border = Border { style: if double { LineStyle::Single } else { b.style }, ..b };
+            found.push(BODY.put(What::Rule { from: point(to[0]), to: point(to[1]), border }));
         }
-    };
-    rule((left, top), (right, top), b.top);
-    rule((left, bottom), (right, bottom), b.bottom);
-    rule((left, top), (left, bottom), b.left);
-    rule((right, top), (right, bottom), b.right);
+    }
+    found
 }
 
 #[derive(Clone, Debug, PartialEq)]

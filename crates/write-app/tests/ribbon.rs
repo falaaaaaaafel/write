@@ -539,6 +539,21 @@ const LAYOUTS: &[Case] = &[
     ("Margins > Custom Margins…", "?Done"),
     ("Orientation > Landscape", "<pgSz w=\"16838\" h=\"11906\" orient=\"landscape\"/>"),
     ("Orientation > Landscape; Orientation > Portrait", "<pgSz w=\"11906\" h=\"16838\"/>"),
+    ("Orientation > Only the Selected Text", "<pgSz w=\"16838\" h=\"11906\" orient=\"landscape\"/>"),
+    ("Orientation > From Here On", "<pgSz w=\"16838\" h=\"11906\" orient=\"landscape\"/>"),
+    ("Columns > Two", "<cols space=\"720\" num=\"2\"/>"),
+    ("Columns > Three", "<cols space=\"720\" num=\"3\"/>"),
+    ("Columns > Left", "<col w=\"2529\" space=\"720\"/><col w=\"5777\"/>"),
+    ("Columns > Right", "<col w=\"5777\" space=\"720\"/><col w=\"2529\"/>"),
+    ("Columns > Two; Columns > One", "<cols space=\"720\"/>"),
+    ("Columns > More Columns…", "?Done"),
+    ("Breaks > Page Break", "<br type=\"page\"/>"),
+    ("Breaks > Column Break", "<br type=\"column\"/>"),
+    ("Breaks > Next Page", "<pPr><sectPr"),
+    ("Breaks > Continuous", "<type val=\"continuous\"/>"),
+    ("Breaks > Even Page", "<type val=\"evenPage\"/>"),
+    ("Breaks > Odd Page", "<type val=\"oddPage\"/>"),
+    ("Page Borders…", "?Done"),
     ("Size > Letter", "<pgSz w=\"12240\" h=\"15840\"/>"),
     ("Size > Legal", "<pgSz w=\"12240\" h=\"20160\"/>"),
     ("Size > Executive", "<pgSz w=\"10440\" h=\"15120\"/>"),
@@ -551,7 +566,6 @@ const LAYOUTS: &[Case] = &[
     ("Size > F4", "<pgSz w=\"12189\" h=\"18709\"/>"),
     ("Size > Folio", "<pgSz w=\"12240\" h=\"18720\"/>"),
     ("Size > More Paper Sizes…", "?Done"),
-    ("Page Break", "<br type=\"page\"/>"),
     ("Page Setup…", "?Done"),
     ("Paragraph…", "?Done"),
     ("Indent Left = 1 in", "<ind left=\"1440\"/>"),
@@ -694,6 +708,8 @@ fn header(cx: &mut TestAppContext) {
     there(&mut h, false);
     h.press("Page Number > Page Number at the Caret");
     assert!(h.part("header1.xml").contains("<instrText> PAGE </instrText>"));
+    // It is for later sections, and tested with those.
+    assert!(!h.app.shows("Link to Previous"));
     h.press("Different First Page");
     assert!(h.has("<titlePg/>"));
     h.press("Different First Page");

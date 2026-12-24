@@ -1,22 +1,14 @@
 //! Page setup: the size of the paper, its margins and columns, and which headers it shows.
 use crate::object::Rect;
 use std::{collections::HashMap, sync::Arc};
-pub use write_doc::Which;
+use write_doc::page::Widths;
 use write_doc::{
     Snapshot,
     format::{Border, Edges, Formats, VAlign},
     model::{Block, NodeId},
     xml::{El, parse_fragment},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    NextPage,
-    Continuous,
-    NextColumn,
-    EvenPage,
-    OddPage,
-}
+pub use write_doc::{Start, Which, page::BorderPages};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
@@ -24,16 +16,23 @@ pub struct Section {
     pub id: NodeId,
     /// Blocks of the body that belong to it.
     pub blocks: std::ops::Range<usize>,
+    /// The same as the layout counts them: what is in a content control one by one, and only what is on the
+    /// pages, which for the last section is the endnotes too.
+    pub(crate) items: std::ops::Range<usize>,
     pub start: Start,
     pub size: (f32, f32),
     pub margins: Edges<f32>,
     /// A negative margin in the file means that headers never push the text (HD-04).
     pub fixed: (bool, bool),
+    /// Extra room for the binding, and whether that is above the text and not beside it.
     pub gutter: f32,
+    pub gutter_at_top: bool,
     pub header: f32,
     pub footer: f32,
     /// Width of each column and the space after it.
     pub columns: Vec<(f32, f32)>,
+    /// They were not given widths one by one, but share the room.
+    pub even: bool,
     /// Whether a line is drawn between columns.
     pub rule: bool,
     /// Parts by kind, with those taken over from earlier sections filled in.
@@ -47,17 +46,41 @@ pub struct Section {
     /// Distance between the lines of the grid, when it is in use.
     pub grid: Option<f32>,
     pub valign: VAlign,
-    pub borders: Edges<Option<Border>>,
-    /// Borders are measured from the text and not from the edge of the page.
-    pub borders_from_text: bool,
+    pub borders: PageBorders,
     pub bidi: bool,
+}
+
+/// The lines around the pages of a section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageBorders {
+    pub lines: Edges<Option<Border>>,
+    /// They are measured from the text and not from the edge of the paper.
+    pub from_text: bool,
+    pub pages: BorderPages,
+    pub behind: bool,
+}
+
+impl PageBorders {
+    /// Whether a page has them. `first` says that the section begins with it.
+    pub(crate) fn on(&self, first: bool) -> bool {
+        match self.pages {
+            BorderPages::All => true,
+            BorderPages::First => first,
+            BorderPages::NotFirst => !first,
+        }
+    }
 }
 
 impl Section {
     /// Whether both look the same, wherever they are in the text.
     pub(crate) fn alike(&self, other: &Section) -> bool {
-        let blocks = self.blocks.clone();
-        *self == Section { blocks, ..other.clone() }
+        let (blocks, items) = (self.blocks.clone(), self.items.clone());
+        *self == Section { blocks, items, ..other.clone() }
+    }
+    /// Whether their pages look the same. How a section begins is no part of that.
+    pub fn same_pages(&self, other: &Section) -> bool {
+        let Section { id, start, number_start, first_differs, own, even, .. } = self.clone();
+        self.alike(&Section { id, start, number_start, first_differs, own, even, ..other.clone() })
     }
     /// The same on a page where left and right change places.
     pub(crate) fn mirrored(&self) -> Section {
@@ -75,12 +98,24 @@ impl Section {
             Which::Default
         }
     }
+    /// The margins with the room for the binding.
+    pub fn edges(&self) -> Edges<f32> {
+        let m = self.margins;
+        match self.gutter_at_top {
+            true => Edges { top: m.top + self.gutter, ..m },
+            false => Edges { left: m.left + self.gutter, ..m },
+        }
+    }
+    /// The margins as the file has them: negative where headers never push the text.
+    pub fn margins_told(&self) -> Edges<f32> {
+        let sign = |v: f32, fixed: bool| if fixed { -v } else { v };
+        let m = self.margins;
+        Edges { top: sign(m.top, self.fixed.0), bottom: sign(m.bottom, self.fixed.1), ..m }
+    }
     /// The area between the margins, before headers push it.
     pub fn body(&self) -> Rect {
-        let (w, h) = self.size;
-        let m = &self.margins;
-        let left = m.left + self.gutter;
-        Rect::new(left, m.top, (w - left - m.right).max(10.0), (h - m.top - m.bottom).max(10.0))
+        let ((w, h), m) = (self.size, self.edges());
+        Rect::new(m.left, m.top, (w - m.left - m.right).max(10.0), (h - m.top - m.bottom).max(10.0))
     }
     /// Left edge and width of a column.
     pub fn column(&self, n: usize) -> (f32, f32) {
@@ -147,26 +182,12 @@ fn read(
     let (top, bottom) = (m("w:top", 72.0), m("w:bottom", 72.0));
     let gutter = m("w:gutter", 0.0);
     let margins = Edges { top: top.abs(), left: m("w:left", 72.0), bottom: bottom.abs(), right: m("w:right", 72.0) };
-    let width = (size.0 - margins.left - margins.right - gutter).max(10.0);
+    let beside = if formats.gutter_at_top { 0.0 } else { gutter };
+    let width = (size.0 - margins.left - margins.right - beside).max(10.0);
     let cols = e.get("w:cols");
-    let space = tw("w:cols", "w:space").unwrap_or(36.0);
-    let equal = cols.and_then(|c| c.attr("w:equalWidth")).is_none_or(|v| !matches!(v, "0" | "false" | "off"));
-    let set: Vec<(f32, f32)> = cols
-        .into_iter()
-        .flat_map(El::els)
-        .filter(|c| c.name == "w:col")
-        .filter_map(|c| {
-            let n = |a: &str| c.attr(a).and_then(write_doc::format::twips);
-            Some((n("w:w")?, n("w:space").unwrap_or(0.0)))
-        })
-        .collect();
-    let columns = if !equal && !set.is_empty() {
-        set
-    } else {
-        let n = cols.and_then(|c| c.attr("w:num")?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 45);
-        let w = ((width - space * (n - 1) as f32) / n as f32).max(5.0);
-        (0..n).map(|i| (w, if i + 1 < n { space } else { 0.0 })).collect()
-    };
+    let widths = Widths::of(e);
+    let even = matches!(widths, Widths::Even(..));
+    let columns = widths.over(width);
     let mut headers = before.map_or_else(HashMap::new, |b| b.headers.clone());
     let mut footers = before.map_or_else(HashMap::new, |b| b.footers.clone());
     let mut own = Vec::new();
@@ -181,20 +202,17 @@ fn read(
     Section {
         id,
         blocks,
-        start: match e.get("w:type").and_then(El::val) {
-            Some("continuous") => Start::Continuous,
-            Some("nextColumn") => Start::NextColumn,
-            Some("evenPage") => Start::EvenPage,
-            Some("oddPage") => Start::OddPage,
-            _ => Start::NextPage,
-        },
+        items: 0..0,
+        start: Start::of(e.get("w:type").and_then(El::val)),
         size,
         margins,
         fixed: (top < 0.0, bottom < 0.0),
         gutter,
+        gutter_at_top: formats.gutter_at_top,
         header: m("w:header", 36.0),
         footer: m("w:footer", 36.0),
         columns,
+        even,
         rule: cols.and_then(|c| c.attr("w:sep")).is_some_and(|v| matches!(v, "1" | "true" | "on")),
         headers,
         footers,
@@ -212,8 +230,12 @@ fn read(
             Some("bottom") => VAlign::Bottom,
             _ => VAlign::Top,
         },
-        borders: formats.page_borders(borders),
-        borders_from_text: borders.and_then(|b| b.attr("w:offsetFrom")) != Some("page"),
+        borders: PageBorders {
+            lines: formats.page_borders(borders),
+            from_text: borders.and_then(|b| b.attr("w:offsetFrom")) != Some("page"),
+            pages: BorderPages::of(borders.and_then(|b| b.attr("w:display"))),
+            behind: borders.and_then(|b| b.attr("w:zOrder")) == Some("back"),
+        },
         bidi: on("w:bidi"),
     }
 }

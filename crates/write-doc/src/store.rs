@@ -481,6 +481,16 @@ pub fn read_block(
     read_group(tree, at, id, kids)
 }
 
+/// Whether a node is neither a paragraph nor holds any, such as the start of a bookmark.
+pub fn is_mark(meta: &LoroMap) -> bool {
+    let kind = string(meta, "k");
+    kind != "p" && group_kind(&kind).is_none()
+}
+
+pub fn is_table(meta: &LoroMap) -> bool {
+    string(meta, "k") == "tbl"
+}
+
 fn group_kind(kind: &str) -> Option<GroupKind> {
     Some(match kind {
         "tbl" => GroupKind::Table,
