@@ -1,0 +1,298 @@
+//! The read-only picture of a document that layout, saving and the interface work from.
+//!
+//! Formatting is kept as the original property elements, keyed by name. That way a property Write
+//! has never heard of is carried along like any other, and nothing is lost by opening a file.
+use crate::xml::{El, parse_fragment};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Identifies a paragraph, table, row and so on for as long as the document lives.
+///
+/// Undo gives a paragraph it brings back the same id as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(pub(crate) u64);
+
+/// Stands in the text for anything that is not a character: an image, a field code, a bookmark.
+pub const OBJECT: char = '\u{FFFC}';
+
+/// Property elements by key. `<w:jc/>` is stored under `jc`, `<w14:glow/>` under `w14_glow`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Props(Arc<BTreeMap<String, String>>);
+
+impl Props {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+    pub fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+    /// The property as a parsed element.
+    pub fn el(&self, key: &str) -> Option<El> {
+        self.get(key).and_then(|x| parse_fragment(x).ok())
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// A copy with one property set, or removed when `xml` is `None`.
+    pub fn with(&self, key: &str, xml: Option<&str>) -> Props {
+        let mut m = (*self.0).clone();
+        match xml {
+            Some(x) => m.insert(key.into(), x.into()),
+            None => m.remove(key),
+        };
+        Props(Arc::new(m))
+    }
+}
+
+impl FromIterator<(String, String)> for Props {
+    fn from_iter<T: IntoIterator<Item = (String, String)>>(it: T) -> Self {
+        let mut m: BTreeMap<String, String> = BTreeMap::new();
+        for (k, v) in it {
+            // The same property twice is invalid, but dropping one would lose content.
+            m.entry(k).and_modify(|old| old.push_str(&v)).or_insert(v);
+        }
+        Props(Arc::new(m))
+    }
+}
+
+/// How an [`OBJECT`] character is written back into the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjKind {
+    /// Inside a run, such as an image or a field code.
+    InRun,
+    /// Between runs, such as a bookmark or an equation.
+    Beside,
+    /// The opening half of something that wraps text, such as a link. Has no width.
+    Open,
+    /// The matching closing half.
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Obj {
+    pub kind: ObjKind,
+    pub xml: Arc<str>,
+}
+
+impl Obj {
+    /// The parsed element. For [`ObjKind::Open`] this is the wrapper without its content.
+    pub fn el(&self) -> Option<El> {
+        match self.kind {
+            ObjKind::InRun | ObjKind::Beside => parse_fragment(&self.xml).ok(),
+            ObjKind::Open => {
+                let mut closed = self.xml.to_string();
+                for name in open_names(&self.xml).iter().rev() {
+                    closed.push_str(&format!("</{name}>"));
+                }
+                parse_fragment(&closed).ok()
+            }
+            ObjKind::Close => None,
+        }
+    }
+    /// The name of the element this object is or opens.
+    pub fn name(&self) -> &str {
+        let s = self.xml.trim_start_matches(['<', '/']);
+        &s[..s.find([' ', '/', '>', '\t', '\n', '\r']).unwrap_or(s.len())]
+    }
+}
+
+/// The names of the elements left open at the end of `xml`, outermost first.
+fn open_names(xml: &str) -> Vec<String> {
+    let (mut open, mut rest) = (Vec::new(), xml);
+    while let Some(i) = rest.find('<') {
+        let tag = &rest[i + 1..];
+        // A quoted attribute value may contain '>'.
+        let mut quote = None;
+        let end = tag.char_indices().find(|(_, c)| match (quote, c) {
+            (None, '>') => true,
+            (None, '"' | '\'') => {
+                quote = Some(*c);
+                false
+            }
+            (Some(q), c) if q == *c => {
+                quote = None;
+                false
+            }
+            _ => false,
+        });
+        let Some((end, _)) = end else { break };
+        let body = &tag[..end];
+        if body.starts_with('/') {
+            open.pop();
+        } else if !body.ends_with('/') && !body.starts_with(['!', '?']) {
+            open.push(body.split_whitespace().next().unwrap_or_default().to_string());
+        }
+        rest = &tag[end + 1..];
+    }
+    open
+}
+
+/// A stretch of text with one formatting, or a single object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Length in characters.
+    pub len: usize,
+    pub props: Props,
+    pub obj: Option<Obj>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Para {
+    pub id: NodeId,
+    /// Attributes of the paragraph element, kept because comments refer to them.
+    pub attrs: String,
+    pub props: Props,
+    /// Tabs are `\t` and line breaks `\n`; everything else that is not text is an [`OBJECT`].
+    pub text: String,
+    pub runs: Vec<Run>,
+}
+
+impl Para {
+    /// Length in characters, objects included.
+    pub fn len(&self) -> usize {
+        self.runs.iter().map(|r| r.len).sum()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+    /// Runs with the character position where each one starts.
+    pub fn spans(&self) -> impl Iterator<Item = (usize, &Run)> {
+        self.runs.iter().scan(0, |at, r| {
+            let start = *at;
+            *at += r.len;
+            Some((start, r))
+        })
+    }
+    /// The run that holds the character at `at`.
+    pub fn run_at(&self, at: usize) -> Option<&Run> {
+        self.spans().find(|(s, r)| (*s..s + r.len).contains(&at)).map(|(_, r)| r)
+    }
+    /// The text a reader sees, without objects.
+    pub fn plain(&self) -> String {
+        self.text.chars().filter(|c| *c != OBJECT).collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GroupKind {
+    Table,
+    Row,
+    Cell,
+    /// Content wrapped in something without its own place on the page, such as a content control.
+    Wrap,
+    /// A footnote, endnote or comment inside its own part.
+    Note,
+}
+
+/// A node that holds other nodes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: NodeId,
+    pub kind: GroupKind,
+    pub attrs: String,
+    pub props: Props,
+    /// Table: the column grid. Row: exceptions to the table properties. Wrap: the opening XML.
+    pub shell: String,
+    /// Wrap: the closing XML. Empty for the other kinds.
+    pub tail: String,
+    pub kids: Vec<Block>,
+}
+
+impl Group {
+    /// Direct children of one kind, looking through wrappers.
+    pub fn parts(&self, kind: GroupKind) -> Vec<&Arc<Group>> {
+        let mut out = Vec::new();
+        for k in &self.kids {
+            match k {
+                Block::Group(g) if g.kind == kind => out.push(g),
+                Block::Group(g) if g.kind == GroupKind::Wrap => out.extend(g.parts(kind)),
+                _ => {}
+            }
+        }
+        out
+    }
+    pub fn attr(&self, name: &str) -> Option<String> {
+        parse_fragment(&format!("<x{}/>", self.attrs)).ok()?.attr(name).map(str::to_string)
+    }
+}
+
+/// Content that is kept and written back but not edited in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raw {
+    pub id: NodeId,
+    pub xml: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Para(Arc<Para>),
+    Group(Arc<Group>),
+    Raw(Arc<Raw>),
+    /// The page setup of the last section. Earlier sections keep theirs in a paragraph.
+    Section(Arc<Raw>),
+}
+
+impl Block {
+    pub fn id(&self) -> NodeId {
+        match self {
+            Block::Para(p) => p.id,
+            Block::Group(g) => g.id,
+            Block::Raw(r) | Block::Section(r) => r.id,
+        }
+    }
+    /// Whether both are the very same allocation, which means nothing in them changed.
+    pub fn same(&self, other: &Block) -> bool {
+        match (self, other) {
+            (Block::Para(a), Block::Para(b)) => Arc::ptr_eq(a, b),
+            (Block::Group(a), Block::Group(b)) => Arc::ptr_eq(a, b),
+            (Block::Raw(a), Block::Raw(b)) | (Block::Section(a), Block::Section(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+    /// Calls `f` for this paragraph or every paragraph below, in document order.
+    pub fn each_para<'a>(&'a self, f: &mut impl FnMut(&'a Arc<Para>)) {
+        match self {
+            Block::Para(p) => f(p),
+            Block::Group(g) => g.kids.iter().for_each(|k| k.each_para(f)),
+            Block::Raw(_) | Block::Section(_) => {}
+        }
+    }
+}
+
+/// One flow of text: the body, a header, or all footnotes together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Story {
+    /// The part it is stored in, such as `word/header1.xml`.
+    pub part: String,
+    pub blocks: Vec<Block>,
+}
+
+impl Story {
+    pub fn paras(&self) -> Vec<&Arc<Para>> {
+        let mut out = Vec::new();
+        self.blocks.iter().for_each(|b| b.each_para(&mut |p| out.push(p)));
+        out
+    }
+}
+
+/// The key a property element is stored under.
+pub fn key_of(name: &str) -> String {
+    name.strip_prefix("w:").map_or_else(|| name.replace(':', "_"), str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrappers_can_be_read_without_their_content() {
+        let o = |xml: &str| Obj { kind: ObjKind::Open, xml: xml.into() };
+        let link = o("<w:hyperlink r:id=\"rId4\" w:tooltip=\"a > b\">");
+        assert_eq!(link.name(), "w:hyperlink");
+        assert_eq!(link.el().unwrap().attr("r:id"), Some("rId4"));
+        let sdt = o("<w:sdt><w:sdtPr><w:alias w:val=\"Name\"/></w:sdtPr><w:sdtContent>");
+        assert_eq!(sdt.el().unwrap().path(&["w:sdtPr", "w:alias"]).unwrap().val(), Some("Name"));
+    }
+}

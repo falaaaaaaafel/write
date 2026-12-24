@@ -1,0 +1,610 @@
+//! Changing a document. Each call to [`Document::edit`] is one step for undo.
+use crate::{
+    Document, Error, Result,
+    document::{Sheet, Snapshot},
+    model::*,
+    store::{self, Item, items_of},
+    xml::{El, parse_fragment},
+};
+use loro::{LoroMap, LoroText, TreeParentId};
+use std::{collections::HashSet, ops::Range, sync::Arc};
+
+/// A place between two characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pos {
+    pub para: NodeId,
+    /// Counted in characters, objects included.
+    pub at: usize,
+}
+
+/// A selection. The caret is at `head`; both ends are equal when nothing is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Pos,
+    pub head: Pos,
+}
+
+impl Selection {
+    pub fn caret(at: Pos) -> Self {
+        Selection { anchor: at, head: at }
+    }
+    pub fn is_caret(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// Styles, numbering and settings.
+type Sheets = [Arc<Sheet>; 3];
+
+/// What one step changed in one story: `old` stood where `new` stands now.
+struct Change {
+    story: usize,
+    at: usize,
+    old: Vec<Block>,
+    new: Vec<Block>,
+}
+
+/// One entry in the undo list. Typing adds to the same entry until something else happens.
+struct Step {
+    typing: bool,
+    changes: Vec<Change>,
+    /// Definitions before and after, when they changed.
+    sheets: Option<(Sheets, Sheets)>,
+    before: Option<Selection>,
+    after: Option<Selection>,
+}
+
+/// Undo history, kept as the parts of the document that each step replaced.
+///
+/// The store has an undo of its own, but it loses formatting when deleted text comes back.
+#[derive(Default)]
+pub(crate) struct History {
+    done: Vec<Step>,
+    undone: Vec<Step>,
+}
+
+/// More steps than anyone goes back, few enough to stay small in memory.
+const MAX_STEPS: usize = 5000;
+
+fn changes(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
+    let mut out = Vec::new();
+    for (story, (a, b)) in before.stories.iter().zip(&after.stories).enumerate() {
+        if Arc::ptr_eq(a, b) {
+            continue;
+        }
+        let (a, b) = (&a.blocks, &b.blocks);
+        let at = a.iter().zip(b).take_while(|(x, y)| x.same(y)).count();
+        let tail = a[at..].iter().rev().zip(b[at..].iter().rev()).take_while(|(x, y)| x.same(y)).count();
+        out.push(Change { story, at, old: a[at..a.len() - tail].to_vec(), new: b[at..b.len() - tail].to_vec() });
+    }
+    out
+}
+
+impl Document {
+    /// Runs `f` as one undoable step and returns the selection it leaves.
+    ///
+    /// If `f` fails, everything it did is taken back.
+    pub fn edit(
+        &mut self,
+        before: Option<Selection>,
+        f: impl FnOnce(&mut Editor) -> Result<Option<Selection>>,
+    ) -> Result<Option<Selection>> {
+        self.step(before, false, f)
+    }
+
+    /// Like [`Self::edit`] for typed characters, which undo together as one step.
+    pub fn edit_typing(
+        &mut self,
+        before: Option<Selection>,
+        f: impl FnOnce(&mut Editor) -> Result<Option<Selection>>,
+    ) -> Result<Option<Selection>> {
+        self.step(before, true, f)
+    }
+
+    /// Ends the current stretch of typing, so what follows is undone separately.
+    pub fn break_typing(&mut self) {
+        if let Some(s) = self.history.done.last_mut() {
+            s.typing = false;
+        }
+    }
+
+    fn step(
+        &mut self,
+        before: Option<Selection>,
+        typing: bool,
+        f: impl FnOnce(&mut Editor) -> Result<Option<Selection>>,
+    ) -> Result<Option<Selection>> {
+        let was = self.snapshot().clone();
+        let result = f(&mut Editor { doc: self });
+        self.commit()?;
+        let after = match result {
+            Ok(a) => a,
+            Err(e) => {
+                self.restore(&was.stories, &was.sheets())?;
+                return Err(e);
+            }
+        };
+        let now = self.snapshot().clone();
+        let changes = changes(&was, &now);
+        let sheets = (was.sheets() != now.sheets()).then(|| (was.sheets(), now.sheets()));
+        if changes.is_empty() && sheets.is_none() {
+            return Ok(after);
+        }
+        self.history.undone.clear();
+        // Typing extends the last step when it replaces exactly the blocks that step made.
+        if typing
+            && sheets.is_none()
+            && let Some(last) = self.history.done.last_mut()
+            && last.typing
+            && let ([l], [c]) = (&mut last.changes[..], &changes[..])
+            && (l.story, l.at, l.new.len()) == (c.story, c.at, c.old.len())
+        {
+            l.new = c.new.clone();
+            last.after = after;
+            return Ok(after);
+        }
+        self.history.done.push(Step { typing, changes, sheets, before, after });
+        if self.history.done.len() > MAX_STEPS {
+            self.history.done.remove(0);
+        }
+        Ok(after)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.done.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.history.undone.is_empty()
+    }
+
+    /// Takes back the last step and returns the selection from before it.
+    pub fn undo(&mut self) -> Result<Option<Selection>> {
+        let Some(mut step) = self.history.done.pop() else { return Ok(None) };
+        step.typing = false;
+        self.replay(&step, false)?;
+        let selection = step.before;
+        self.history.undone.push(step);
+        Ok(selection)
+    }
+
+    pub fn redo(&mut self) -> Result<Option<Selection>> {
+        let Some(step) = self.history.undone.pop() else { return Ok(None) };
+        self.replay(&step, true)?;
+        let selection = step.after;
+        self.history.done.push(step);
+        Ok(selection)
+    }
+
+    fn replay(&mut self, step: &Step, forward: bool) -> Result<()> {
+        let mut want = self.snapshot().stories.clone();
+        for c in &step.changes {
+            let (from, to) = if forward { (&c.old, &c.new) } else { (&c.new, &c.old) };
+            let mut blocks = want[c.story].blocks.clone();
+            blocks.splice(c.at..c.at + from.len(), to.iter().cloned());
+            want[c.story] = Arc::new(Story { part: want[c.story].part.clone(), blocks });
+        }
+        let sheets = match &step.sheets {
+            Some((old, new)) => if forward { new } else { old }.clone(),
+            None => self.snapshot().sheets(),
+        };
+        self.restore(&want, &sheets)
+    }
+}
+
+impl Snapshot {
+    /// Puts the two ends of a selection in document order.
+    pub fn ordered(&self, s: Selection) -> Option<(Pos, Pos)> {
+        let first = if s.anchor.para == s.head.para {
+            s.anchor.at <= s.head.at
+        } else {
+            let hit = |p: &&Arc<Para>| p.id == s.anchor.para || p.id == s.head.para;
+            self.stories.iter().find_map(|st| st.paras().into_iter().find(hit).map(|p| p.id == s.anchor.para))?
+        };
+        Some(if first { (s.anchor, s.head) } else { (s.head, s.anchor) })
+    }
+    pub fn para(&self, id: NodeId) -> Option<&Arc<Para>> {
+        self.stories.iter().find_map(|s| s.paras().into_iter().find(|p| p.id == id))
+    }
+}
+
+/// The pairs inside a paragraph that must stay whole: links, fields, bookmarks and the like.
+/// Returns the parts of `range` that can go without breaking one.
+fn deletable(p: &Para, range: Range<usize>) -> Vec<Range<usize>> {
+    /// Which pair an object belongs to, and whether it opens or closes it.
+    enum Half {
+        Open(String),
+        Inner,
+        Close(String),
+    }
+    let half = |o: &Obj| -> Option<Half> {
+        let id = || o.el().and_then(|e| e.attr("w:id").map(str::to_string)).unwrap_or_default();
+        match (o.kind, o.name()) {
+            (ObjKind::Open, _) => Some(Half::Open("wrap".into())),
+            (ObjKind::Close, _) => Some(Half::Close("wrap".into())),
+            (_, "w:fldChar") => Some(match o.el()?.attr("w:fldCharType")? {
+                "begin" => Half::Open("field".into()),
+                "end" => Half::Close("field".into()),
+                _ => Half::Inner,
+            }),
+            (_, "w:instrText") => Some(Half::Inner),
+            (ObjKind::Beside, n) if n.ends_with("Start") => Some(Half::Open(format!("{}{}", &n[..n.len() - 5], id()))),
+            (ObjKind::Beside, n) if n.ends_with("End") => Some(Half::Close(format!("{}{}", &n[..n.len() - 3], id()))),
+            _ => None,
+        }
+    };
+    let mut keep: HashSet<usize> = HashSet::new();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    // Field internals wait for the field to end inside the range.
+    let mut inner: Vec<usize> = Vec::new();
+    for (at, r) in p.spans() {
+        if !range.contains(&at) {
+            continue;
+        }
+        match r.obj.as_ref().and_then(half) {
+            Some(Half::Open(k)) => open.push((k, at)),
+            Some(Half::Inner) => inner.push(at),
+            Some(Half::Close(k)) => match open.iter().rposition(|(o, _)| *o == k) {
+                Some(i) => {
+                    let start = open.remove(i).1;
+                    if k == "field" {
+                        inner.retain(|n| *n < start);
+                    }
+                }
+                None => {
+                    keep.insert(at);
+                }
+            },
+            None => {}
+        }
+    }
+    keep.extend(open.into_iter().map(|(_, at)| at).chain(inner));
+    let mut out = Vec::new();
+    let mut from = range.start;
+    let mut kept: Vec<_> = keep.into_iter().collect();
+    kept.sort_unstable();
+    for k in kept.into_iter().chain([range.end]) {
+        if from < k {
+            out.push(from..k);
+        }
+        from = k + 1;
+    }
+    out
+}
+
+/// The changes available inside [`Document::edit`].
+pub struct Editor<'a> {
+    doc: &'a mut Document,
+}
+
+impl Editor<'_> {
+    pub fn snapshot(&self) -> &Arc<Snapshot> {
+        self.doc.snapshot()
+    }
+
+    fn text(&self, id: NodeId) -> Result<LoroText> {
+        let (tree, at) = self.doc.node(id)?;
+        store::text_of(&tree, at)
+    }
+    fn meta(&self, id: NodeId) -> Result<LoroMap> {
+        let (tree, at) = self.doc.node(id)?;
+        Ok(tree.get_meta(at)?)
+    }
+
+    /// The paragraph as it is right now, including changes made earlier in this edit.
+    pub fn para(&self, id: NodeId) -> Result<Para> {
+        let (tree, at) = self.doc.node(id)?;
+        store::read_para(&tree, at, id)
+    }
+
+    /// The formatting that text typed at `pos` takes on.
+    pub fn typing_props(&self, pos: Pos) -> Result<Props> {
+        Ok(typing_props(&self.para(pos.para)?, pos.at))
+    }
+
+    /// Inserts text and returns the position after it. `\n` is a line break, not a new paragraph.
+    pub fn insert_text(&mut self, pos: Pos, text: &str, props: Option<&Props>) -> Result<Pos> {
+        let props = match props {
+            Some(p) => p.clone(),
+            None => self.typing_props(pos)?,
+        };
+        let items: Vec<Item> = text
+            .chars()
+            .filter(|c| crate::xml::legal(*c) && !matches!(c, '\r' | &OBJECT))
+            .map(|ch| Item { ch, props: props.clone(), obj: None })
+            .collect();
+        self.insert_items(pos, &items)
+    }
+
+    /// Inserts an object such as an image, written as the element that goes inside a run.
+    pub fn insert_object(&mut self, pos: Pos, kind: ObjKind, xml: &str) -> Result<Pos> {
+        let props = self.typing_props(pos)?;
+        self.insert_items(pos, &[Item { ch: OBJECT, props, obj: Some(Obj { kind, xml: xml.into() }) }])
+    }
+
+    fn insert_items(&mut self, pos: Pos, items: &[Item]) -> Result<Pos> {
+        store::put_items(&self.text(pos.para)?, pos.at, items)?;
+        Ok(Pos { at: pos.at + items.len(), ..pos })
+    }
+
+    /// Replaces the object at `pos`, for example after an image is resized.
+    pub fn replace_object(&mut self, pos: Pos, xml: &str) -> Result<()> {
+        let p = self.para(pos.para)?;
+        let run = p
+            .run_at(pos.at)
+            .filter(|r| r.obj.is_some())
+            .ok_or_else(|| Error::Edit("there is no object here".into()))?;
+        let obj = run.obj.as_ref().map(|o| Obj { kind: o.kind, xml: xml.into() });
+        let item = Item { ch: OBJECT, props: run.props.clone(), obj };
+        self.text(pos.para)?.delete(pos.at, 1)?;
+        self.insert_items(pos, &[item]).map(drop)
+    }
+
+    fn delete_in(&mut self, id: NodeId, range: Range<usize>) -> Result<()> {
+        let p = self.para(id)?;
+        let text = self.text(id)?;
+        for r in deletable(&p, range.start..range.end.min(p.len())).into_iter().rev() {
+            text.delete(r.start, r.len())?;
+        }
+        self.prune(id)
+    }
+
+    /// Removes links and the like that no longer hold anything. Content controls stay.
+    fn prune(&mut self, id: NodeId) -> Result<()> {
+        loop {
+            let p = self.para(id)?;
+            let spans: Vec<_> = p.spans().collect();
+            let empty = spans.windows(2).find(|w| {
+                let kind = |i: usize| w[i].1.obj.as_ref().map(|o| (o.kind, o.name() != "w:sdt"));
+                kind(0) == Some((ObjKind::Open, true)) && kind(1).is_some_and(|k| k.0 == ObjKind::Close)
+            });
+            let Some(w) = empty else { return Ok(()) };
+            self.text(id)?.delete(w[0].0, 2)?;
+        }
+    }
+
+    /// Deletes everything between two positions, given in document order. Paragraphs that end up
+    /// side by side are joined; tables are only removed when they lie wholly inside.
+    pub fn delete(&mut self, from: Pos, to: Pos) -> Result<Pos> {
+        if from.para == to.para {
+            self.delete_in(from.para, from.at..to.at)?;
+            return Ok(Pos { at: from.at.min(self.para(from.para)?.len()), ..from });
+        }
+        let snap = self.snapshot().clone();
+        let story = snap.stories.iter().find(|s| s.paras().iter().any(|p| p.id == from.para)).cloned();
+        let story = story.ok_or_else(|| Error::Edit("the selection is outside the document".into()))?;
+        let mut state = Sweep { from: from.para, to: to.para, inside: false, remove: vec![], clear: vec![] };
+        state.walk(&story.blocks);
+        for id in state.clear {
+            self.delete_in(id, 0..usize::MAX)?;
+        }
+        for id in state.remove {
+            self.remove(id)?;
+        }
+        self.delete_in(from.para, from.at..usize::MAX)?;
+        self.delete_in(to.para, 0..to.at)?;
+        let from = Pos { at: from.at.min(self.para(from.para)?.len()), ..from };
+        let ((tree, a), (_, b)) = (self.doc.node(from.para)?, self.doc.node(to.para)?);
+        if tree.parent(a) == tree.parent(b) {
+            self.join(from.para, to.para)?;
+        }
+        Ok(from)
+    }
+
+    /// Appends paragraph `b` to `a` and removes `b`.
+    fn join(&mut self, a: NodeId, b: NodeId) -> Result<()> {
+        let (first, second) = (self.para(a)?, self.para(b)?);
+        let items = items_of(&second, 0);
+        store::put_items(&self.text(a)?, first.len(), &items)?;
+        let base = if first.is_empty() { &second } else { &first };
+        // The mark that remains is the second one, and it holds the section break if there is one.
+        let props = base.props.with("sectPr", second.props.get("sectPr"));
+        self.replace_props(a, &props)?;
+        self.remove(b)
+    }
+
+    /// Ends the paragraph at `pos` and returns the start of the new one.
+    pub fn split(&mut self, pos: Pos) -> Result<Pos> {
+        let p = self.para(pos.para)?;
+        let (tree, node) = self.doc.node(pos.para)?;
+        let parent = tree.parent(node).unwrap_or(TreeParentId::Root);
+        let siblings = tree.children(parent).unwrap_or_default();
+        let index = siblings.iter().position(|n| *n == node).unwrap_or(siblings.len());
+        let mut make = |at: usize| -> Result<NodeId> {
+            let new = tree.create_at(parent, at)?;
+            let meta = tree.get_meta(new)?;
+            meta.insert("k", "p")?;
+            meta.insert_container("t", LoroText::new())?;
+            Ok(self.doc.name_beside(pos.para, new))
+        };
+        if pos.at == 0 && !p.is_empty() {
+            let id = make(index)?;
+            self.replace_props(id, &p.props.with("sectPr", None))?;
+            return Ok(pos);
+        }
+        // Links that run across the split are closed before it and opened again after it.
+        let (mut open, mut closing) = (Vec::new(), Vec::new());
+        for (at, r) in p.spans() {
+            let Some(o) = &r.obj else { continue };
+            match (o.kind, at < pos.at) {
+                (ObjKind::Open, true) => open.push(o.clone()),
+                (ObjKind::Close, true) => drop(open.pop()),
+                (ObjKind::Open, false) => closing.push(None),
+                (ObjKind::Close, false) => {
+                    if closing.last().is_some_and(Option::is_none) {
+                        closing.pop();
+                    } else {
+                        closing.push(Some(o.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let marker = |o: Obj| Item { ch: OBJECT, props: Props::default(), obj: Some(o) };
+        let mut tail: Vec<Item> = open.iter().cloned().map(marker).collect();
+        let start = tail.len();
+        tail.extend(items_of(&p, pos.at));
+        let id = make(index + 1)?;
+        self.replace_props(id, &p.props)?;
+        store::put_items(&self.text(id)?, 0, &tail)?;
+        let text = self.text(pos.para)?;
+        text.delete(pos.at, p.len() - pos.at)?;
+        let ends: Vec<Item> = closing.into_iter().flatten().take(open.len()).map(marker).collect();
+        store::put_items(&text, pos.at, &ends)?;
+        self.prune(pos.para)?;
+        if p.props.has("sectPr") {
+            self.replace_props(pos.para, &p.props.with("sectPr", None))?;
+        }
+        let before = self.para(id)?.len();
+        self.prune(id)?;
+        Ok(Pos { para: id, at: start - (before - self.para(id)?.len()).min(start) })
+    }
+
+    /// Sets one character property on a range, or clears it with `None`.
+    pub fn format(&mut self, id: NodeId, range: Range<usize>, key: &str, xml: Option<&str>) -> Result<()> {
+        let end = range.end.min(self.para(id)?.len());
+        if range.start >= end {
+            return Ok(());
+        }
+        let text = self.text(id)?;
+        match xml {
+            Some(x) => text.mark(range.start..end, key, x)?,
+            None => text.unmark(range.start..end, key)?,
+        }
+        Ok(())
+    }
+
+    /// Sets one property of a paragraph, table, row or cell, or clears it with `None`.
+    pub fn set_prop(&mut self, id: NodeId, key: &str, xml: Option<&str>) -> Result<()> {
+        let meta = self.meta(id)?;
+        let name = format!("p.{key}");
+        match xml {
+            Some(x) => meta.insert(&name, x)?,
+            None if meta.get(&name).is_some() => meta.delete(&name)?,
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn replace_props(&mut self, id: NodeId, props: &Props) -> Result<()> {
+        let now = store::meta_props(&self.meta(id)?);
+        for (k, _) in now.iter().filter(|(k, _)| !props.has(k)) {
+            self.set_prop(id, k, None)?;
+        }
+        for (k, v) in props.iter().filter(|(k, v)| now.get(k) != Some(v)) {
+            self.set_prop(id, k, Some(v))?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the XML of a block that is kept whole, a table's column grid, or the final page setup.
+    pub fn set_shell(&mut self, id: NodeId, xml: &str) -> Result<()> {
+        Ok(self.meta(id)?.insert("s", xml)?)
+    }
+
+    pub fn remove(&mut self, id: NodeId) -> Result<()> {
+        let (tree, at) = self.doc.node(id)?;
+        Ok(tree.delete(at)?)
+    }
+
+    /// Inserts blocks given as XML next to `beside`, and returns the new nodes.
+    pub fn insert_xml(&mut self, beside: NodeId, after: bool, xml: &str) -> Result<Vec<NodeId>> {
+        let source: Arc<str> = format!("<x>{xml}</x>").into();
+        let parsed = crate::xml::Parsed { root: parse_fragment(&source)?, source };
+        let (tree, node) = self.doc.node(beside)?;
+        let parent = tree.parent(node).unwrap_or(TreeParentId::Root);
+        let siblings = tree.children(parent).unwrap_or_default();
+        let index = siblings.iter().position(|n| *n == node).map_or(siblings.len(), |i| i + usize::from(after));
+        store::import_blocks(&tree, parent, &parsed.root, &parsed, &mut |_, _| {})?;
+        let mut new = Vec::new();
+        for (n, at) in tree.children(parent).unwrap_or_default().split_off(siblings.len()).into_iter().enumerate() {
+            tree.mov_to(at, parent, index + n)?;
+            new.push(self.doc.name_beside(beside, at));
+        }
+        Ok(new)
+    }
+
+    /// Replaces, adds or (with `None`) removes a definition in `styles`, `numbering` or `settings`.
+    pub fn define(&mut self, sheet: &str, key: &str, xml: Option<&str>) -> Result<()> {
+        if let Some(x) = xml {
+            parse_fragment(x)?;
+        }
+        self.doc.set_entry(sheet, key, xml)
+    }
+
+    /// Stores a picture and returns the link id to use from the story that holds `near`.
+    pub fn add_image(&mut self, near: NodeId, ext: &str, content_type: &str, data: Vec<u8>) -> Result<String> {
+        let part = self.doc.part_of(near).ok_or_else(|| Error::Edit("the document has no such place".into()))?;
+        let folder = part.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
+        self.doc.change_package(|p| {
+            let name = p.add_part(&format!("{folder}media/image"), ext, content_type, data)?;
+            p.add_rel(&part, "image", &name, false)
+        })
+    }
+
+    /// Stores a web address and returns the link id to use from the story that holds `near`.
+    pub fn add_link(&mut self, near: NodeId, url: &str) -> Result<String> {
+        let part = self.doc.part_of(near).ok_or_else(|| Error::Edit("the document has no such place".into()))?;
+        self.doc.change_package(|p| p.add_rel(&part, "hyperlink", url, true))
+    }
+}
+
+/// The formatting that text typed at `at` takes on: that of the text before it, else after it,
+/// else that of the paragraph mark.
+pub fn typing_props(p: &Para, at: usize) -> Props {
+    let wide = |r: &Run| r.obj.as_ref().is_none_or(|o| o.kind == ObjKind::InRun);
+    let mut left_link = false;
+    let mut before = None;
+    for (_, r) in p.spans().take_while(|(s, _)| *s < at) {
+        if wide(r) {
+            (before, left_link) = (Some(r), false);
+        } else if r.obj.as_ref().is_some_and(|o| o.kind == ObjKind::Close && o.name() == "w:hyperlink") {
+            left_link = true;
+        }
+    }
+    match before.or_else(|| p.spans().map(|(_, r)| r).find(|r| wide(r))) {
+        // Text after a link should not look like part of it.
+        Some(r) if left_link => r.props.with("rStyle", None).with("u", None).with("color", None),
+        Some(r) => r.props.clone(),
+        None => p.props.el("rPr").map_or_else(Props::default, |e| props_of(&e)),
+    }
+}
+
+/// The children of a property element, as properties.
+pub fn props_of(e: &El) -> Props {
+    e.els().map(|k| (key_of(&k.name), k.to_string())).collect()
+}
+
+/// Walks a story to find what lies between two paragraphs.
+struct Sweep {
+    from: NodeId,
+    to: NodeId,
+    inside: bool,
+    remove: Vec<NodeId>,
+    clear: Vec<NodeId>,
+}
+
+impl Sweep {
+    fn holds_end(&self, b: &Block) -> bool {
+        let mut found = false;
+        b.each_para(&mut |p| found |= p.id == self.from || p.id == self.to);
+        found
+    }
+    fn walk(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            match b {
+                Block::Para(p) if p.id == self.from => self.inside = true,
+                Block::Para(p) if p.id == self.to => self.inside = false,
+                Block::Section(_) => {}
+                // Rows and cells keep their place in a table that is only partly selected.
+                Block::Group(g) if self.holds_end(b) => self.walk(&g.kids),
+                Block::Group(g)
+                    if self.inside && matches!(g.kind, GroupKind::Row | GroupKind::Cell | GroupKind::Note) =>
+                {
+                    b.each_para(&mut |p| self.clear.push(p.id));
+                }
+                _ if self.inside => self.remove.push(b.id()),
+                _ => {}
+            }
+        }
+    }
+}

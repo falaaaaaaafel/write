@@ -1,0 +1,183 @@
+//! Opens every `.docx` below a folder, saves it twice and compares the content.
+//!
+//! `roundtrip <folder> [take every nth file]`. The plain save must keep every part byte for byte.
+//! The rewritten save must say the same in every part, read by code that shares nothing with the
+//! code under test except the XML parser.
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+use write_doc::{
+    Document, Error,
+    package::Package,
+    xml::{El, Node, parse_part},
+};
+
+const WRAPS: [&str; 11] = [
+    "w:hyperlink",
+    "w:ins",
+    "w:del",
+    "w:moveFrom",
+    "w:moveTo",
+    "w:smartTag",
+    "w:customXml",
+    "w:fldSimple",
+    "w:dir",
+    "w:bdo",
+    "w:sdt",
+];
+
+/// Everything an element says, one line per fact, without what may legitimately differ.
+fn facts(e: &El, out: &mut Vec<String>) {
+    if e.name == "w:p" {
+        out.push(format!("<w:p{:?}", e.attrs));
+        if let Some(p) = e.get("w:pPr") {
+            out.push(sorted(p));
+        }
+        inline(e, out);
+        return out.push("/w:p".into());
+    }
+    if e.name.ends_with("Pr") && e.name != "w:sdtPr" {
+        return out.push(sorted(e));
+    }
+    out.push(format!("<{}{:?}", e.name, e.attrs));
+    for k in &e.kids {
+        match k {
+            Node::El(k) => facts(k, out),
+            Node::Text(t) if t.trim().is_empty() => {}
+            Node::Text(t) => out.push(t.clone()),
+        }
+    }
+    out.push(format!("/{}", e.name));
+}
+
+/// Property elements may come in any order.
+fn sorted(e: &El) -> String {
+    let mut v: Vec<String> = e.els().map(El::to_string).collect();
+    v.sort();
+    if v.is_empty() { String::new() } else { format!("{}{v:?}", e.name) }
+}
+
+fn inline(p: &El, out: &mut Vec<String>) {
+    for e in p.els() {
+        match e.name.as_str() {
+            "w:pPr" | "w:proofErr" | "w:lastRenderedPageBreak" => {}
+            "w:r" => {
+                let f = e.get("w:rPr").map(sorted).unwrap_or_default();
+                for k in e.els() {
+                    match k.name.as_str() {
+                        "w:rPr" | "w:lastRenderedPageBreak" | "w:proofErr" => {}
+                        n @ ("w:t" | "w:delText") => {
+                            let t = k.text().replace(['\t', '\n', '\r'], " ");
+                            let t = if k.attr("xml:space") == Some("preserve") { &t } else { t.trim_matches(' ') };
+                            out.extend(t.chars().map(|c| format!("{n} {c} {f}")));
+                        }
+                        _ => out.push(format!("{k} {f}")),
+                    }
+                }
+            }
+            n if WRAPS.contains(&n) => {
+                out.push(format!("<{n}{:?}", e.attrs));
+                match e.get("w:sdtContent") {
+                    Some(c) => {
+                        e.els().filter(|k| k.name != "w:sdtContent").for_each(|k| out.push(k.to_string()));
+                        inline(c, out);
+                    }
+                    None => inline(e, out),
+                }
+                out.push(format!("/{n}"));
+            }
+            _ => out.push(e.to_string()),
+        }
+    }
+}
+
+fn check(path: &Path) -> Result<bool, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let doc = match Document::open(&bytes) {
+        Ok(d) => d,
+        Err(Error::NotDocx) => return Ok(false),
+        Err(e) => return Err(format!("open: {e}")),
+    };
+    let before = Package::read(&bytes).map_err(|e| e.to_string())?;
+    let read = |b: write_doc::Result<Vec<u8>>| b.and_then(|b| Package::read(&b)).map_err(|e| format!("save: {e}"));
+    let (plain, anew) = (read(doc.save())?, read(doc.save_rewritten())?);
+    for n in before.names() {
+        if plain.get(n) != before.get(n) {
+            return Err(format!("plain save changed {n}"));
+        }
+        let (a, b) = (before.get(n).expect("listed"), anew.get(n).ok_or_else(|| format!("{n} is missing"))?);
+        if a == b {
+            continue;
+        }
+        let parse = |b: &[u8]| parse_part(b).map_err(|e| format!("{n}: {e}"));
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        facts(&parse(a)?.root, &mut x);
+        facts(&parse(b)?.root, &mut y);
+        x.retain(|f| !f.is_empty());
+        y.retain(|f| !f.is_empty());
+        if x != y {
+            let i = x.iter().zip(&y).take_while(|(a, b)| a == b).count();
+            let show = |v: &[String]| v.get(i).map_or("(end)".into(), |s| s.chars().take(160).collect::<String>());
+            return Err(format!("{n} fact {i}: was {} now {}", show(&x), show(&y)));
+        }
+    }
+    Ok(true)
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect(&p, out);
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("docx") || x.eq_ignore_ascii_case("docm")) {
+            out.push(p);
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut files = Vec::new();
+    collect(Path::new(&args[1]), &mut files);
+    files.sort();
+    let files: Vec<_> = files.into_iter().step_by(args.get(2).map_or(1, |n| n.parse().expect("a number"))).collect();
+    let (next, good, skipped, bad) =
+        (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            s.spawn(|| {
+                while let Some(f) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    match std::panic::catch_unwind(|| check(f)).unwrap_or_else(|_| Err("panic".into())) {
+                        Ok(true) => drop(good.fetch_add(1, Ordering::Relaxed)),
+                        Ok(false) => {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                            if std::env::var_os("LIST_SKIPPED").is_some() {
+                                println!("skipped {}", f.display());
+                            }
+                        }
+                        Err(e) => bad.lock().expect("not poisoned").push((f.clone(), e)),
+                    }
+                }
+            });
+        }
+    });
+    let bad = bad.into_inner().expect("not poisoned");
+    for (f, e) in bad.iter().take(60) {
+        println!("{}\n    {e}", f.display());
+    }
+    println!(
+        "{} files in {:.0?}: {} lossless, {} not lossless, {} not Word documents",
+        files.len(),
+        started.elapsed(),
+        good.into_inner(),
+        bad.len(),
+        skipped.into_inner()
+    );
+}

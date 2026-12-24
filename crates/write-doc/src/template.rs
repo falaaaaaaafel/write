@@ -1,0 +1,170 @@
+//! The package behind File > New: plain styles that Word and Write show the same way.
+use crate::{Result, package::Package, xml::namespace};
+
+const TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+
+/// Paper for new documents, in twentieths of a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paper {
+    A4,
+    Letter,
+}
+
+impl Paper {
+    /// Letter is used in North America and a few other countries, A4 everywhere else.
+    pub fn for_locale(locale: &str) -> Paper {
+        let region = locale.split(['.', '@']).next().unwrap_or("").rsplit(['_', '-']).next().unwrap_or("");
+        match region {
+            "US" | "CA" | "MX" | "PH" | "CL" | "CO" | "VE" | "GT" | "CR" | "PA" | "SV" | "NI" | "PR" | "DO" => {
+                Paper::Letter
+            }
+            _ => Paper::A4,
+        }
+    }
+    fn size(self) -> (u32, u32) {
+        match self {
+            Paper::A4 => (11906, 16838),
+            Paper::Letter => (12240, 15840),
+        }
+    }
+}
+
+pub fn blank(paper: Paper) -> Result<Package> {
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+    let ns = |p: &str| format!(" xmlns:{p}=\"{}\"", namespace(p).expect("a known prefix"));
+    let (w, r) = (ns("w"), ns("r"));
+    let (width, height) = paper.size();
+    let document = format!(
+        "{head}<w:document{w}{r}><w:body><w:p/><w:sectPr><w:pgSz w:w=\"{width}\" w:h=\"{height}\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>\
+         <w:cols w:space=\"708\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr></w:body></w:document>"
+    );
+    let settings = format!(
+        "{head}<w:settings{w}><w:zoom w:percent=\"100\"/><w:defaultTabStop w:val=\"720\"/><w:characterSpacingControl w:val=\"doNotCompress\"/>\
+         <w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>\
+         <w:decimalSymbol w:val=\".\"/><w:listSeparator w:val=\",\"/></w:settings>"
+    );
+    let mut p = Package::empty();
+    let mut part = |name: &str, kind: &str, link: &str, from: &str, body: String| -> Result<()> {
+        p.add_named(name, &format!("{TYPE}{kind}+xml"), body.into_bytes())?;
+        p.add_rel(from, link, name, false).map(drop)
+    };
+    part("word/document.xml", "document.main", "officeDocument", "", document)?;
+    part(
+        "word/styles.xml",
+        "styles",
+        "styles",
+        "word/document.xml",
+        format!("{head}<w:styles{w}>{}</w:styles>", styles()),
+    )?;
+    part("word/settings.xml", "settings", "settings", "word/document.xml", settings)?;
+    Ok(p)
+}
+
+fn styles() -> String {
+    let mut s = String::from(
+        "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/>\
+         <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/><w:lang w:val=\"en-US\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/></w:rPr></w:rPrDefault>\
+         <w:pPrDefault><w:pPr><w:spacing w:after=\"160\" w:line=\"259\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>\
+         <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>\
+         <w:style w:type=\"character\" w:default=\"1\" w:styleId=\"DefaultParagraphFont\"><w:name w:val=\"Default Paragraph Font\"/><w:uiPriority w:val=\"1\"/><w:semiHidden/></w:style>\
+         <w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/><w:uiPriority w:val=\"99\"/><w:semiHidden/>\
+         <w:tblPr><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>\
+         <w:style w:type=\"numbering\" w:default=\"1\" w:styleId=\"NoList\"><w:name w:val=\"No List\"/><w:uiPriority w:val=\"99\"/><w:semiHidden/></w:style>",
+    );
+    let mut para = |id: &str, name: &str, order: u32, next: &str, ppr: &str, rpr: &str| {
+        let next = if next.is_empty() { String::new() } else { format!("<w:next w:val=\"{next}\"/>") };
+        s.push_str(&format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/>{next}<w:uiPriority w:val=\"{order}\"/><w:qFormat/><w:pPr>{ppr}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>"
+        ));
+    };
+    for (n, (size, before, color, more)) in [
+        (36, 360, "1F3FA8", ""),
+        (28, 240, "1F3FA8", ""),
+        (24, 200, "1B2A52", ""),
+        (22, 160, "1F3FA8", "<w:i/><w:iCs/>"),
+        (22, 120, "1F3FA8", ""),
+        (22, 120, "5A6684", "<w:i/><w:iCs/>"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let level = n + 1;
+        para(
+            &format!("Heading{level}"),
+            &format!("heading {level}"),
+            9,
+            "Normal",
+            &format!(
+                "<w:keepNext/><w:keepLines/><w:spacing w:before=\"{before}\" w:after=\"80\"/><w:outlineLvl w:val=\"{n}\"/>"
+            ),
+            &format!(
+                "<w:b/><w:bCs/>{more}<w:color w:val=\"{color}\"/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>"
+            ),
+        );
+    }
+    para(
+        "Title",
+        "Title",
+        10,
+        "Normal",
+        "<w:spacing w:after=\"80\" w:line=\"240\" w:lineRule=\"auto\"/><w:contextualSpacing/>",
+        "<w:b/><w:bCs/><w:color w:val=\"1B2A52\"/><w:spacing w:val=\"-10\"/><w:kern w:val=\"28\"/><w:sz w:val=\"56\"/><w:szCs w:val=\"56\"/>",
+    );
+    para(
+        "Subtitle",
+        "Subtitle",
+        11,
+        "Normal",
+        "",
+        "<w:color w:val=\"5A6684\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/>",
+    );
+    para(
+        "Quote",
+        "Quote",
+        29,
+        "Normal",
+        "<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"12\" w:color=\"8FA3E8\"/></w:pBdr><w:spacing w:before=\"160\"/><w:ind w:left=\"567\" w:right=\"567\"/>",
+        "<w:i/><w:iCs/><w:color w:val=\"404040\"/>",
+    );
+    para("ListParagraph", "List Paragraph", 34, "", "<w:ind w:left=\"720\"/><w:contextualSpacing/>", "");
+    para(
+        "Caption",
+        "caption",
+        35,
+        "Normal",
+        "<w:spacing w:after=\"200\" w:line=\"240\" w:lineRule=\"auto\"/>",
+        "<w:i/><w:iCs/><w:color w:val=\"5A6684\"/><w:sz w:val=\"18\"/><w:szCs w:val=\"18\"/>",
+    );
+    para(
+        "Header",
+        "header",
+        99,
+        "",
+        "<w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>",
+        "",
+    );
+    para(
+        "Footer",
+        "footer",
+        99,
+        "",
+        "<w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>",
+        "",
+    );
+    let mut chr = |id: &str, name: &str, order: u32, rpr: &str| {
+        s.push_str(&format!(
+            "<w:style w:type=\"character\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"DefaultParagraphFont\"/><w:uiPriority w:val=\"{order}\"/><w:qFormat/><w:rPr>{rpr}</w:rPr></w:style>"
+        ));
+    };
+    chr("Strong", "Strong", 22, "<w:b/><w:bCs/>");
+    chr("Emphasis", "Emphasis", 20, "<w:i/><w:iCs/>");
+    chr("Hyperlink", "Hyperlink", 99, "<w:color w:val=\"6A3FBF\"/><w:u w:val=\"single\"/>");
+    let edges: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .map(|e| format!("<w:{e} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>"))
+        .concat();
+    s + &format!(
+        "<w:style w:type=\"table\" w:styleId=\"TableGrid\"><w:name w:val=\"Table Grid\"/><w:basedOn w:val=\"TableNormal\"/><w:uiPriority w:val=\"39\"/>\
+         <w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:tblPr><w:tblBorders>{edges}</w:tblBorders></w:tblPr></w:style>"
+    )
+}

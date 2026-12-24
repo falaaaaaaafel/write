@@ -1,0 +1,30 @@
+//! The document behind Write: its content, every edit to it, and lossless `.docx` files.
+mod document;
+mod edit;
+pub mod model;
+mod order;
+pub mod package;
+mod store;
+mod template;
+pub mod xml;
+
+pub use document::{Document, Sheet, Snapshot};
+pub use edit::{Editor, Pos, Selection, props_of, typing_props};
+pub use template::Paper;
+
+/// Why a document could not be read, written or edited.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("This file is not a Word document, or it is protected by a password.")]
+    NotDocx,
+    #[error("This file unpacks to more than Write can open safely.")]
+    TooLarge,
+    #[error("The file is damaged: {0}")]
+    Xml(String),
+    #[error("The file's container is damaged: {0}")]
+    Zip(String),
+    #[error("The document could not be changed: {0}")]
+    Edit(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
