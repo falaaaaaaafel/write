@@ -2,7 +2,12 @@
 //! document of your own:
 //! `WRITE_FILE=<file.docx> cargo test --release -p write-app --test speed -- --ignored --nocapture`
 use gpui::{TestAppContext, VisualTestContext};
-use std::{fmt::Write, path::PathBuf, time::Instant};
+use std::{
+    fmt::Write,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::Instant,
+};
 use write_app::{act, assets, window::open_window};
 use write_doc::{Document, Paper, package::Package};
 
@@ -71,7 +76,13 @@ fn file(body: &str) -> Vec<u8> {
 
 /// Opens a document, goes to its middle and types. A key takes less than fifty milliseconds, also while
 /// a screen reader listens, which gets the text around the caret with every key.
+///
+/// The promise is for the program as people get it. Without optimisations a slow computer takes longer,
+/// most of it for drawing every letter as a shape, which only happens in tests.
 fn keys_are_quick(what: &str, bytes: Vec<u8>, least: usize, cx: &mut TestAppContext) {
+    // Another test at the same time would count too.
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = std::env::temp_dir().join(format!("write-{what}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("long.docx"), bytes).unwrap();
@@ -94,7 +105,8 @@ fn keys_are_quick(what: &str, bytes: Vec<u8>, least: usize, cx: &mut TestAppCont
         // One slow key can be the fault of the computer.
         let (middle, worst) = (all[all.len() / 2], all[all.len() - 1]);
         println!("{what}, {pages} pages: {middle:.1} ms, {worst:.1} ms at worst, listening: {listening}");
-        assert!(middle < 50.0, "{middle:.1} ms in a {what} on {pages} pages, listening: {listening}");
+        let most = if cfg!(debug_assertions) { 100.0 } else { 50.0 };
+        assert!(middle < most, "{middle:.1} ms in a {what} on {pages} pages, listening: {listening}");
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

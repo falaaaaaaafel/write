@@ -14,6 +14,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # A fresh build has no use for it, and it fills half of the disk.
+  CARGO_INCREMENTAL: 0
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -29,14 +31,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: ${{ runner.os }}-
+          # Only what was built from the same libraries, as what is old is never taken away and fills the disk.
+          key: ${{ runner.os }}-2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
-      # Dates, papers and numbers must not depend on where the tests run.
-      - run: cargo test -p write-app --locked
+      # Dates, papers and numbers must not depend on where the tests run. With `-p write-app` the libraries
+      # would have other features, and all of them would be built again.
+      - run: cargo test --workspace --locked
         env:
           LANG: en_US.UTF-8
           TZ: Asia/Jayapura
