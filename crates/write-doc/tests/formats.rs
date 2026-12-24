@@ -1,0 +1,224 @@
+//! Rules from docs/riset/03-aturan-tata-letak-word.md about what formatting wins.
+use write_doc::{
+    Document, Paper,
+    format::*,
+    model::*,
+    package::Package,
+    xml::{namespace, parse_part},
+};
+
+/// A document with these styles, lists and body. Only what is given exists.
+fn open(styles: &str, numbering: &str, body: &str) -> Document {
+    let mut d = Document::new(Paper::A4);
+    let caret = d.snapshot().body().paras()[0].id;
+    d.edit(None, |e| {
+        // Make the numbering part exist, so that it is linked.
+        e.define("numbering", "num:99", Some("<w:num w:numId=\"99\"/>")).map(|()| None)
+    })
+    .unwrap();
+    let _ = caret;
+    let mut p = Package::read(&d.save().unwrap()).unwrap();
+    let ns = ["w", "r"].map(|p| format!(" xmlns:{p}=\"{}\"", namespace(p).unwrap())).concat();
+    for (part, root, inner) in [
+        ("word/styles.xml", "w:styles", styles.to_string()),
+        ("word/numbering.xml", "w:numbering", numbering.to_string()),
+        ("word/document.xml", "w:document", format!("<w:body>{body}</w:body>")),
+    ] {
+        let xml = format!("<{root}{ns}>{inner}</{root}>");
+        parse_part(xml.as_bytes()).unwrap();
+        p.set(part, xml.into_bytes());
+    }
+    Document::open(&p.write().unwrap()).unwrap()
+}
+
+fn first_run(d: &Document) -> CharFormat {
+    let (f, snap) = (Formats::new(d.snapshot()), d.snapshot().clone());
+    let p = snap.body().paras()[0].clone();
+    f.run(&f.para(&p.props, None).style, None, &p.runs[0].props)
+}
+
+fn para(d: &Document, n: usize) -> ParaFormat {
+    Formats::new(d.snapshot()).para(&d.snapshot().body().paras()[n].props, None)
+}
+
+#[test]
+fn st01_the_nearest_layer_wins() {
+    let layers = |run: &str, cstyle: &str, pstyle: &str| {
+        let styles = format!(
+            "<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"20\"/></w:rPr></w:rPrDefault></w:docDefaults>\
+             <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"P\"><w:name w:val=\"P\"/><w:rPr>{pstyle}</w:rPr></w:style>\
+             <w:style w:type=\"character\" w:styleId=\"C\"><w:name w:val=\"C\"/><w:rPr>{cstyle}</w:rPr></w:style>"
+        );
+        first_run(&open(
+            &styles,
+            "",
+            &format!("<w:p><w:r><w:rPr><w:rStyle w:val=\"C\"/>{run}</w:rPr><w:t>x</w:t></w:r></w:p>"),
+        ))
+        .size
+    };
+    let sz = |n: u32| format!("<w:sz w:val=\"{n}\"/>");
+    assert_eq!(layers(&sz(32), &sz(28), &sz(24)), 16.0);
+    assert_eq!(layers("", &sz(28), &sz(24)), 14.0);
+    assert_eq!(layers("", "", &sz(24)), 12.0);
+    assert_eq!(layers("", "", ""), 10.0);
+}
+
+#[test]
+fn st05_st06_toggles_flip_between_styles_but_not_when_direct() {
+    let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"P\"><w:name w:val=\"P\"/><w:rPr><w:b/></w:rPr></w:style>\
+        <w:style w:type=\"character\" w:styleId=\"C\"><w:name w:val=\"C\"/><w:rPr><w:b/><w:i/></w:rPr></w:style>";
+    let run = |more: &str| {
+        first_run(&open(
+            styles,
+            "",
+            &format!("<w:p><w:r><w:rPr><w:rStyle w:val=\"C\"/>{more}</w:rPr><w:t>x</w:t></w:r></w:p>"),
+        ))
+    };
+    assert!(!run("").bold && run("").italic);
+    assert!(run("<w:b/>").bold);
+    assert!(!run("<w:i w:val=\"0\"/>").italic);
+}
+
+#[test]
+fn st03_st04_indents_from_styles_lists_and_the_paragraph() {
+    let list = "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/>\
+        <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let num = "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>";
+    let styles = format!(
+        "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"N\"><w:name w:val=\"N\"/></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Ind\"><w:name w:val=\"Ind\"/><w:pPr><w:ind w:left=\"200\"/></w:pPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Both\"><w:name w:val=\"Both\"/><w:pPr>{num}<w:ind w:left=\"200\"/></w:pPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Late\"><w:name w:val=\"Late\"/><w:basedOn w:val=\"Ind\"/><w:pPr>{num}</w:pPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Hang\"><w:name w:val=\"Hang\"/><w:pPr><w:ind w:hanging=\"543\"/></w:pPr></w:style>"
+    );
+    let ind = |ppr: &str| {
+        let f = para(&open(&styles, list, &format!("<w:p><w:pPr>{ppr}</w:pPr></w:p>")), 0);
+        (f.left * 20.0, f.first * 20.0)
+    };
+    assert_eq!(ind(&format!("{num}<w:ind w:left=\"100\"/>")), (100.0, -360.0), "a direct indent always wins");
+    assert_eq!(
+        ind(&format!("<w:pStyle w:val=\"Ind\"/>{num}")),
+        (720.0, -360.0),
+        "a direct list beats the style's indent"
+    );
+    assert_eq!(ind("<w:pStyle w:val=\"Both\"/>").0, 200.0, "the style that brings the list may set the indent");
+    assert_eq!(ind("<w:pStyle w:val=\"Late\"/>").0, 720.0, "a parent style may not");
+    assert_eq!(ind("<w:pStyle w:val=\"Hang\"/><w:ind w:left=\"281\" w:firstLine=\"0\"/>"), (281.0, 0.0));
+}
+
+#[test]
+fn tb02_tabs_add_up_and_can_be_cleared() {
+    let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"N\"><w:name w:val=\"N\"/><w:pPr><w:tabs><w:tab w:val=\"left\" w:pos=\"1000\"/><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9000\"/></w:tabs></w:pPr></w:style>";
+    let d = open(
+        styles,
+        "",
+        "<w:p><w:pPr><w:tabs><w:tab w:val=\"clear\" w:pos=\"1000\"/><w:tab w:val=\"center\" w:pos=\"4000\"/></w:tabs></w:pPr></w:p>",
+    );
+    let tabs: Vec<_> = para(&d, 0).tabs.iter().map(|t| (t.at, t.align, t.leader)).collect();
+    assert_eq!(tabs, [(200.0, TabAlign::Center, None), (450.0, TabAlign::Right, Some('.'))]);
+}
+
+fn labels(numbering: &str, paras: &[(i32, usize)]) -> Vec<String> {
+    let body: String = paras
+        .iter()
+        .map(|(n, l)| {
+            format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{l}\"/><w:numId w:val=\"{n}\"/></w:numPr></w:pPr></w:p>")
+        })
+        .collect();
+    let d = open("", numbering, &body);
+    let all = Formats::new(d.snapshot()).labels(d.snapshot().body());
+    d.snapshot().body().paras().iter().map(|p| all.get(&p.id).map_or("-".into(), |l| l.text.clone())).collect()
+}
+
+fn levels(texts: &[(&str, &str, &str)]) -> String {
+    let l: String = texts
+        .iter()
+        .enumerate()
+        .map(|(i, (fmt, text, more))| {
+            format!("<w:lvl w:ilvl=\"{i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{fmt}\"/>{more}<w:lvlText w:val=\"{text}\"/></w:lvl>")
+        })
+        .collect();
+    format!("<w:abstractNum w:abstractNumId=\"0\">{l}</w:abstractNum>")
+}
+
+#[test]
+fn nu01_nu02_lists_share_a_count_until_one_starts_over() {
+    let n = levels(&[("decimal", "%1.", "")])
+        + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"0\"/></w:num>\
+           <w:num w:numId=\"3\"><w:abstractNumId w:val=\"0\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>";
+    assert_eq!(labels(&n, &[(1, 0), (1, 0), (2, 0), (3, 0), (3, 0), (0, 0)]), ["1.", "2.", "3.", "1.", "2.", "-"]);
+}
+
+#[test]
+fn nu05_to_nu09_levels_restart_and_combine() {
+    let num = "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let n = levels(&[("upperRoman", "%1", ""), ("decimal", "%1.%2", ""), ("decimal", "%1.%2.%3", "<w:isLgl/>")]) + num;
+    assert_eq!(
+        labels(&n, &[(1, 0), (1, 1), (1, 1), (1, 0), (1, 1), (1, 2)]),
+        ["I", "I.1", "I.2", "II", "II.1", "2.1.1"]
+    );
+    let never = levels(&[("decimal", "%1", ""), ("decimal", "%2", "<w:lvlRestart w:val=\"0\"/>")]) + num;
+    assert_eq!(labels(&never, &[(1, 0), (1, 1), (1, 0), (1, 1)]), ["1", "1", "2", "2"]);
+    let ahead = levels(&[("decimal", "%1", ""), ("decimal", "%1.%3", "")]) + num;
+    assert_eq!(labels(&ahead, &[(1, 1)]), [""]);
+}
+
+#[test]
+fn nu13_a_heading_takes_the_level_that_names_it() {
+    let n = "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:pStyle w:val=\"H1\"/><w:lvlText w:val=\"%1\"/></w:lvl>\
+        <w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:pStyle w:val=\"H2\"/><w:lvlText w:val=\"%1.%2\"/></w:lvl></w:abstractNum>\
+        <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let style = |id: &str, name: &str| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>"
+        )
+    };
+    let styles = style("H1", "heading 1") + &style("H2", "heading 2");
+    let p = |s: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"{s}\"/></w:pPr></w:p>");
+    let d = open(&styles, n, &(p("H1") + &p("H2") + &p("H2")));
+    let f = Formats::new(d.snapshot());
+    let all = f.labels(d.snapshot().body());
+    let got: Vec<_> = d.snapshot().body().paras().iter().map(|p| all[&p.id].text.clone()).collect();
+    assert_eq!(got, ["1", "1.1", "1.2"]);
+    assert_eq!(para(&d, 2).outline, Some(1), "ST-20: a heading has its level even when the file does not say so");
+}
+
+#[test]
+fn st07_st09_st10_table_styles() {
+    let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"P\"><w:name w:val=\"P\"/><w:rPr><w:b/></w:rPr></w:style>\
+        <w:style w:type=\"table\" w:styleId=\"T\"><w:name w:val=\"T\"/><w:rPr><w:b/></w:rPr><w:tblPr><w:tblStyleRowBandSize w:val=\"1\"/></w:tblPr>\
+        <w:tblStylePr w:type=\"firstRow\"><w:tcPr><w:shd w:val=\"clear\" w:fill=\"111111\"/><w:tcBorders><w:bottom w:val=\"single\" w:sz=\"8\"/></w:tcBorders></w:tcPr></w:tblStylePr>\
+        <w:tblStylePr w:type=\"firstCol\"><w:rPr><w:i/></w:rPr><w:tcPr><w:shd w:val=\"clear\" w:fill=\"222222\"/></w:tcPr></w:tblStylePr>\
+        <w:tblStylePr w:type=\"band1Horz\"><w:tcPr><w:shd w:val=\"clear\" w:fill=\"333333\"/></w:tcPr></w:tblStylePr>\
+        <w:tblStylePr w:type=\"nwCell\"><w:tcPr><w:shd w:val=\"clear\" w:fill=\"444444\"/></w:tcPr></w:tblStylePr></w:style>";
+    let table = |look: &str| {
+        let row = "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>".repeat(3);
+        let d = open(styles, "", &format!("<w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/>{look}</w:tblPr>{row}</w:tbl>"));
+        let (f, snap) = (Formats::new(d.snapshot()), d.snapshot().clone());
+        let Block::Group(t) = &snap.body().blocks[0] else { panic!("a table") };
+        let fmt = f.table(t);
+        let cells: Vec<Vec<CellFormat>> = rows_of(t)
+            .iter()
+            .enumerate()
+            .map(|(r, (_, cells))| {
+                cells.iter().enumerate().map(|(c, cell)| f.cell(t, &fmt, cell, (r, c), (3, 2))).collect()
+            })
+            .collect();
+        let text = f.run("P", Some(&cells[1][0].text), &Props::default());
+        (cells, text)
+    };
+    let hex = |c: &CellFormat| c.shade.map(|Rgb(r, ..)| format!("{r:x}")).unwrap_or_default();
+    let (cells, text) = table("<w:tblLook w:val=\"04A0\"/>");
+    let shades: Vec<Vec<String>> = cells.iter().map(|r| r.iter().map(hex).collect()).collect();
+    assert_eq!(shades, [["44", "11"], ["22", "33"], ["22", ""]]);
+    assert_eq!(cells[0][1].borders.bottom.flatten().map(|b| b.width), Some(1.0));
+    assert!(text.bold && text.italic, "bold in both the table and paragraph style stays bold");
+    let (cells, _) = table("<w:tblLook w:val=\"0420\" w:firstRow=\"1\" w:firstColumn=\"0\"/>");
+    assert_eq!(hex(&cells[0][0]), "11", "the corner needs both its row and its column");
+}
+
+#[test]
+fn nothing_given_means_times_at_ten_points() {
+    let f = first_run(&open("", "", "<w:p><w:r><w:t>x</w:t></w:r></w:p>"));
+    assert_eq!((&*f.ascii, f.size), ("Times New Roman", 10.0));
+}

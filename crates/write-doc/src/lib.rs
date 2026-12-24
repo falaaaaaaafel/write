@@ -1,11 +1,14 @@
 //! The document behind Write: its content, every edit to it, and lossless `.docx` files.
 mod document;
 mod edit;
+pub mod format;
 pub mod model;
+pub mod numbering;
 mod order;
 pub mod package;
 mod store;
 mod template;
+pub mod theme;
 pub mod xml;
 
 pub use document::{Document, Sheet, Snapshot};

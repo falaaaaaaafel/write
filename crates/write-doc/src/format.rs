@@ -1,0 +1,1164 @@
+//! What text, paragraphs and tables look like once styles, lists, tables and direct formatting are
+//! put together the way Word does it.
+//!
+//! Rule numbers such as ST-05 refer to `docs/riset/03-aturan-tata-letak-word.md`.
+use crate::{
+    document::Snapshot,
+    model::{Group, GroupKind, NodeId, Para, Props, Story, key_of},
+    numbering::{Label, Numbering},
+    theme::Theme,
+    xml::{El, Node},
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    pub fn hex(s: &str) -> Option<Rgb> {
+        let n =
+            u32::from_str_radix(s.trim_start_matches('#'), 16).ok().filter(|_| s.trim_start_matches('#').len() == 6)?;
+        Some(Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LineStyle {
+    #[default]
+    Single,
+    Double,
+    Dotted,
+    Dashed,
+    DotDash,
+    Wave,
+}
+
+/// A border on one side of a paragraph, cell or table. Sizes are in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Border {
+    pub style: LineStyle,
+    pub width: f32,
+    /// Distance from the text.
+    pub space: f32,
+    /// `None` means black or white, whichever can be read.
+    pub color: Option<Rgb>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Edges<T> {
+    pub top: T,
+    pub left: T,
+    pub bottom: T,
+    pub right: T,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Baseline {
+    #[default]
+    Normal,
+    Super,
+    Sub,
+}
+
+/// Fully resolved character formatting. Sizes are in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharFormat {
+    /// Fonts for basic Latin, other European, East Asian and right-to-left text.
+    pub ascii: Arc<str>,
+    pub hansi: Arc<str>,
+    pub east: Arc<str>,
+    pub complex: Arc<str>,
+    pub size: f32,
+    pub size_cs: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub bold_cs: bool,
+    pub italic_cs: bool,
+    pub caps: bool,
+    pub small_caps: bool,
+    pub strike: bool,
+    pub double_strike: bool,
+    pub underline: Option<(LineStyle, bool)>,
+    /// Underline without lines below spaces.
+    pub underline_words: bool,
+    pub underline_color: Option<Rgb>,
+    pub color: Option<Rgb>,
+    pub highlight: Option<Rgb>,
+    pub shade: Option<Rgb>,
+    pub border: Option<Border>,
+    pub baseline: Baseline,
+    pub raise: f32,
+    pub spacing: f32,
+    /// Horizontal stretch, 1.0 is normal.
+    pub scale: f32,
+    pub kerning: bool,
+    pub ligatures: bool,
+    pub hidden: bool,
+    /// Treat as right-to-left or complex script whatever the characters are.
+    pub rtl: bool,
+    pub lang: Arc<str>,
+    /// The character style, by id.
+    pub style: Option<Arc<str>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+    /// Justified including the last line.
+    Distribute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    /// Times the natural height of the font.
+    Multiple(f32),
+    Exact(f32),
+    AtLeast(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAlign {
+    Left,
+    Center,
+    Right,
+    Decimal,
+    Bar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tab {
+    /// Distance from the text margin.
+    pub at: f32,
+    pub align: TabAlign,
+    /// The character that fills the space, if any.
+    pub leader: Option<char>,
+}
+
+/// Fully resolved paragraph formatting. Sizes are in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParaFormat {
+    /// The paragraph style, by id.
+    pub style: Arc<str>,
+    pub align: Align,
+    pub left: f32,
+    pub right: f32,
+    /// First line indent; negative when it hangs.
+    pub first: f32,
+    pub before: f32,
+    pub after: f32,
+    pub before_auto: bool,
+    pub after_auto: bool,
+    pub contextual: bool,
+    pub line: LineHeight,
+    pub keep_next: bool,
+    pub keep_lines: bool,
+    pub page_break_before: bool,
+    pub widow_control: bool,
+    pub borders: Edges<Option<Border>>,
+    pub between: Option<Border>,
+    pub shade: Option<Rgb>,
+    pub tabs: Vec<Tab>,
+    /// The list this belongs to: number id and level.
+    pub list: Option<(i32, usize)>,
+    /// 0 for a top level heading.
+    pub outline: Option<usize>,
+    pub bidi: bool,
+    pub snap_to_grid: bool,
+    pub hyphenate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Width {
+    #[default]
+    Auto,
+    Points(f32),
+    /// Part of the space available, 1.0 is all of it.
+    Part(f32),
+}
+
+/// Where a floating table sits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableFloat {
+    pub x: f32,
+    pub y: f32,
+    /// `left`, `center`, `right`, `inside` or `outside` instead of `x`.
+    pub align_x: Option<String>,
+    pub align_y: Option<String>,
+    /// `margin`, `page` or `text`.
+    pub anchor_x: String,
+    pub anchor_y: String,
+    pub margins: Edges<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableFormat {
+    pub width: Width,
+    pub fixed: bool,
+    pub indent: f32,
+    pub align: Align,
+    pub borders: Edges<Option<Border>>,
+    pub inside_h: Option<Border>,
+    pub inside_v: Option<Border>,
+    pub margins: Edges<f32>,
+    pub cell_spacing: f32,
+    pub float: Option<TableFloat>,
+    /// Columns run from right to left.
+    pub bidi: bool,
+    /// Column widths from the file.
+    pub grid: Vec<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowHeight {
+    Auto,
+    AtLeast(f32),
+    Exact(f32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowFormat {
+    pub height: RowHeight,
+    pub cant_split: bool,
+    pub header: bool,
+    pub grid_before: usize,
+    pub grid_after: usize,
+    pub deleted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VAlign {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Merge {
+    #[default]
+    None,
+    Start,
+    Continue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellFormat {
+    pub width: Width,
+    pub span: usize,
+    pub merge: Merge,
+    /// `Some(None)` removes a border; `None` leaves it to the table.
+    pub borders: Edges<Option<Option<Border>>>,
+    pub shade: Option<Rgb>,
+    pub margins: Edges<f32>,
+    pub valign: VAlign,
+    pub no_wrap: bool,
+    pub vertical_text: bool,
+    /// What the table style adds to the text in this cell.
+    pub text: Arc<CellText>,
+}
+
+/// Formatting that a table style gives to the text of a cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellText {
+    ppr: Map,
+    rpr: Map,
+}
+
+type Map = BTreeMap<String, El>;
+
+#[derive(Clone, Debug, Default)]
+struct Style {
+    ppr: Map,
+    rpr: Map,
+    tblpr: Map,
+    trpr: Map,
+    tcpr: Map,
+    /// Conditional parts of a table style, by type.
+    parts: HashMap<String, Style>,
+    /// The style in this chain that sets the list, and whether an indent is set at or below it.
+    list_indent: bool,
+}
+
+/// What a style is called and how the gallery should treat it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleInfo {
+    pub id: Arc<str>,
+    pub name: String,
+    pub kind: StyleKind,
+    pub next: Option<Arc<str>>,
+    pub based_on: Option<Arc<str>>,
+    pub quick: bool,
+    pub hidden: bool,
+    pub priority: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StyleKind {
+    Paragraph,
+    Character,
+    Table,
+    Numbering,
+}
+
+/// All definitions of a document, ready to be asked what something looks like.
+#[derive(Debug)]
+pub struct Formats {
+    defaults: Style,
+    styles: HashMap<Arc<str>, Style>,
+    pub list: Vec<StyleInfo>,
+    default_para: Arc<str>,
+    default_table: Option<Arc<str>>,
+    pub numbering: Numbering,
+    theme: Arc<Theme>,
+    /// Word's compatibility mode. 15 is current; lower means an older layout.
+    pub mode: u32,
+    pub default_tab: f32,
+    pub even_odd: bool,
+    pub auto_hyphenate: bool,
+}
+
+const TOGGLES: [&str; 13] = [
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "vanish",
+];
+
+pub(crate) fn twips(s: &str) -> Option<f32> {
+    // Strict files may write "1in" or "12pt" instead of twips.
+    let units = [("pt", 1.0), ("in", 72.0), ("cm", 72.0 / 2.54), ("mm", 72.0 / 25.4), ("pc", 12.0), ("pi", 12.0)];
+    if let Some((u, f)) = units.iter().find(|(u, _)| s.ends_with(u)) {
+        return s[..s.len() - u.len()].trim().parse::<f32>().ok().map(|n| n * f);
+    }
+    s.trim().parse::<f32>().ok().map(|n| n / 20.0)
+}
+
+pub(crate) fn on(e: Option<&El>) -> Option<bool> {
+    e.map(|e| !matches!(e.val(), Some("0" | "false" | "off" | "none")))
+}
+
+fn tw(e: &El, attr: &str) -> Option<f32> {
+    e.attr(attr).and_then(twips)
+}
+
+/// Lays one property over another. Some elements hold several settings that combine one by one.
+fn merge(into: &mut Map, key: &str, new: &El) {
+    let Some(old) = into.get_mut(key) else {
+        into.insert(key.into(), new.clone());
+        return;
+    };
+    match key {
+        "rFonts" | "lang" | "spacing" | "ind" => {
+            for (k, v) in &new.attrs {
+                // A theme font and a named font set the same thing; the later one wins.
+                match k.as_str() {
+                    "w:ascii" => old.unset("w:asciiTheme"),
+                    "w:hAnsi" => old.unset("w:hAnsiTheme"),
+                    "w:eastAsia" => old.unset("w:eastAsiaTheme"),
+                    "w:cs" => old.unset("w:cstheme"),
+                    // One value under two names (ST-04).
+                    "w:firstLine" => old.unset("w:hanging"),
+                    "w:hanging" => old.unset("w:firstLine"),
+                    "w:start" => old.unset("w:left"),
+                    "w:left" => old.unset("w:start"),
+                    "w:end" => old.unset("w:right"),
+                    "w:right" => old.unset("w:end"),
+                    _ => {}
+                }
+                old.set(k, v);
+            }
+        }
+        "pBdr" | "tblBorders" | "tcBorders" | "tblCellMar" | "tcMar" | "numPr" => {
+            for k in new.els() {
+                old.kids.retain(|n| !matches!(n, Node::El(o) if o.name == k.name));
+                old.kids.push(Node::El(k.clone()));
+            }
+        }
+        // Tab stops add up; the same position is replaced (TB-02).
+        "tabs" => {
+            for k in new.els() {
+                old.kids.retain(|n| !matches!(n, Node::El(o) if o.attr("w:pos") == k.attr("w:pos")));
+                old.kids.push(Node::El(k.clone()));
+            }
+        }
+        _ => *old = new.clone(),
+    }
+}
+
+fn lay(into: &mut Map, over: &Map) {
+    for (k, e) in over {
+        merge(into, k, e);
+    }
+}
+
+fn read(e: Option<&El>) -> Map {
+    let mut m = Map::new();
+    for k in e.into_iter().flat_map(El::els) {
+        merge(&mut m, &key_of(&k.name), k);
+    }
+    m
+}
+
+fn direct(p: &Props) -> Map {
+    p.iter().filter_map(|(k, _)| Some((k.to_string(), p.el(k)?))).collect()
+}
+
+impl Style {
+    fn read(e: &El) -> Style {
+        Style {
+            ppr: read(e.get("w:pPr")),
+            rpr: read(e.get("w:rPr")),
+            tblpr: read(e.get("w:tblPr")),
+            trpr: read(e.get("w:trPr")),
+            tcpr: read(e.get("w:tcPr")),
+            parts: e
+                .els()
+                .filter(|k| k.name == "w:tblStylePr")
+                .filter_map(|k| Some((k.attr("w:type")?.to_string(), Style::read(k))))
+                .collect(),
+            list_indent: false,
+        }
+    }
+    fn lay(&mut self, over: &Style) {
+        // An indent in the style that sets the list, or in one based on it, beats the list's own
+        // (ST-03). One further up the chain does not.
+        self.list_indent = over.ppr.contains_key("ind") || (self.list_indent && !over.ppr.contains_key("numPr"));
+        lay(&mut self.ppr, &over.ppr);
+        lay(&mut self.rpr, &over.rpr);
+        lay(&mut self.tblpr, &over.tblpr);
+        lay(&mut self.trpr, &over.trpr);
+        lay(&mut self.tcpr, &over.tcpr);
+        for (k, p) in &over.parts {
+            self.parts.entry(k.clone()).or_default().lay(p);
+        }
+    }
+}
+
+impl Formats {
+    pub fn new(snap: &Snapshot) -> Self {
+        let sheet: Vec<El> =
+            snap.styles.entries.iter().filter_map(|(_, x)| crate::xml::parse_fragment(x).ok()).collect();
+        let raw: HashMap<&str, &El> =
+            sheet.iter().filter(|e| e.name == "w:style").filter_map(|e| Some((e.attr("w:styleId")?, e))).collect();
+        let mut styles = HashMap::new();
+        for id in raw.keys() {
+            // From the style up to its root, stopping at a loop.
+            let (mut chain, mut at) = (Vec::new(), Some(*id));
+            while let Some(e) = at.and_then(|i| raw.get(i)).filter(|_| chain.len() < 64) {
+                chain.push(*e);
+                at = e.get("w:basedOn").and_then(El::val);
+            }
+            let mut s = Style::default();
+            chain.iter().rev().for_each(|e| s.lay(&Style::read(e)));
+            styles.insert(Arc::from(*id), s);
+        }
+        let list: Vec<StyleInfo> = sheet.iter().filter(|e| e.name == "w:style").filter_map(style_info).collect();
+        let default_of = |kind: &str| {
+            sheet
+                .iter()
+                .filter(|e| e.name == "w:style" && e.attr("w:type") == Some(kind))
+                .find(|e| matches!(e.attr("w:default"), Some("1" | "true" | "on")))
+                .and_then(|e| e.attr("w:styleId"))
+                .map(Arc::from)
+        };
+        let doc = sheet.iter().find(|e| e.name == "w:docDefaults");
+        let defaults = Style {
+            ppr: read(doc.and_then(|d| d.path(&["w:pPrDefault", "w:pPr"]))),
+            rpr: read(doc.and_then(|d| d.path(&["w:rPrDefault", "w:rPr"]))),
+            ..Style::default()
+        };
+        let compat = snap.settings.get("compat");
+        let mode = compat
+            .iter()
+            .flat_map(El::els)
+            .find(|e| e.name == "w:compatSetting" && e.attr("w:name") == Some("compatibilityMode"))
+            .and_then(|e| e.val()?.parse().ok())
+            .unwrap_or(12);
+        Formats {
+            defaults,
+            styles,
+            list,
+            default_para: default_of("paragraph").unwrap_or_else(|| "".into()),
+            default_table: default_of("table"),
+            numbering: Numbering::new(snap),
+            theme: snap.theme.clone(),
+            mode,
+            default_tab: snap
+                .settings
+                .get("defaultTabStop")
+                .and_then(|e| twips(e.val()?))
+                .filter(|t| *t > 0.0)
+                .unwrap_or(36.0),
+            even_odd: on(snap.settings.get("evenAndOddHeaders").as_ref()).unwrap_or(false),
+            auto_hyphenate: on(snap.settings.get("autoHyphenation").as_ref()).unwrap_or(false),
+        }
+    }
+
+    pub fn info(&self, id: &str) -> Option<&StyleInfo> {
+        self.list.iter().find(|s| &*s.id == id)
+    }
+
+    /// The paragraph style in use, falling back to the default when the file names a missing one.
+    pub fn style_of(&self, props: &Props) -> Arc<str> {
+        let named = props.el("pStyle").and_then(|e| Some(Arc::from(e.val()?)));
+        named.filter(|id: &Arc<str>| self.styles.contains_key(id)).unwrap_or_else(|| self.default_para.clone())
+    }
+
+    fn color(&self, e: &El, attr: &str) -> Option<Rgb> {
+        let theme = match attr {
+            "w:fill" => ("w:themeFill", "w:themeFillTint", "w:themeFillShade"),
+            _ => ("w:themeColor", "w:themeTint", "w:themeShade"),
+        };
+        // Word stores the computed colour next to the theme reference.
+        e.attr(attr).and_then(Rgb::hex).or_else(|| self.theme.color(e.attr(theme.0)?, e.attr(theme.1), e.attr(theme.2)))
+    }
+
+    fn shade(&self, e: Option<&El>) -> Option<Rgb> {
+        let e = e?;
+        let back = self.color(e, "w:fill");
+        let part = match e.val() {
+            Some("solid") => 1.0,
+            Some(v) if v.starts_with("pct") => v[3..].parse::<f32>().ok()? / 100.0,
+            _ => return back,
+        };
+        let (front, back) = (self.color(e, "w:color").unwrap_or(Rgb(0, 0, 0)), back.unwrap_or(Rgb(255, 255, 255)));
+        let mix = |a: u8, b: u8| (f32::from(a) * part + f32::from(b) * (1.0 - part)).round() as u8;
+        Some(Rgb(mix(front.0, back.0), mix(front.1, back.1), mix(front.2, back.2)))
+    }
+
+    fn border(&self, e: &El) -> Option<Border> {
+        let style = match e.val()? {
+            "nil" | "none" => return None,
+            "double"
+            | "triple"
+            | "thinThickSmallGap"
+            | "thickThinSmallGap"
+            | "thinThickMediumGap"
+            | "thickThinMediumGap"
+            | "thinThickLargeGap"
+            | "thickThinLargeGap"
+            | "thinThickThinSmallGap" => LineStyle::Double,
+            "dotted" => LineStyle::Dotted,
+            "dashed" | "dashSmallGap" => LineStyle::Dashed,
+            "dotDash" | "dotDotDash" | "dashDotStroked" => LineStyle::DotDash,
+            "wave" | "doubleWave" => LineStyle::Wave,
+            _ => LineStyle::Single,
+        };
+        let number = |a: &str| e.attr(a).and_then(|v| v.parse::<f32>().ok());
+        Some(Border {
+            style,
+            width: number("w:sz").unwrap_or(4.0).clamp(2.0, 96.0) / 8.0,
+            space: number("w:space").unwrap_or(0.0),
+            color: self.color(e, "w:color"),
+        })
+    }
+
+    fn edges(&self, e: Option<&El>) -> Edges<Option<Option<Border>>> {
+        let side = |names: [&str; 2]| names.iter().find_map(|n| e?.get(n)).map(|b| self.border(b));
+        Edges {
+            top: side(["w:top", "w:top"]),
+            left: side(["w:left", "w:start"]),
+            bottom: side(["w:bottom", "w:bottom"]),
+            right: side(["w:right", "w:end"]),
+        }
+    }
+
+    /// Paragraph properties before list and direct formatting: defaults, table, style.
+    fn para_base(&self, style: &str, cell: Option<&CellText>) -> Map {
+        let mut m = self.defaults.ppr.clone();
+        if let Some(c) = cell {
+            lay(&mut m, &c.ppr);
+        }
+        if let Some(s) = self.styles.get(style) {
+            lay(&mut m, &s.ppr);
+        }
+        m
+    }
+
+    pub fn para(&self, p: &Props, cell: Option<&CellText>) -> ParaFormat {
+        let style = self.style_of(p);
+        let mut m = self.para_base(&style, cell);
+        let own = direct(p);
+        // ST-02 and ST-03: the list goes over the style, unless the style that brings the list
+        // also sets the indent.
+        let list =
+            self.numbering.level_of(own.get("numPr"), self.styles.get(&style).and_then(|s| s.ppr.get("numPr")), &style);
+        if let Some((num, level)) = list
+            && let Some(l) = self.numbering.level(num, level)
+        {
+            let by_style = !own.contains_key("numPr") && self.styles.get(&style).is_some_and(|s| s.list_indent);
+            for (k, e) in l.ppr.els().map(|e| (key_of(&e.name), e)) {
+                if (k == "ind" && !by_style) || k == "tabs" {
+                    merge(&mut m, &k, e);
+                }
+            }
+        }
+        lay(&mut m, &own);
+
+        let (ind, sp) = (m.get("ind"), m.get("spacing"));
+        let ind_of = |a: &str, b: &str| ind.and_then(|e| tw(e, a).or_else(|| tw(e, b))).unwrap_or(0.0);
+        let sp_of = |a: &str| sp.and_then(|e| tw(e, a));
+        let lines =
+            |a: &str| sp.and_then(|e| e.attr(a)?.parse::<f32>().ok()).filter(|n| *n != 0.0).map(|n| n / 100.0 * 12.0);
+        let auto = |a: &str| sp.and_then(|e| e.attr(a)).is_some_and(|v| matches!(v, "1" | "true" | "on"));
+        let bidi = on(m.get("bidi")).unwrap_or(false);
+        let align = match m.get("jc").and_then(El::val) {
+            Some("center") => Align::Center,
+            // In right-to-left paragraphs "left" means the start of the line.
+            Some("right") => {
+                if bidi {
+                    Align::Left
+                } else {
+                    Align::Right
+                }
+            }
+            Some("left") => {
+                if bidi {
+                    Align::Right
+                } else {
+                    Align::Left
+                }
+            }
+            Some("end") => {
+                if bidi {
+                    Align::Left
+                } else {
+                    Align::Right
+                }
+            }
+            Some("both" | "lowKashida" | "mediumKashida" | "highKashida") => Align::Justify,
+            Some("distribute" | "thaiDistribute") => Align::Distribute,
+            _ => {
+                if bidi {
+                    Align::Right
+                } else {
+                    Align::Left
+                }
+            }
+        };
+        let line = match (sp.and_then(|e| e.attr("w:line")), sp.and_then(|e| e.attr("w:lineRule"))) {
+            (Some(l), Some("exact")) => LineHeight::Exact(twips(l).unwrap_or(12.0)),
+            (Some(l), Some("atLeast")) => LineHeight::AtLeast(twips(l).unwrap_or(0.0)),
+            (Some(l), _) => LineHeight::Multiple(l.parse::<f32>().ok().filter(|n| *n > 0.0).unwrap_or(240.0) / 240.0),
+            _ => LineHeight::Multiple(1.0),
+        };
+        let edge = self.edges(m.get("pBdr"));
+        let outline = m.get("outlineLvl").and_then(|e| e.val()?.parse().ok()).filter(|l| *l < 9);
+        let heading = self.info(&style).and_then(|s| heading_level(&s.name));
+        let mut tabs: Vec<Tab> = m.get("tabs").into_iter().flat_map(El::els).filter_map(tab).collect();
+        tabs.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let get = |k: &str| on(m.get(k));
+        ParaFormat {
+            align,
+            left: ind_of("w:left", "w:start"),
+            right: ind_of("w:right", "w:end"),
+            first: ind.map_or(0.0, |e| tw(e, "w:firstLine").or_else(|| tw(e, "w:hanging").map(|h| -h)).unwrap_or(0.0)),
+            before: lines("w:beforeLines").or_else(|| sp_of("w:before")).unwrap_or(0.0),
+            after: lines("w:afterLines").or_else(|| sp_of("w:after")).unwrap_or(0.0),
+            before_auto: auto("w:beforeAutospacing"),
+            after_auto: auto("w:afterAutospacing"),
+            contextual: get("contextualSpacing").unwrap_or(false),
+            line,
+            keep_next: get("keepNext").unwrap_or(false),
+            keep_lines: get("keepLines").unwrap_or(false),
+            page_break_before: get("pageBreakBefore").unwrap_or(false),
+            widow_control: get("widowControl").unwrap_or(true),
+            borders: Edges {
+                top: edge.top.flatten(),
+                left: edge.left.flatten(),
+                bottom: edge.bottom.flatten(),
+                right: edge.right.flatten(),
+            },
+            between: m.get("pBdr").and_then(|b| self.border(b.get("w:between")?)),
+            shade: self.shade(m.get("shd")),
+            tabs,
+            list,
+            // Headings keep their level whatever the file says (ST-20).
+            outline: heading.or(outline),
+            bidi,
+            snap_to_grid: get("snapToGrid").unwrap_or(true),
+            hyphenate: self.auto_hyphenate && !get("suppressAutoHyphens").unwrap_or(false),
+            style,
+        }
+    }
+
+    /// Character properties of a paragraph style, without direct formatting.
+    fn char_base(&self, style: &str, cell: Option<&CellText>) -> Map {
+        let mut m = self.defaults.rpr.clone();
+        if let Some(c) = cell {
+            lay(&mut m, &c.rpr);
+        }
+        if let Some(s) = self.styles.get(style) {
+            lay(&mut m, &s.rpr);
+        }
+        m
+    }
+
+    /// Formatting of a run in a paragraph with style `para`.
+    pub fn run(&self, para: &str, cell: Option<&CellText>, run: &Props) -> CharFormat {
+        self.finish(self.over(self.char_base(para, cell), direct(run)))
+    }
+
+    /// Formatting of the paragraph mark, which sets the height of an empty paragraph.
+    pub fn mark(&self, para: &str, cell: Option<&CellText>, p: &Props) -> CharFormat {
+        self.finish(self.over(self.char_base(para, cell), read(p.el("rPr").as_ref())))
+    }
+
+    /// Formatting of a list number or bullet (NU-15).
+    pub fn label(&self, para: &str, cell: Option<&CellText>, p: &Props, label: &Label) -> CharFormat {
+        let mut m = self.over(self.char_base(para, cell), read(p.el("rPr").as_ref()));
+        // Underlining the paragraph mark does not underline its number.
+        m.remove("u");
+        lay(&mut m, &read(Some(&label.rpr)));
+        self.finish(m)
+    }
+
+    fn over(&self, mut m: Map, own: Map) -> Map {
+        if let Some(style) = own.get("rStyle").and_then(|e| self.styles.get(e.val()?)) {
+            let mut layer = style.rpr.clone();
+            for t in TOGGLES {
+                // Toggles flip between the paragraph and character style (ST-05).
+                if on(layer.get(t)) == Some(true) && on(m.get(t)) == Some(true) {
+                    layer.insert(t.into(), El::new(&format!("w:{t}")).with("w:val", "0"));
+                } else if on(layer.get(t)) == Some(false) {
+                    layer.remove(t);
+                }
+            }
+            lay(&mut m, &layer);
+        }
+        lay(&mut m, &own);
+        m
+    }
+
+    fn finish(&self, m: Map) -> CharFormat {
+        let flag = |k: &str| on(m.get(k)).unwrap_or(false);
+        let half = |k: &str| m.get(k).and_then(|e| e.val()?.parse::<f32>().ok()).map(|n| n / 2.0);
+        let fonts = m.get("rFonts");
+        let font = |theme: &str, plain: &str| -> Option<Arc<str>> {
+            let f = fonts?;
+            f.attr(theme)
+                .and_then(|t| self.theme.font(t))
+                .or_else(|| f.attr(plain).filter(|n| !n.is_empty()).map(Arc::from))
+        };
+        let ascii = font("w:asciiTheme", "w:ascii")
+            .or_else(|| font("w:hAnsiTheme", "w:hAnsi"))
+            .unwrap_or_else(|| "Times New Roman".into());
+        let u = m.get("u");
+        let underline = match u.and_then(El::val) {
+            None | Some("none") => None,
+            Some("double" | "wavyDouble") => Some((LineStyle::Double, false)),
+            Some("dotted") => Some((LineStyle::Dotted, false)),
+            Some("dottedHeavy") => Some((LineStyle::Dotted, true)),
+            Some("dash" | "dashLong") => Some((LineStyle::Dashed, false)),
+            Some("dashedHeavy" | "dashLongHeavy") => Some((LineStyle::Dashed, true)),
+            Some("dotDash" | "dotDotDash") => Some((LineStyle::DotDash, false)),
+            Some("dashDotHeavy" | "dashDotDotHeavy") => Some((LineStyle::DotDash, true)),
+            Some("wave") => Some((LineStyle::Wave, false)),
+            Some("wavyHeavy") => Some((LineStyle::Wave, true)),
+            Some(v) => Some((LineStyle::Single, v == "thick")),
+        };
+        let size = half("sz").filter(|s| *s > 0.0).unwrap_or(10.0);
+        CharFormat {
+            hansi: font("w:hAnsiTheme", "w:hAnsi").unwrap_or_else(|| ascii.clone()),
+            east: font("w:eastAsiaTheme", "w:eastAsia").unwrap_or_else(|| ascii.clone()),
+            complex: font("w:cstheme", "w:cs").unwrap_or_else(|| ascii.clone()),
+            ascii,
+            size,
+            size_cs: half("szCs").filter(|s| *s > 0.0).unwrap_or(size),
+            bold: flag("b"),
+            italic: flag("i"),
+            bold_cs: flag("bCs"),
+            italic_cs: flag("iCs"),
+            caps: flag("caps"),
+            small_caps: flag("smallCaps"),
+            strike: flag("strike"),
+            double_strike: flag("dstrike"),
+            underline,
+            underline_words: u.and_then(El::val) == Some("words"),
+            underline_color: u.and_then(|e| self.color(e, "w:color")),
+            color: m.get("color").and_then(|e| self.color(e, "w:val")),
+            highlight: m.get("highlight").and_then(|e| highlight(e.val()?)),
+            shade: self.shade(m.get("shd")),
+            border: m.get("bdr").and_then(|e| self.border(e)),
+            baseline: match m.get("vertAlign").and_then(El::val) {
+                Some("superscript") => Baseline::Super,
+                Some("subscript") => Baseline::Sub,
+                _ => Baseline::Normal,
+            },
+            raise: half("position").unwrap_or(0.0),
+            spacing: m.get("spacing").and_then(|e| twips(e.val()?)).unwrap_or(0.0),
+            scale: m
+                .get("w")
+                .and_then(|e| e.val()?.trim_end_matches('%').parse::<f32>().ok())
+                .unwrap_or(100.0)
+                .clamp(1.0, 600.0)
+                / 100.0,
+            // KE-01 and KE-02: only from the given size up.
+            kerning: half("kern").is_some_and(|k| k > 0.0 && size >= k),
+            ligatures: m.get("w14_ligatures").and_then(|e| e.attr("w14:val")).is_some_and(|v| v != "none"),
+            hidden: flag("vanish"),
+            rtl: flag("rtl") || flag("cs"),
+            lang: m.get("lang").and_then(El::val).unwrap_or("en-US").into(),
+            style: m.get("rStyle").and_then(El::val).map(Arc::from),
+        }
+    }
+
+    fn table_style(&self, t: &Group) -> Option<&Style> {
+        let named = t.props.el("tblStyle").and_then(|e| self.styles.get(e.val()?));
+        named.or_else(|| self.styles.get(self.default_table.as_ref()?))
+    }
+
+    pub fn table(&self, t: &Group) -> TableFormat {
+        let mut m =
+            self.default_table.as_ref().and_then(|d| self.styles.get(d)).map_or_else(Map::new, |s| s.tblpr.clone());
+        if let Some(s) = self.table_style(t) {
+            lay(&mut m, &s.tblpr);
+        }
+        lay(&mut m, &direct(&t.props));
+        let edge = self.edges(m.get("tblBorders"));
+        let inside = |n: &str| m.get("tblBorders").and_then(|b| self.border(b.get(n)?));
+        let float = m.get("tblpPr").map(|e| {
+            let n = |a: &str| tw(e, a).unwrap_or(0.0);
+            let s = |a: &str| e.attr(a).map(str::to_string);
+            TableFloat {
+                x: n("w:tblpX"),
+                y: n("w:tblpY"),
+                align_x: s("w:tblpXSpec"),
+                align_y: s("w:tblpYSpec").filter(|v| v != "inline"),
+                anchor_x: s("w:horzAnchor").unwrap_or_else(|| "text".into()),
+                anchor_y: s("w:vertAnchor").unwrap_or_else(|| "margin".into()),
+                margins: Edges {
+                    top: n("w:topFromText"),
+                    left: n("w:leftFromText"),
+                    bottom: n("w:bottomFromText"),
+                    right: n("w:rightFromText"),
+                },
+            }
+        });
+        let grid = crate::xml::parse_fragment(&t.shell).ok();
+        TableFormat {
+            width: width(m.get("tblW")),
+            fixed: m.get("tblLayout").and_then(|e| e.attr("w:type")) == Some("fixed"),
+            indent: match width(m.get("tblInd")) {
+                Width::Points(p) => p,
+                _ => 0.0,
+            },
+            align: match m.get("jc").and_then(El::val) {
+                Some("center") => Align::Center,
+                Some("right" | "end") => Align::Right,
+                _ => Align::Left,
+            },
+            borders: Edges {
+                top: edge.top.flatten(),
+                left: edge.left.flatten(),
+                bottom: edge.bottom.flatten(),
+                right: edge.right.flatten(),
+            },
+            inside_h: inside("w:insideH"),
+            inside_v: inside("w:insideV"),
+            margins: margins(m.get("tblCellMar"), Edges { top: 0.0, left: 5.4, bottom: 0.0, right: 5.4 }),
+            cell_spacing: match width(m.get("tblCellSpacing")) {
+                Width::Points(p) => p,
+                _ => 0.0,
+            },
+            float,
+            bidi: on(m.get("bidiVisual")).unwrap_or(false),
+            grid: grid
+                .iter()
+                .flat_map(El::els)
+                .filter(|e| e.name == "w:gridCol")
+                .map(|e| tw(e, "w:w").unwrap_or(0.0))
+                .collect(),
+        }
+    }
+
+    pub fn row(&self, t: &Group, r: &Group) -> RowFormat {
+        let mut m = self.table_style(t).map_or_else(Map::new, |s| s.trpr.clone());
+        lay(&mut m, &direct(&r.props));
+        let height = m.get("trHeight").and_then(|e| Some((tw(e, "w:val")?, e.attr("w:hRule"))));
+        let count = |k: &str| m.get(k).and_then(|e| e.val()?.parse().ok()).unwrap_or(0);
+        RowFormat {
+            height: match height {
+                Some((h, Some("exact"))) => RowHeight::Exact(h),
+                Some((h, _)) => RowHeight::AtLeast(h),
+                None => RowHeight::Auto,
+            },
+            cant_split: on(m.get("cantSplit")).unwrap_or(false),
+            header: on(m.get("tblHeader")).unwrap_or(false),
+            grid_before: count("gridBefore"),
+            grid_after: count("gridAfter"),
+            deleted: m.contains_key("del"),
+        }
+    }
+
+    /// `at` is the row and first column of the cell, `size` the rows and columns of the table.
+    pub fn cell(
+        &self,
+        t: &Group,
+        table: &TableFormat,
+        c: &Group,
+        at: (usize, usize),
+        size: (usize, usize),
+    ) -> CellFormat {
+        let own = direct(&c.props);
+        let span = own.get("gridSpan").and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+        let mut m = Map::new();
+        let mut text = CellText::default();
+        // Borders of the whole table that a conditional part replaces inside its own area.
+        let mut part_edges: Edges<Option<Option<Border>>> = Edges::default();
+        if let Some(s) = self.table_style(t) {
+            m = s.tcpr.clone();
+            (text.ppr, text.rpr) = (s.ppr.clone(), s.rpr.clone());
+            for (name, inner) in self.conditions(t, s, at, span, size) {
+                let Some(p) = s.parts.get(name) else { continue };
+                lay(&mut m, &p.tcpr);
+                lay(&mut text.ppr, &p.ppr);
+                lay(&mut text.rpr, &p.rpr);
+                if let Some(b) = p.tcpr.get("tcBorders").or_else(|| p.tblpr.get("tblBorders")) {
+                    let e = self.edges(Some(b));
+                    let inside = |n: &str| b.get(n).map(|x| self.border(x));
+                    let pick = |outer: bool, side: Option<Option<Border>>, between: &str, old| {
+                        let new = if outer { side } else { inside(between) };
+                        new.or(old)
+                    };
+                    part_edges = Edges {
+                        top: pick(inner.top, e.top, "w:insideH", part_edges.top),
+                        bottom: pick(inner.bottom, e.bottom, "w:insideH", part_edges.bottom),
+                        left: pick(inner.left, e.left, "w:insideV", part_edges.left),
+                        right: pick(inner.right, e.right, "w:insideV", part_edges.right),
+                    };
+                }
+            }
+        }
+        m.remove("tcBorders");
+        lay(&mut m, &own);
+        let direct = self.edges(own.get("tcBorders"));
+        CellFormat {
+            width: width(own.get("tcW")),
+            span,
+            merge: match own.get("vMerge") {
+                None => Merge::None,
+                Some(e) if e.val() == Some("restart") => Merge::Start,
+                Some(_) => Merge::Continue,
+            },
+            borders: Edges {
+                top: direct.top.or(part_edges.top),
+                left: direct.left.or(part_edges.left),
+                bottom: direct.bottom.or(part_edges.bottom),
+                right: direct.right.or(part_edges.right),
+            },
+            shade: self.shade(m.get("shd")),
+            margins: margins(m.get("tcMar"), table.margins),
+            valign: match m.get("vAlign").and_then(El::val) {
+                Some("center" | "both") => VAlign::Center,
+                Some("bottom") => VAlign::Bottom,
+                _ => VAlign::Top,
+            },
+            no_wrap: on(m.get("noWrap")).unwrap_or(false),
+            vertical_text: m
+                .get("textDirection")
+                .and_then(El::val)
+                .is_some_and(|v| matches!(v, "btLr" | "tbRl" | "tbRlV" | "lr" | "rl")),
+            text: Arc::new(text),
+        }
+    }
+
+    /// The parts of a table style that apply to a cell, weakest first (ST-09), each with the
+    /// sides of the cell that lie on the outside of that part.
+    fn conditions(
+        &self,
+        t: &Group,
+        s: &Style,
+        (row, col): (usize, usize),
+        span: usize,
+        (rows, cols): (usize, usize),
+    ) -> Vec<(&'static str, Edges<bool>)> {
+        let look = t.props.el("tblLook");
+        let bits = look.as_ref().and_then(|e| u32::from_str_radix(e.val()?, 16).ok()).unwrap_or(0x04A0);
+        let flag = |name: &str, bit: u32| match look.as_ref().and_then(|e| e.attr(name)) {
+            Some(v) => matches!(v, "1" | "true" | "on"),
+            None => bits & bit != 0,
+        };
+        let first_row = flag("w:firstRow", 0x20) && row == 0;
+        let last_row = flag("w:lastRow", 0x40) && row + 1 == rows && rows > 1;
+        let first_col = flag("w:firstColumn", 0x80) && col == 0;
+        let last_col = flag("w:lastColumn", 0x100) && col + span >= cols && cols > 1;
+        let band = |key: &str| s.tblpr.get(key).and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(0);
+        let mut out = Vec::new();
+        let (left, right) = (col == 0, col + span >= cols);
+        let size = band("tblStyleRowBandSize");
+        if !flag("w:noHBand", 0x200) && size > 0 && !first_row && !last_row {
+            let r = row - usize::from(flag("w:firstRow", 0x20) && row > 0);
+            let name = if (r / size).is_multiple_of(2) { "band1Horz" } else { "band2Horz" };
+            out.push((
+                name,
+                Edges { top: r % size == 0, bottom: r % size == size - 1 || row + 1 == rows, left, right },
+            ));
+        }
+        let size = band("tblStyleColBandSize");
+        if !flag("w:noVBand", 0x400) && size > 0 && !first_col && !last_col {
+            let c = col - usize::from(flag("w:firstColumn", 0x80) && col > 0);
+            let name = if (c / size).is_multiple_of(2) { "band1Vert" } else { "band2Vert" };
+            out.push((
+                name,
+                Edges {
+                    top: row == 0,
+                    bottom: row + 1 == rows,
+                    left: c % size == 0,
+                    right: c % size == size - 1 || right,
+                },
+            ));
+        }
+        let column = Edges { top: row == 0, bottom: row + 1 == rows, left: true, right: true };
+        let across = Edges { top: true, bottom: true, left, right };
+        let all = Edges { top: true, bottom: true, left: true, right: true };
+        for (active, name, edges) in [
+            (first_col, "firstCol", column),
+            (last_col, "lastCol", column),
+            (first_row, "firstRow", across),
+            (last_row, "lastRow", across),
+            (first_row && first_col, "nwCell", all),
+            (first_row && last_col, "neCell", all),
+            (last_row && first_col, "swCell", all),
+            (last_row && last_col, "seCell", all),
+        ] {
+            if active {
+                out.push((name, edges));
+            }
+        }
+        out
+    }
+
+    /// List numbers and bullets for every paragraph of a story.
+    pub fn labels(&self, story: &Story) -> HashMap<NodeId, Label> {
+        let mut counters = self.numbering.counters();
+        let mut out = HashMap::new();
+        for p in story.paras() {
+            if let Some(list) = self.list_of(p)
+                && let Some(label) = counters.next(list.0, list.1)
+            {
+                out.insert(p.id, label);
+            }
+        }
+        out
+    }
+
+    fn list_of(&self, p: &Para) -> Option<(i32, usize)> {
+        let style = self.style_of(&p.props);
+        self.numbering.level_of(
+            p.props.el("numPr").as_ref(),
+            self.styles.get(&style).and_then(|s| s.ppr.get("numPr")),
+            &style,
+        )
+    }
+}
+
+pub fn heading_level(name: &str) -> Option<usize> {
+    let n = name.to_ascii_lowercase();
+    n.strip_prefix("heading ")?.trim().parse::<usize>().ok().filter(|n| (1..=9).contains(n)).map(|n| n - 1)
+}
+
+fn style_info(e: &El) -> Option<StyleInfo> {
+    let text = |n: &str| e.get(n).and_then(El::val).map(Arc::<str>::from);
+    Some(StyleInfo {
+        id: e.attr("w:styleId")?.into(),
+        name: e.get("w:name").and_then(El::val).unwrap_or(e.attr("w:styleId")?).to_string(),
+        kind: match e.attr("w:type") {
+            Some("character") => StyleKind::Character,
+            Some("table") => StyleKind::Table,
+            Some("numbering") => StyleKind::Numbering,
+            _ => StyleKind::Paragraph,
+        },
+        next: text("w:next"),
+        based_on: text("w:basedOn"),
+        quick: on(e.get("w:qFormat")).unwrap_or(false),
+        hidden: on(e.get("w:semiHidden")).unwrap_or(false) || on(e.get("w:hidden")).unwrap_or(false),
+        priority: e.get("w:uiPriority").and_then(|p| p.val()?.parse().ok()).unwrap_or(0),
+    })
+}
+
+fn tab(e: &El) -> Option<Tab> {
+    let align = match e.val() {
+        Some("clear") => return None,
+        Some("center") => TabAlign::Center,
+        Some("right" | "end") => TabAlign::Right,
+        Some("decimal") => TabAlign::Decimal,
+        Some("bar") => TabAlign::Bar,
+        _ => TabAlign::Left,
+    };
+    let leader = match e.attr("w:leader") {
+        Some("dot") => Some('.'),
+        Some("hyphen") => Some('-'),
+        Some("underscore" | "heavy") => Some('_'),
+        Some("middleDot") => Some('·'),
+        _ => None,
+    };
+    Some(Tab { at: tw(e, "w:pos")?, align, leader })
+}
+
+fn width(e: Option<&El>) -> Width {
+    let Some(e) = e else { return Width::Auto };
+    let w = e.attr("w:w").unwrap_or("0");
+    let percent = w.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()).map(|p| p / 100.0);
+    match (e.attr("w:type"), percent) {
+        (_, Some(p)) if p > 0.0 => Width::Part(p),
+        (Some("pct"), _) => w.parse::<f32>().ok().filter(|p| *p > 0.0).map_or(Width::Auto, |p| Width::Part(p / 5000.0)),
+        (Some("auto" | "nil"), _) => Width::Auto,
+        // Zero means nothing was decided (TL-07), except for indents, where both read as zero.
+        _ => twips(w).filter(|p| *p != 0.0).map_or(Width::Auto, Width::Points),
+    }
+}
+
+fn margins(e: Option<&El>, base: Edges<f32>) -> Edges<f32> {
+    let side = |names: [&str; 2], base: f32| names.iter().find_map(|n| tw(e?.get(n)?, "w:w")).unwrap_or(base);
+    Edges {
+        top: side(["w:top", "w:top"], base.top),
+        left: side(["w:left", "w:start"], base.left),
+        bottom: side(["w:bottom", "w:bottom"], base.bottom),
+        right: side(["w:right", "w:end"], base.right),
+    }
+}
+
+/// The fifteen highlighter colours.
+pub const HIGHLIGHTS: [(&str, Rgb); 15] = [
+    ("yellow", Rgb(255, 255, 0)),
+    ("green", Rgb(0, 255, 0)),
+    ("cyan", Rgb(0, 255, 255)),
+    ("magenta", Rgb(255, 0, 255)),
+    ("blue", Rgb(0, 0, 255)),
+    ("red", Rgb(255, 0, 0)),
+    ("darkBlue", Rgb(0, 0, 128)),
+    ("darkCyan", Rgb(0, 128, 128)),
+    ("darkGreen", Rgb(0, 128, 0)),
+    ("darkMagenta", Rgb(128, 0, 128)),
+    ("darkRed", Rgb(128, 0, 0)),
+    ("darkYellow", Rgb(128, 128, 0)),
+    ("darkGray", Rgb(128, 128, 128)),
+    ("lightGray", Rgb(192, 192, 192)),
+    ("black", Rgb(0, 0, 0)),
+];
+
+fn highlight(name: &str) -> Option<Rgb> {
+    HIGHLIGHTS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+/// Rows of a table and their cells, looking through content controls.
+pub fn rows_of(t: &Group) -> Vec<(&Arc<Group>, Vec<&Arc<Group>>)> {
+    t.parts(GroupKind::Row).into_iter().map(|r| (r, r.parts(GroupKind::Cell))).collect()
+}

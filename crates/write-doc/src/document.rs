@@ -5,6 +5,7 @@ use crate::{
     package::{Package, Rel, part_bytes},
     store::{self, Ids},
     template::Paper,
+    theme::Theme,
     xml::{El, parse_fragment, parse_part},
 };
 use loro::{ContainerID, ContainerTrait, LoroDoc, LoroMap, LoroTree, LoroValue, Subscription, TreeID, TreeParentId};
@@ -22,6 +23,7 @@ pub struct Snapshot {
     pub styles: Arc<Sheet>,
     pub numbering: Arc<Sheet>,
     pub settings: Arc<Sheet>,
+    pub theme: Arc<Theme>,
     /// Links from the body to headers, images and web addresses.
     pub rels: Arc<HashMap<String, Vec<Rel>>>,
 }
@@ -159,6 +161,7 @@ impl Document {
             styles: Arc::default(),
             numbering: Arc::default(),
             settings: Arc::default(),
+            theme: Arc::new(Theme::read(&package, &main)),
             rels: Arc::default(),
         };
         let mut doc = Document {
@@ -286,6 +289,7 @@ impl Document {
             styles: sheet(0, &old.styles),
             numbering: sheet(1, &old.numbering),
             settings: sheet(2, &old.settings),
+            theme: old.theme.clone(),
             rels: self.rels.clone(),
         });
     }
