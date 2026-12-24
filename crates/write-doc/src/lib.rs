@@ -13,6 +13,7 @@ pub mod xml;
 
 pub use document::{Document, Sheet, Snapshot};
 pub use edit::{Editor, Pos, Selection, props_of, typing_props};
+pub use store::read_aside;
 pub use template::Paper;
 
 /// Why a document could not be read, written or edited.

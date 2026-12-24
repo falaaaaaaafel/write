@@ -1,0 +1,928 @@
+//! Turns the text of a paragraph into clusters, the smallest pieces a line can be made of.
+//!
+//! What the reader sees differs from what is stored: field codes are hidden, page numbers are
+//! filled in, capitals replace small letters. Every cluster remembers which characters of the
+//! document it stands for, so that a click on it finds its way back.
+use crate::{
+    fonts::{FaceId, Fonts, heights, symbol},
+    object::{Drawing, Place, read_drawing},
+};
+use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use std::{collections::HashMap, ops::Range, sync::Arc};
+use unicode_script::{Script, UnicodeScript};
+use write_doc::{
+    Snapshot,
+    format::{Baseline, CellText, CharFormat, Formats, ParaFormat, Rgb, TabAlign},
+    model::{OBJECT, ObjKind, Para, Props},
+    numbering::{Label, Suffix, number},
+};
+
+/// How a cluster is drawn and how much height it asks for. Sizes are in points.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub format: Arc<CharFormat>,
+    pub face: FaceId,
+    /// Size the letters are drawn at, which is smaller for small capitals and raised text.
+    pub size: f32,
+    /// How far the letters stand above the baseline of the line.
+    pub rise: f32,
+    /// What the line must leave above and below its baseline.
+    pub up: f32,
+    pub down: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Force {
+    Line,
+    Column,
+    Page,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Space,
+    Tab,
+    /// Only shows when a line ends here; its width and glyph are those of the hyphen it then shows.
+    SoftHyphen,
+    Break(Force),
+    Object(u16),
+}
+
+#[derive(Clone, Debug)]
+pub struct Cluster {
+    /// The first character of the paragraph it stands for, and how many.
+    pub at: u32,
+    pub len: u16,
+    pub look: u16,
+    pub kind: Kind,
+    /// Width in points.
+    pub width: f32,
+    pub glyphs: Range<u32>,
+    /// Whether a line may end after it.
+    pub breaks: bool,
+    /// Whether it can take extra space when the line is stretched to both margins.
+    pub stretch: bool,
+    /// Odd levels run from right to left.
+    pub level: u8,
+}
+
+/// A letter shape, placed relative to the left edge of its cluster on the baseline.
+#[derive(Clone, Copy, Debug)]
+pub struct Glyph {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug)]
+pub enum Object {
+    Drawing(Arc<Drawing>),
+    /// The line above footnotes. `None` runs across the whole column.
+    Rule(Option<f32>),
+    /// A tab to a place of the margins instead of a tab stop: 0 start, 1 centre, 2 end.
+    Align(u8),
+}
+
+/// A reference to a footnote or endnote.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NoteRef {
+    pub endnote: bool,
+    pub id: String,
+}
+
+#[derive(Debug)]
+pub struct Shaped {
+    pub clusters: Vec<Cluster>,
+    pub glyphs: Vec<Glyph>,
+    pub looks: Vec<Look>,
+    pub objects: Vec<Object>,
+    /// Drawings that float, with the character that holds them.
+    pub anchors: Vec<(u32, Arc<Drawing>)>,
+    pub notes: Vec<(u32, NoteRef)>,
+    /// Points and commas in the text, for lining up decimal numbers. Empty without such tabs.
+    pub points: Vec<(u32, char)>,
+    /// The look of the paragraph mark, which gives an empty line its height.
+    pub mark: Look,
+    /// Length of the paragraph in characters.
+    pub len: u32,
+    /// Clusters of the list label at the start, which are not part of the text.
+    pub label: usize,
+    /// Whether the text depends on the page it is on.
+    pub paged: bool,
+    /// Nothing of it shows: the text and the mark are hidden.
+    pub hidden: bool,
+}
+
+/// What stands in for page numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PageValues {
+    pub page: i32,
+    pub format: String,
+    pub pages: i32,
+    pub section_pages: i32,
+}
+
+/// Everything besides the paragraph itself that decides what it looks like.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub snap: &'a Snapshot,
+    pub formats: &'a Formats,
+    /// The part the paragraph is stored in, for links to images.
+    pub part: &'a str,
+    pub cell: Option<&'a CellText>,
+    pub label: Option<&'a Label>,
+    /// Marks of footnotes and endnotes by reference.
+    pub marks: &'a HashMap<NoteRef, String>,
+    /// The mark of the note this paragraph is in.
+    pub own_mark: Option<&'a str>,
+    pub values: &'a PageValues,
+    /// Colour of text that does not state one, for text on coloured shapes.
+    pub ink: Option<Rgb>,
+}
+
+/// One character as shown.
+#[derive(Clone, Copy)]
+struct Shown {
+    c: char,
+    at: u32,
+    /// Index into the list of formats.
+    format: u16,
+    small: bool,
+    kind: Kind,
+}
+
+struct Display {
+    shown: Vec<Shown>,
+    formats: Vec<Arc<CharFormat>>,
+    objects: Vec<Object>,
+    anchors: Vec<(u32, Arc<Drawing>)>,
+    notes: Vec<(u32, NoteRef)>,
+    paged: bool,
+}
+
+struct Field {
+    code: String,
+    /// The result follows, after the separator.
+    result: bool,
+    /// Computed text that replaces the stored result, taken when it is written.
+    value: Option<String>,
+    computed: bool,
+    /// Ends with a field mark of its own, not with the end of a wrapper.
+    marks: bool,
+}
+
+impl Display {
+    fn format(&mut self, f: &Arc<CharFormat>) -> u16 {
+        if let Some(i) = self.formats.iter().rposition(|g| Arc::ptr_eq(f, g)) {
+            return i as u16;
+        }
+        self.formats.push(f.clone());
+        (self.formats.len() - 1).min(usize::from(u16::MAX)) as u16
+    }
+
+    fn push(&mut self, c: char, at: u32, f: &Arc<CharFormat>, kind: Kind) {
+        let format = self.format(f);
+        let (c, small) = if f.small_caps && !f.caps && c.is_lowercase() { (c, true) } else { (c, false) };
+        if (f.caps || small) && c.is_lowercase() {
+            // One letter can turn into two, as in German.
+            for u in c.to_uppercase() {
+                self.shown.push(Shown { c: u, at, format, small, kind });
+            }
+        } else {
+            self.shown.push(Shown { c, at, format, small, kind });
+        }
+    }
+
+    fn text(&mut self, s: &str, at: u32, f: &Arc<CharFormat>) {
+        for c in s.chars() {
+            let kind = match c {
+                '\t' => Kind::Tab,
+                '\n' => Kind::Break(Force::Line),
+                ' ' | '\u{3000}' => Kind::Space,
+                '\u{AD}' => Kind::SoftHyphen,
+                _ => Kind::Text,
+            };
+            self.push(c, at, f, kind);
+        }
+    }
+
+    fn object(&mut self, o: Object, at: u32, f: &Arc<CharFormat>) {
+        let n = self.objects.len().min(usize::from(u16::MAX)) as u16;
+        self.objects.push(o);
+        self.push(OBJECT, at, f, Kind::Object(n));
+    }
+}
+
+fn field_value(code: &str, v: &PageValues) -> Option<String> {
+    let mut words = code.split_whitespace();
+    let n = match words.next()?.to_ascii_uppercase().as_str() {
+        "PAGE" => (v.page, v.format.as_str()),
+        "NUMPAGES" => (v.pages, "decimal"),
+        "SECTIONPAGES" => (v.section_pages, "decimal"),
+        _ => return None,
+    };
+    let switch = words.skip_while(|w| !w.starts_with("\\*")).nth(1).unwrap_or_default();
+    let format = match switch {
+        "roman" => "lowerRoman",
+        "ROMAN" | "Roman" => "upperRoman",
+        "alphabetic" => "lowerLetter",
+        "ALPHABETIC" => "upperLetter",
+        s if s.eq_ignore_ascii_case("arabic") => "decimal",
+        s if s.eq_ignore_ascii_case("ordinal") => "ordinal",
+        _ => n.1,
+    };
+    Some(number(n.0, format))
+}
+
+/// Works out what a paragraph shows.
+fn display(p: &Para, a: &Around, style: &str) -> Display {
+    let mut d = Display {
+        shown: Vec::with_capacity(p.text.len()),
+        formats: vec![],
+        objects: vec![],
+        anchors: vec![],
+        notes: vec![],
+        paged: false,
+    };
+    let mut cache: Vec<(Props, Arc<CharFormat>)> = Vec::new();
+    let mut fields: Vec<Field> = Vec::new();
+    // Wrappers around text that is not shown, such as deletions, and simple fields.
+    let mut wraps: Vec<(bool, bool)> = Vec::new();
+    // A field that never ends in this paragraph must not swallow the rest of it (FD-03).
+    let ends_later = |from: usize| {
+        let mut depth = 0;
+        p.spans().filter(|(s, _)| *s > from).filter_map(|(_, r)| r.obj.as_ref()).any(|o| {
+            if o.name() != "w:fldChar" {
+                return false;
+            }
+            if o.xml.contains("\"begin\"") {
+                depth += 1;
+            } else if o.xml.contains("\"end\"") {
+                depth -= 1;
+            }
+            depth < 0 || (depth == 0 && o.xml.contains("\"separate\""))
+        })
+    };
+    let mut chars = p.text.chars();
+    for (start, run) in p.spans() {
+        let at = start as u32;
+        let format = match cache.iter().find(|(props, _)| *props == run.props) {
+            Some((_, f)) => f.clone(),
+            None => {
+                let mut f = a.formats.run(style, a.cell, &run.props);
+                if f.color.is_none() {
+                    f.color = a.ink;
+                }
+                let f = Arc::new(f);
+                cache.push((run.props.clone(), f.clone()));
+                f
+            }
+        };
+        let gone = wraps.iter().any(|(hidden, _)| *hidden);
+        let hidden = gone || format.hidden || fields.iter().any(|f| !f.result || f.computed);
+        let Some(obj) = &run.obj else {
+            let text: String = chars.by_ref().take(run.len).collect();
+            // The first piece of a computed result carries the new value.
+            if let Some(f) = fields.last_mut()
+                && f.result
+                && let Some(v) = f.value.take()
+                && !gone
+                && !format.hidden
+            {
+                d.text(&v, at, &format);
+            }
+            if hidden {
+                continue;
+            }
+            for (i, c) in text.chars().enumerate() {
+                let kind = match c {
+                    '\t' => Kind::Tab,
+                    '\n' => Kind::Break(Force::Line),
+                    ' ' | '\u{3000}' => Kind::Space,
+                    '\u{AD}' => Kind::SoftHyphen,
+                    _ => Kind::Text,
+                };
+                d.push(c, at + i as u32, &format, kind);
+            }
+            continue;
+        };
+        chars.next();
+        match (obj.kind, obj.name()) {
+            (ObjKind::Open, "w:del" | "w:moveFrom") => wraps.push((true, false)),
+            (ObjKind::Open, "w:fldSimple") => {
+                let code = obj.el().and_then(|e| e.attr("w:instr").map(str::to_string)).unwrap_or_default();
+                let value = field_value(&code, a.values);
+                d.paged |= value.is_some();
+                fields.push(Field { code, result: true, computed: value.is_some(), value, marks: false });
+                wraps.push((false, true));
+            }
+            (ObjKind::Open, _) => wraps.push((false, false)),
+            (ObjKind::Close, _) => {
+                if let Some((_, true)) = wraps.pop()
+                    && fields.last().is_some_and(|f| !f.marks)
+                {
+                    fields.pop();
+                }
+            }
+            (_, "w:fldChar") => {
+                if obj.xml.contains("\"begin\"") {
+                    if ends_later(start) {
+                        fields.push(Field {
+                            code: String::new(),
+                            result: false,
+                            value: None,
+                            computed: false,
+                            marks: true,
+                        });
+                    }
+                } else if fields.last().is_some_and(|f| f.marks) {
+                    let end = obj.xml.contains("\"end\"");
+                    let outer = fields.len() > 1 && fields[..fields.len() - 1].iter().any(|f| !f.result || f.computed);
+                    let f = fields.last_mut().expect("checked above");
+                    if !f.result {
+                        f.result = true;
+                        f.value = field_value(&f.code, a.values).filter(|_| !outer);
+                        f.computed = f.value.is_some();
+                        d.paged |= f.computed;
+                    }
+                    if end {
+                        // A field without a stored result shows its value here.
+                        if let Some(v) = f.value.take().filter(|_| !gone && !format.hidden) {
+                            d.text(&v, at, &format);
+                        }
+                        fields.pop();
+                    }
+                }
+            }
+            (_, "w:instrText") => {
+                if let Some(f) = fields.last_mut().filter(|f| !f.result) {
+                    f.code.push_str(&obj.el().map(|e| e.text()).unwrap_or_default());
+                }
+            }
+            _ if hidden => {}
+            (ObjKind::InRun, name) => in_run(&mut d, name, obj, at, &format, a),
+            (_, "m:oMath" | "m:oMathPara") => {
+                if let Some(e) = obj.el() {
+                    let mut text = String::new();
+                    math_text(&e, &mut text);
+                    let mut f = (*format).clone();
+                    f.ascii = "Cambria Math".into();
+                    f.hansi = f.ascii.clone();
+                    f.italic = true;
+                    d.text(&text, at, &Arc::new(f));
+                }
+            }
+            _ => {}
+        }
+    }
+    d
+}
+
+fn in_run(d: &mut Display, name: &str, obj: &write_doc::model::Obj, at: u32, format: &Arc<CharFormat>, a: &Around) {
+    let el = || obj.el();
+    match name {
+        "w:br" => {
+            let force = match el().as_ref().and_then(|e| e.attr("w:type")) {
+                Some("page") => Force::Page,
+                Some("column") => Force::Column,
+                _ => Force::Line,
+            };
+            d.push('\n', at, format, Kind::Break(force));
+        }
+        "w:cr" => d.push('\n', at, format, Kind::Break(Force::Line)),
+        "w:tab" => d.push('\t', at, format, Kind::Tab),
+        "w:ptab" => {
+            let to = match el().as_ref().and_then(|e| e.attr("w:alignment")) {
+                Some("center") => 1,
+                Some("right") => 2,
+                _ => 0,
+            };
+            d.object(Object::Align(to), at, format);
+        }
+        "w:noBreakHyphen" => d.push('\u{2011}', at, format, Kind::Text),
+        "w:softHyphen" => d.push('\u{AD}', at, format, Kind::SoftHyphen),
+        "w:sym" => {
+            let Some(e) = el() else { return };
+            let code = e.attr("w:char").and_then(|c| u32::from_str_radix(c, 16).ok()).and_then(char::from_u32);
+            let font: Arc<str> = e.attr("w:font").unwrap_or(&format.ascii).into();
+            if let Some(c) = code {
+                let mut f = (**format).clone();
+                (f.ascii, f.hansi, f.east, f.complex) = (font.clone(), font.clone(), font.clone(), font);
+                d.push(c, at, &Arc::new(f), Kind::Text);
+            }
+        }
+        "w:footnoteReference" | "w:endnoteReference" => {
+            let Some(e) = el() else { return };
+            let note = NoteRef { endnote: name == "w:endnoteReference", id: e.attr("w:id").unwrap_or("").into() };
+            if let Some(mark) = a.marks.get(&note) {
+                d.text(mark, at, format);
+            }
+            d.notes.push((at, note));
+        }
+        "w:footnoteRef" | "w:endnoteRef" => {
+            if let Some(m) = a.own_mark {
+                d.text(m, at, format);
+            }
+        }
+        "w:pgNum" => {
+            d.paged = true;
+            d.text(&number(a.values.page, &a.values.format), at, format);
+        }
+        "w:separator" => d.object(Object::Rule(Some(144.0)), at, format),
+        "w:continuationSeparator" => d.object(Object::Rule(None), at, format),
+        "w:ruby" => {
+            if let Some(base) = el().as_ref().and_then(|e| e.get("w:rubyBase")) {
+                d.text(&base.text(), at, format);
+            }
+        }
+        "w:drawing" | "w:pict" | "w:object" | "mc:AlternateContent" => {
+            let Some(drawing) = el().and_then(|e| read_drawing(&e, a.snap, a.part)).map(Arc::new) else { return };
+            match drawing.place {
+                Place::Inline => d.object(Object::Drawing(drawing), at, format),
+                Place::Anchor(_) => d.anchors.push((at, drawing)),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The characters of an equation, written on one line.
+fn math_text(e: &write_doc::xml::El, out: &mut String) {
+    let wrap = |out: &mut String, e: Option<&write_doc::xml::El>| {
+        let mut inner = String::new();
+        if let Some(e) = e {
+            math_text(e, &mut inner);
+        }
+        if inner.chars().count() > 1 && inner.contains([' ', '+', '-', '−', '=', '/', '*']) {
+            out.push_str(&format!("({inner})"));
+        } else {
+            out.push_str(&inner);
+        }
+    };
+    for k in e.els() {
+        match k.name.as_str() {
+            "m:t" => out.push_str(&k.text()),
+            "m:f" => {
+                wrap(out, k.get("m:num"));
+                out.push('/');
+                wrap(out, k.get("m:den"));
+            }
+            "m:sSup" => {
+                wrap(out, k.get("m:e"));
+                out.push('^');
+                wrap(out, k.get("m:sup"));
+            }
+            "m:sSub" => {
+                wrap(out, k.get("m:e"));
+                out.push('_');
+                wrap(out, k.get("m:sub"));
+            }
+            "m:rad" => {
+                out.push('√');
+                wrap(out, k.get("m:e"));
+            }
+            "m:nary" => {
+                let c = k.path(&["m:naryPr", "m:chr"]).and_then(|c| c.attr("m:val")).unwrap_or("∫");
+                out.push_str(c);
+                wrap(out, k.get("m:sub"));
+                wrap(out, k.get("m:sup"));
+                wrap(out, k.get("m:e"));
+            }
+            "m:d" => {
+                out.push('(');
+                k.els().filter(|x| x.name == "m:e").for_each(|x| math_text(x, out));
+                out.push(')');
+            }
+            _ => math_text(k, out),
+        }
+    }
+}
+
+/// Which of the four fonts of a format a character uses (ST-13).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Slot {
+    Ascii,
+    HAnsi,
+    East,
+    Complex,
+}
+
+fn slot(c: char, rtl: bool) -> Slot {
+    let n = c as u32;
+    if rtl {
+        return Slot::Complex;
+    }
+    match n {
+        0..=0x7F => Slot::Ascii,
+        0x80..=0x58F => Slot::HAnsi,
+        0x590..=0x8FF
+        | 0x900..=0xDFF
+        | 0xE00..=0xEFF
+        | 0x1000..=0x109F
+        | 0x1780..=0x17FF
+        | 0xFB1D..=0xFDFF
+        | 0xFE70..=0xFEFF => Slot::Complex,
+        0x1100..=0x11FF
+        | 0x2E80..=0xA4CF
+        | 0xA960..=0xA97F
+        | 0xAC00..=0xD7FF
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFFEF
+        | 0x20000..=0x3FFFF => Slot::East,
+        _ => Slot::HAnsi,
+    }
+}
+
+/// Part of the full size that raised and lowered text is drawn at.
+const SMALL_SCRIPT: f32 = 0.65;
+
+/// Turns formats into looks, remembering the ones already made.
+struct Looks<'a> {
+    fonts: &'a mut Fonts,
+    formats: &'a [Arc<CharFormat>],
+    made: HashMap<(u16, Slot, bool), u16>,
+    other: HashMap<(u16, FaceId), u16>,
+    list: Vec<Look>,
+}
+
+impl Looks<'_> {
+    fn of(&mut self, format: u16, slot: Slot, small: bool) -> Option<u16> {
+        if let Some(l) = self.made.get(&(format, slot, small)) {
+            return Some(*l);
+        }
+        let look = look(self.fonts, &self.formats[usize::from(format)], slot, small)?;
+        self.list.push(look);
+        let n = (self.list.len() - 1) as u16;
+        self.made.insert((format, slot, small), n);
+        Some(n)
+    }
+    /// The same look with a face that has the character.
+    fn with(&mut self, base: u16, face: FaceId) -> u16 {
+        if let Some(l) = self.other.get(&(base, face)) {
+            return *l;
+        }
+        let mut look = self.list[usize::from(base)].clone();
+        // The height stays that of the font asked for, since the one Word would take is not known.
+        look.face = face;
+        self.list.push(look);
+        let n = (self.list.len() - 1) as u16;
+        self.other.insert((base, face), n);
+        n
+    }
+}
+
+fn look(fonts: &mut Fonts, f: &Arc<CharFormat>, slot: Slot, small: bool) -> Option<Look> {
+    let complex = slot == Slot::Complex;
+    let name = match slot {
+        Slot::Ascii => &f.ascii,
+        Slot::HAnsi => &f.hansi,
+        Slot::East => &f.east,
+        Slot::Complex => &f.complex,
+    };
+    let (bold, italic, mut size) =
+        if complex { (f.bold_cs, f.italic_cs, f.size_cs) } else { (f.bold, f.italic, f.size) };
+    if small {
+        // KE-04
+        size = (size * 0.8 * 2.0).round() / 2.0;
+    }
+    let id = fonts.named(name, bold, italic)?;
+    let face = fonts.face(id);
+    // Raised and lowered text does not make the line taller, but moved text does (LH-11).
+    let own = face.family.eq_ignore_ascii_case(name.trim());
+    let (up, down) = heights(name).filter(|_| !own).unwrap_or((face.ascent, face.descent));
+    let (up, down) = (up * size + f.raise, down * size - f.raise);
+    let (drawn, rise) = match f.baseline {
+        Baseline::Normal => (size, 0.0),
+        Baseline::Super => (size * SMALL_SCRIPT, size * 0.35),
+        Baseline::Sub => (size * SMALL_SCRIPT, size * -0.14),
+    };
+    Some(Look { format: f.clone(), face: id, size: drawn, rise: rise + f.raise, up, down })
+}
+
+/// Scripts whose letters join or reorder, for which Word always applies the font's own rules.
+fn is_complex(s: Script) -> bool {
+    !matches!(
+        s,
+        Script::Latin
+            | Script::Greek
+            | Script::Cyrillic
+            | Script::Common
+            | Script::Inherited
+            | Script::Han
+            | Script::Hiragana
+            | Script::Katakana
+            | Script::Hangul
+            | Script::Bopomofo
+            | Script::Armenian
+            | Script::Georgian
+    )
+}
+
+pub fn is_ideograph(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x2FFF | 0x3040..=0x30FF | 0x3100..=0x9FFF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
+/// Shapes a paragraph. `None` only when there is no font at all.
+pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Option<Shaped> {
+    let mut d = display(p, a, &format.style);
+    let mut mark_format = a.formats.mark(&format.style, a.cell, &p.props);
+    if mark_format.color.is_none() {
+        mark_format.color = a.ink;
+    }
+    let hidden = d.shown.is_empty() && mark_format.hidden && d.anchors.is_empty();
+    // The list label goes in front, as text that no character stands for.
+    let mut label_len = 0;
+    if let Some(label) = a.label {
+        let f = Arc::new(a.formats.label(&format.style, a.cell, &p.props, label));
+        let text = std::mem::take(&mut d.shown);
+        d.text(&label.text, 0, &f);
+        if !(label.text.is_empty() && d.shown.is_empty()) || label.suffix == Suffix::Tab {
+            match label.suffix {
+                Suffix::Tab => d.push('\t', 0, &f, Kind::Tab),
+                Suffix::Space => d.push(' ', 0, &f, Kind::Space),
+                Suffix::Nothing => {}
+            }
+        }
+        label_len = d.shown.len();
+        d.shown.extend(text);
+    }
+
+    let text: String = d.shown.iter().map(|s| s.c).collect();
+    let breaks = break_places(&d.shown, &text, a.formats.mode);
+    let levels = levels(&d.shown, &text, format.bidi);
+
+    // Pick a look for every character, then shape stretches that share one.
+    let mut looks = Looks { fonts, formats: &d.formats, made: HashMap::new(), other: HashMap::new(), list: vec![] };
+    let mut chosen: Vec<(u16, char, Script)> = Vec::with_capacity(d.shown.len());
+    let mut script = Script::Common;
+    for s in &d.shown {
+        let f = &d.formats[usize::from(s.format)];
+        let slot = slot(s.c, f.rtl);
+        let mut look = looks.of(s.format, slot, s.small)?;
+        let mut c = s.c;
+        if matches!(s.kind, Kind::Text | Kind::Space) {
+            let face = looks.list[usize::from(look)].face;
+            let named = if slot == Slot::Ascii { &f.ascii } else { &f.hansi };
+            if let Some(u) = symbol(named, c) {
+                c = u;
+            } else if ('\u{F000}'..='\u{F0FF}').contains(&c) && !looks.fonts.face(face).has(c) {
+                c = '•';
+            }
+            if !looks.fonts.face(face).has(c) {
+                // A hyphen that holds words together looks like any other hyphen.
+                if c == '\u{2011}' {
+                    c = '-';
+                } else if matches!(c, '\u{A0}' | '\u{202F}' | '\u{2007}') {
+                    c = ' ';
+                }
+                let (bold, italic) = if slot == Slot::Complex { (f.bold_cs, f.italic_cs) } else { (f.bold, f.italic) };
+                if !looks.fonts.face(face).has(c)
+                    && !is_ignorable(c)
+                    && let Some(other) = looks.fonts.fallback(c, bold, italic)
+                {
+                    look = looks.with(look, other);
+                }
+            }
+        }
+        match c.script() {
+            Script::Common | Script::Inherited | Script::Unknown => {}
+            s => script = s,
+        }
+        chosen.push((look, c, script));
+    }
+    // Characters before the first letter take the script of that letter.
+    if let Some(first) = chosen.iter().map(|c| c.2).find(|s| *s != Script::Common) {
+        chosen.iter_mut().take_while(|c| c.2 == Script::Common).for_each(|c| c.2 = first);
+    }
+
+    let decimal = format.tabs.iter().any(|t| t.align == TabAlign::Decimal);
+    let points = if decimal {
+        let mut p: Vec<(u32, char)> =
+            d.shown.iter().filter(|s| matches!(s.c, '.' | ',')).map(|s| (s.at, s.c)).collect();
+        p.dedup();
+        p
+    } else {
+        vec![]
+    };
+    let mut out = Shaped {
+        points,
+        clusters: Vec::with_capacity(d.shown.len()),
+        glyphs: Vec::with_capacity(d.shown.len()),
+        looks: vec![],
+        objects: vec![],
+        anchors: d.anchors,
+        notes: d.notes,
+        mark: look(looks.fonts, &Arc::new(mark_format), Slot::Ascii, false)?,
+        len: p.len() as u32,
+        label: 0,
+        paged: d.paged,
+        hidden,
+    };
+    let mut buffer = Buffer::new();
+    let mut i = 0;
+    while i < d.shown.len() {
+        if i == label_len {
+            out.label = out.clusters.len();
+        }
+        let s = d.shown[i];
+        let (look, _, script) = chosen[i];
+        if !matches!(s.kind, Kind::Text | Kind::Space) {
+            let mut width = match s.kind {
+                Kind::Object(n) => match &d.objects[usize::from(n)] {
+                    Object::Drawing(d) => d.size.0,
+                    Object::Rule(w) => w.unwrap_or(0.0),
+                    Object::Align(_) => 0.0,
+                },
+                _ => 0.0,
+            };
+            let mut glyphs = 0..0;
+            if s.kind == Kind::SoftHyphen {
+                let l = &looks.list[usize::from(look)];
+                let face = looks.fonts.face(l.face);
+                if let Some(id) = face.glyph('-') {
+                    glyphs = out.glyphs.len() as u32..out.glyphs.len() as u32 + 1;
+                    out.glyphs.push(Glyph { id, x: 0.0, y: 0.0 });
+                    let units = face.font.glyph_metrics().h_advance(id.into());
+                    width = units * l.size / face.upem * l.format.scale;
+                }
+            }
+            out.clusters.push(Cluster {
+                at: s.at,
+                len: 1,
+                look,
+                kind: s.kind,
+                width,
+                glyphs,
+                breaks: breaks[i],
+                stretch: false,
+                level: levels[i],
+            });
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < d.shown.len()
+            && matches!(d.shown[end].kind, Kind::Text | Kind::Space)
+            && chosen[end].0 == look
+            && chosen[end].2 == script
+            && levels[end] == levels[i]
+            // The label must not melt into the text.
+            && (end != label_len)
+        {
+            end += 1;
+        }
+        let l = &looks.list[usize::from(look)];
+        let run = Piece { shown: &d.shown[i..end], chosen: &chosen[i..end], breaks: &breaks[i..end], level: levels[i] };
+        shape_run(&run, l, looks.fonts, look, script, &mut buffer, &mut out);
+        i = end;
+    }
+    if d.shown.len() == label_len {
+        out.label = out.clusters.len();
+    }
+    for c in &mut out.clusters[..out.label] {
+        c.len = 0;
+    }
+    // Text put in for a field stands for one character: its first cluster takes it.
+    for i in (1..out.clusters.len()).rev() {
+        if i > out.label && out.clusters[i].at == out.clusters[i - 1].at {
+            out.clusters[i].len = 0;
+        }
+    }
+    out.looks = looks.list;
+    out.objects = d.objects;
+    Some(out)
+}
+
+fn is_ignorable(c: char) -> bool {
+    matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF) || c.is_control()
+}
+
+struct Piece<'a> {
+    shown: &'a [Shown],
+    chosen: &'a [(u16, char, Script)],
+    breaks: &'a [bool],
+    level: u8,
+}
+
+fn shape_run(run: &Piece, l: &Look, fonts: &Fonts, look: u16, script: Script, buffer: &mut Buffer, out: &mut Shaped) {
+    let face = fonts.face(l.face);
+    let rtl = run.level % 2 == 1;
+    buffer.clear();
+    for (i, (_, c, _)) in run.chosen.iter().enumerate() {
+        buffer.push(*c as u32, i as u32);
+    }
+    buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+    buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::from_be_bytes(script.as_iso15924_tag().to_be_bytes())));
+    buffer.set_language(l.format.lang.parse().ok());
+    let f = &l.format;
+    let off = |t: &[u8; 4]| Feature::new(Tag::new(t), 0, ..);
+    // Word leaves kerning and ligatures off unless the document asks for them (KE-01, KE-03).
+    let mut features = Vec::with_capacity(4);
+    if !f.kerning {
+        features.push(off(b"kern"));
+    }
+    if (!f.ligatures || f.spacing != 0.0) && !is_complex(script) {
+        features.extend([off(b"liga"), off(b"clig"), off(b"calt")]);
+    }
+    let font = ShaperFont::new(&face.font);
+    if harfrust::shape(&font, buffer, ShapeOptions::new().features(&features)).is_err() {
+        return;
+    }
+    let (infos, places) = (buffer.glyph_infos(), buffer.glyph_positions());
+    let scale = l.size / face.upem;
+    // Glyphs come in the order they are drawn. Clusters are wanted in the order they are read.
+    let mut groups: Vec<Range<usize>> = Vec::with_capacity(infos.len());
+    let mut g = 0;
+    while g < infos.len() {
+        let mut e = g + 1;
+        while e < infos.len() && infos[e].cluster == infos[g].cluster {
+            e += 1;
+        }
+        groups.push(g..e);
+        g = e;
+    }
+    if rtl {
+        groups.reverse();
+    }
+    for (n, g) in groups.iter().enumerate() {
+        let from = infos[g.start].cluster as usize;
+        let to = groups.get(n + 1).map_or(run.shown.len(), |g| infos[g.start].cluster as usize).max(from + 1);
+        let first = out.glyphs.len() as u32;
+        let mut x = 0.0;
+        for i in g.clone() {
+            let p = &places[i];
+            out.glyphs.push(Glyph {
+                id: infos[i].glyph_id,
+                x: (x + p.x_offset as f32 * scale) * f.scale,
+                y: p.y_offset as f32 * scale,
+            });
+            x += p.x_advance as f32 * scale;
+        }
+        let s = &run.shown[from];
+        let count = run.shown[to - 1].at - s.at + 1;
+        out.clusters.push(Cluster {
+            at: s.at,
+            len: count.min(u32::from(u16::MAX)) as u16,
+            look,
+            kind: s.kind,
+            width: x * f.scale + f.spacing * (to - from) as f32,
+            glyphs: first..out.glyphs.len() as u32,
+            breaks: run.breaks[to - 1],
+            stretch: s.kind == Kind::Space || is_ideograph(s.c),
+            level: run.level,
+        });
+    }
+}
+
+/// Where lines may end: after which shown characters. The Unicode rules, changed where Word is
+/// known to differ (LB-01 to LB-09).
+fn break_places(shown: &[Shown], text: &str, mode: u32) -> Vec<bool> {
+    let mut out = vec![false; shown.len()];
+    if shown.is_empty() {
+        return out;
+    }
+    let mut starts = Vec::with_capacity(shown.len());
+    text.char_indices().for_each(|(b, _)| starts.push(b));
+    let mut i = 0;
+    for (byte, _) in unicode_linebreak::linebreaks(text) {
+        while i < starts.len() && starts[i] < byte {
+            i += 1;
+        }
+        out[i - 1] = true;
+    }
+    let closes = |c: char| matches!(c, ')' | ']' | '}' | '»' | '”' | '’' | '!' | '?' | '.' | ',' | ';' | ':' | '%');
+    for i in 0..shown.len() {
+        let (c, next) = (shown[i].c, shown.get(i + 1).map(|s| s.c));
+        let Some(next) = next else { break };
+        let before = i.checked_sub(1).map(|p| shown[p].c);
+        match c {
+            _ if shown[i].kind == Kind::Space || shown[i].kind == Kind::Tab => out[i] = next != ' ' || closes(next),
+            _ if matches!(shown[i].kind, Kind::Break(_)) => out[i] = true,
+            // A run of spaces belongs to the word before it.
+            _ if next == ' ' => out[i] = false,
+            '/' | '|' if !is_ideograph(next) => out[i] = false,
+            '-' | '\u{2010}' => {
+                out[i] = before.is_some_and(|b| b != ' ' && b != '-') && next != '-' && !closes(next);
+            }
+            _ if matches!(next, '(' | '[' | '{') && !is_ideograph(c) => out[i] = false,
+            _ if mode < 14 && (is_ideograph(c) || is_ideograph(next)) => out[i] = false,
+            _ => {}
+        }
+    }
+    *out.last_mut().expect("not empty") = false;
+    out
+}
+
+fn levels(shown: &[Shown], text: &str, rtl: bool) -> Vec<u8> {
+    let plain = !rtl && text.chars().all(|c| !matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF));
+    if plain {
+        return vec![0; shown.len()];
+    }
+    let base = if rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
+    // Line breaks would start a new paragraph for the algorithm.
+    let text = text.replace('\n', " ");
+    let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(base));
+    text.char_indices().map(|(b, _)| info.levels[b].number()).collect()
+}

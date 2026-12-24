@@ -1,0 +1,202 @@
+//! The result: pages with everything on them in the order it is drawn.
+use crate::{
+    fonts::Face,
+    line::ParaBox,
+    object::{Art, Rect},
+    section::{Section, Which},
+};
+use std::{collections::HashMap, ops::Range, sync::Arc};
+use write_doc::{
+    format::{Border, Formats, Rgb},
+    model::NodeId,
+};
+
+pub struct Layout {
+    pub pages: Vec<Arc<Page>>,
+    pub sections: Arc<Vec<Section>>,
+    pub formats: Arc<Formats>,
+    /// The fonts that glyphs refer to.
+    pub faces: Vec<Arc<Face>>,
+    /// Blocks that could not be placed. Always zero, unless there is a mistake in the layout.
+    pub stuck: usize,
+    /// Where each paragraph of the text is: page and item.
+    pub(crate) index: HashMap<NodeId, Vec<(usize, usize)>>,
+}
+
+#[derive(Debug)]
+pub struct Page {
+    pub size: (f32, f32),
+    /// The section whose headers and paper it has.
+    pub section: usize,
+    /// The number as counted and as shown.
+    pub number: i32,
+    pub label: String,
+    /// The space for text, after headers and footers took theirs.
+    pub body: Rect,
+    pub items: Vec<Placed>,
+    /// The areas that sections take up on this page.
+    pub zones: Vec<(usize, Rect)>,
+    /// Which header and footer it shows, with the part they are in.
+    pub header: Option<(Which, String)>,
+    pub footer: Option<(Which, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Body,
+    Header,
+    Footer,
+    /// Footnotes and endnotes.
+    Note,
+    /// Text inside a shape.
+    Shape,
+}
+
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub area: Area,
+    pub what: What,
+}
+
+#[derive(Clone, Debug)]
+pub enum What {
+    /// Lines of a paragraph. A line's top is `y` plus its own `top`.
+    Text {
+        para: Arc<ParaBox>,
+        lines: Range<usize>,
+        x: f32,
+        y: f32,
+    },
+    Fill {
+        rect: Rect,
+        color: Rgb,
+    },
+    /// A straight border line between two points, centred on them.
+    Rule {
+        from: (f32, f32),
+        to: (f32, f32),
+        border: Border,
+    },
+    /// An image or a shape. `owner` is the paragraph it belongs to and the character there.
+    Art {
+        rect: Rect,
+        art: Arc<Art>,
+        owner: (NodeId, u32),
+        anchored: bool,
+    },
+}
+
+/// Where the caret is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    pub page: usize,
+    pub x: f32,
+    pub top: f32,
+    pub height: f32,
+}
+
+impl Layout {
+    pub(crate) fn new(
+        pages: Vec<Arc<Page>>,
+        sections: Arc<Vec<Section>>,
+        formats: Arc<Formats>,
+        faces: Vec<Arc<Face>>,
+        stuck: usize,
+    ) -> Self {
+        let mut index: HashMap<NodeId, Vec<(usize, usize)>> = HashMap::new();
+        for (n, p) in pages.iter().enumerate() {
+            for (i, item) in p.items.iter().enumerate() {
+                if let What::Text { para, .. } = &item.what {
+                    index.entry(para.para.id).or_default().push((n, i));
+                }
+            }
+        }
+        Layout { pages, sections, formats, faces, stuck, index }
+    }
+
+    fn text(&self, (page, item): (usize, usize)) -> (&Arc<ParaBox>, &Range<usize>, f32, f32) {
+        match &self.pages[page].items[item].what {
+            What::Text { para, lines, x, y } => (para, lines, *x, *y),
+            _ => unreachable!("the index only holds text"),
+        }
+    }
+
+    /// The first page that shows the paragraph.
+    pub fn page_of(&self, id: NodeId) -> Option<usize> {
+        self.index.get(&id).and_then(|v| v.first()).map(|(p, _)| *p)
+    }
+
+    /// Where the caret before character `at` is. `end` keeps it at the end of a wrapped line.
+    pub fn caret(&self, id: NodeId, at: usize, end: bool) -> Option<Caret> {
+        let at = at as u32;
+        let places = self.index.get(&id)?;
+        let mut found = None;
+        for place in places {
+            let (para, lines, ..) = self.text(*place);
+            let line = para.line_of(at, end);
+            if lines.contains(&line) {
+                found = Some((*place, line));
+                break;
+            }
+        }
+        let ((page, item), line) = found.or_else(|| {
+            let last = places.last()?;
+            Some((*last, self.text(*last).1.end.checked_sub(1)?))
+        })?;
+        let (para, _, x, y) = self.text((page, item));
+        let l = &para.lines[line];
+        // As tall as the letters there and not as the line, which may hold an image.
+        let look = para
+            .shaped
+            .clusters
+            .iter()
+            .skip(para.shaped.label)
+            .take_while(|c| c.at < at.max(1))
+            .last()
+            .map_or(&para.shaped.mark, |c| &para.shaped.looks[usize::from(c.look)]);
+        let base = y + l.top + l.base;
+        Some(Caret { page, x: x + para.caret_x(line, at), top: base - look.up, height: look.up + look.down })
+    }
+
+    /// The place in the text closest to a point on a page. Text of the same area as the point is
+    /// preferred: `areas` lists the ones to consider.
+    pub fn hit(&self, page: usize, x: f32, y: f32, areas: &[Area]) -> Option<(NodeId, usize, bool)> {
+        let mut best: Option<(f32, NodeId, usize, bool)> = None;
+        for item in &self.pages.get(page)?.items {
+            let What::Text { para, lines, x: px, y: py } = &item.what else { continue };
+            if !areas.contains(&item.area) {
+                continue;
+            }
+            for n in lines.clone() {
+                let l = &para.lines[n];
+                let (top, bottom) = (py + l.top, py + l.top + l.height);
+                let dy = if y < top { top - y } else { (y - bottom).max(0.0) };
+                let (left, right) = (*px, px + para.width);
+                let dx = if x < left { left - x } else { (x - right).max(0.0) };
+                // Side by side columns: being in the right one matters more than the right height.
+                let d = dy + dx * 4.0;
+                if best.is_none_or(|(b, ..)| d < b) {
+                    let (at, end) = para.hit(n, x - px);
+                    best = Some((d, para.para.id, at as usize, end));
+                }
+            }
+        }
+        best.map(|(_, id, at, end)| (id, at, end))
+    }
+
+    /// Rectangles that cover characters `range` of a paragraph, by page.
+    pub fn cover(&self, id: NodeId, range: Range<usize>) -> Vec<(usize, Rect)> {
+        let range = range.start as u32..range.end as u32;
+        let mut out = Vec::new();
+        for place in self.index.get(&id).into_iter().flatten() {
+            let (para, lines, x, y) = self.text(*place);
+            for n in lines.clone() {
+                let l = &para.lines[n];
+                for (a, z) in para.spans(n, &range) {
+                    out.push((place.0, Rect::new(x + a, y + l.top, z - a, l.height)));
+                }
+            }
+        }
+        out
+    }
+}

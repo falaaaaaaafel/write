@@ -1,0 +1,472 @@
+//! Tables: how wide the columns get, how high the rows, and which borders win.
+use crate::{
+    engine::{Engine, Setting},
+    line::extent,
+    shape::NoteRef,
+    stack::Stack,
+};
+use std::sync::Arc;
+use write_doc::{
+    format::{
+        Align, Border, CellFormat, Edges, LineStyle, Merge, Rgb, RowFormat, RowHeight, TableFormat, VAlign, Width,
+        rows_of,
+    },
+    model::{Block, Group, GroupKind},
+};
+
+#[derive(Debug)]
+pub struct TableBox {
+    pub format: TableFormat,
+    /// Left edge, from the left of the space the table was given.
+    pub x: f32,
+    /// Edges of the grid columns, from `x`. One more than there are columns.
+    pub grid: Vec<f32>,
+    pub rows: Vec<RowBox>,
+}
+
+#[derive(Debug)]
+pub struct RowBox {
+    pub height: f32,
+    /// Thickness of the line above, which is part of the height.
+    pub line: f32,
+    pub exact: bool,
+    pub header: bool,
+    pub cant_split: bool,
+    pub keep_next: bool,
+    pub cells: Vec<CellBox>,
+}
+
+#[derive(Debug)]
+pub struct CellBox {
+    /// Grid columns it covers.
+    pub columns: std::ops::Range<usize>,
+    pub stack: Stack,
+    pub pad: Edges<f32>,
+    pub valign: VAlign,
+    pub shade: Option<Rgb>,
+    pub borders: Edges<Option<Border>>,
+    pub merge: Merge,
+    /// Rows it reaches over, itself included.
+    pub rows: usize,
+}
+
+impl TableBox {
+    pub fn width(&self) -> f32 {
+        self.grid.last().copied().unwrap_or(0.0)
+    }
+    pub fn height(&self) -> f32 {
+        self.rows.iter().map(|r| r.height).sum::<f32>() + self.bottom_line()
+    }
+    /// Thickness of the line below the last row.
+    pub fn bottom_line(&self) -> f32 {
+        self.rows
+            .last()
+            .map_or(0.0, |r| r.cells.iter().filter_map(|c| c.borders.bottom).map(|b| b.width).fold(0.0, f32::max))
+    }
+    /// Rows at the top that are repeated on every page (TL-18).
+    pub fn headers(&self) -> usize {
+        let n = self.rows.iter().take_while(|r| r.header).count();
+        if n == self.rows.len() { 0 } else { n }
+    }
+    /// The cell of `row` that covers grid column `col`.
+    pub fn cell_at(&self, row: usize, col: usize) -> Option<&CellBox> {
+        self.rows.get(row)?.cells.iter().find(|c| c.columns.contains(&col))
+    }
+    /// The row where the merged cell that covers this place starts.
+    pub fn merge_start(&self, row: usize, col: usize) -> usize {
+        let mut r = row;
+        while r > 0 && self.cell_at(r, col).is_some_and(|c| c.merge == Merge::Continue) {
+            r -= 1;
+        }
+        r
+    }
+}
+
+impl RowBox {
+    pub fn notes(&self) -> Vec<NoteRef> {
+        self.cells.iter().flat_map(|c| c.stack.atoms.iter().flat_map(|a| a.notes.clone())).collect()
+    }
+}
+
+/// The border that shows where two meet (TL-21).
+pub fn stronger(a: Option<Border>, b: Option<Border>) -> Option<Border> {
+    let (Some(x), Some(y)) = (a, b) else { return a.or(b) };
+    let weight = |b: &Border| match b.style {
+        LineStyle::Dotted | LineStyle::Dashed | LineStyle::DotDash => 1.0,
+        LineStyle::Double => b.width * 8.0 * 3.0,
+        _ => b.width * 8.0,
+    };
+    let dark = |b: &Border| b.color.map_or(0, |c| u32::from(c.0) + u32::from(c.1) + u32::from(c.2));
+    match weight(&x).total_cmp(&weight(&y)) {
+        std::cmp::Ordering::Greater => a,
+        std::cmp::Ordering::Less => b,
+        _ if dark(&x) <= dark(&y) => a,
+        _ => b,
+    }
+}
+
+struct Cell<'a> {
+    group: &'a Arc<Group>,
+    format: CellFormat,
+    columns: std::ops::Range<usize>,
+}
+
+impl Engine {
+    /// Lays out a table for a space of `width` points.
+    pub(crate) fn table(&mut self, t: &Arc<Group>, width: f32, at: &Setting, nested: bool) -> Arc<TableBox> {
+        if let Some(b) = self.cached_table(t, width, at) {
+            return b;
+        }
+        let formats = self.scene().formats.clone();
+        let format = formats.table(t);
+        let source = rows_of(t);
+        let mut rows: Vec<(&Arc<Group>, RowFormat, Vec<Cell>)> = Vec::new();
+        let mut columns = format.grid.len();
+        for (r, cells) in &source {
+            let f = formats.row(t, r);
+            if f.deleted {
+                continue;
+            }
+            // Spans decide the column count, so conditions are worked out once it is known.
+            let spans: usize = cells
+                .iter()
+                .map(|c| {
+                    c.props.el("gridSpan").and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000)
+                })
+                .sum();
+            columns = columns.max(f.grid_before + spans + f.grid_after);
+            rows.push((r, f, vec![]));
+        }
+        let count = rows.len();
+        let kept: Vec<&Vec<&Arc<Group>>> =
+            source.iter().filter(|(r, _)| !formats.row(t, r).deleted).map(|(_, c)| c).collect();
+        for (n, cells) in kept.iter().enumerate() {
+            let mut col = rows[n].1.grid_before;
+            for c in *cells {
+                let f = formats.cell(t, &format, c, (n, col), (count, columns));
+                let end = col + f.span;
+                rows[n].2.push(Cell { group: c, format: f, columns: col..end });
+                col = end;
+            }
+        }
+
+        let modern = formats.mode >= 15 || nested;
+        let grid = self.columns(&format, &rows, columns.max(1), width, at, modern);
+        let total = *grid.last().expect("at least one edge");
+        // TL-09: older files line up the text and not the border with the margin.
+        let lead = rows.first().and_then(|r| r.2.first()).map_or(format.margins.left, |c| c.format.margins.left);
+        let x = match format.align {
+            Align::Center => (width - total) / 2.0,
+            Align::Right => width - total,
+            _ if format.bidi => width - total - format.indent,
+            _ => format.indent - if modern { 0.0 } else { lead },
+        };
+
+        let mut out: Vec<RowBox> = Vec::with_capacity(rows.len());
+        for (n, (_, f, cells)) in rows.iter().enumerate() {
+            let mut boxes = Vec::with_capacity(cells.len());
+            for c in cells {
+                let w = grid[c.columns.end.min(grid.len() - 1)] - grid[c.columns.start.min(grid.len() - 1)];
+                let m = c.format.margins;
+                let inner = (w - m.left - m.right).max(1.0);
+                let place = Setting { cell: Some(&c.format.text), ..*at };
+                let stack = if c.format.merge == Merge::Continue {
+                    Stack::default()
+                } else {
+                    self.stack(&c.group.kids, inner, &place)
+                };
+                let b = &c.format.borders;
+                let (first, last) = (n == 0, n + 1 == rows.len());
+                let (left, right) = (c.columns.start == f.grid_before, c.columns.end + f.grid_after >= columns);
+                let pick = |own: Option<Option<Border>>, outer: bool, edge: Option<Border>, inside: Option<Border>| {
+                    own.unwrap_or(if outer { edge } else { inside })
+                };
+                boxes.push(CellBox {
+                    columns: c.columns.clone(),
+                    stack,
+                    pad: m,
+                    valign: c.format.valign,
+                    shade: c.format.shade,
+                    borders: Edges {
+                        top: pick(b.top, first, format.borders.top, format.inside_h),
+                        bottom: pick(b.bottom, last, format.borders.bottom, format.inside_h),
+                        left: pick(b.left, left, format.borders.left, format.inside_v),
+                        right: pick(b.right, right, format.borders.right, format.inside_v),
+                    },
+                    merge: c.format.merge,
+                    rows: 1,
+                });
+            }
+            let keep_next = cells
+                .first()
+                .and_then(|c| first_para(&c.group.kids))
+                .is_some_and(|p| formats.para(&p.props, Some(&cells[0].format.text)).keep_next);
+            out.push(RowBox {
+                height: 0.0,
+                line: 0.0,
+                exact: matches!(f.height, RowHeight::Exact(_)),
+                header: f.header,
+                cant_split: f.cant_split,
+                keep_next,
+                cells: boxes,
+            });
+        }
+        merge_rows(&mut out);
+        heights(&mut out, &rows);
+        let table = Arc::new(TableBox { format, x, grid, rows: out });
+        self.keep_table(t, width, at, &table);
+        table
+    }
+
+    /// The narrowest and widest a cell wants to be, padding included.
+    fn wants(&mut self, c: &Cell, at: &Setting) -> (f32, f32) {
+        let place = Setting { cell: Some(&c.format.text), ..*at };
+        let (mut min, mut max) = self.block_extent(&c.group.kids, &place);
+        if c.format.no_wrap {
+            min = min.max(max);
+        }
+        max = max.max(min);
+        let pad = c.format.margins.left + c.format.margins.right;
+        (min + pad, max + pad)
+    }
+
+    fn block_extent(&mut self, blocks: &[Block], at: &Setting) -> (f32, f32) {
+        let (mut min, mut max) = (0.0f32, 0.0f32);
+        for b in blocks {
+            let (a, z) = match b {
+                Block::Para(p) => {
+                    let (format, shaped) = self.shaped(p, at);
+                    extent(&shaped, &format, self.scene().formats.default_tab)
+                }
+                Block::Group(g) if g.kind == GroupKind::Table => {
+                    // As narrow as its words allow and as wide as its lines are long.
+                    let narrow = self.table(g, 1.0, at, true).width();
+                    let wide = self.table(g, 5_000.0, at, true).width();
+                    (narrow.min(wide), wide)
+                }
+                Block::Group(g) => self.block_extent(&g.kids, at),
+                _ => (0.0, 0.0),
+            };
+            (min, max) = (min.max(a), max.max(z));
+        }
+        (min, max)
+    }
+
+    /// Column edges, starting at zero.
+    fn columns(
+        &mut self,
+        t: &TableFormat,
+        rows: &[(&Arc<Group>, RowFormat, Vec<Cell>)],
+        n: usize,
+        space: f32,
+        at: &Setting,
+        modern: bool,
+    ) -> Vec<f32> {
+        // TL-10: percentages of older files include the padding on both sides.
+        let base = if modern { space } else { space + t.margins.left + t.margins.right };
+        let points = |w: Width| match w {
+            Width::Points(p) => Some(p.max(0.0)),
+            Width::Part(p) => Some(p * base),
+            Width::Auto => None,
+        };
+        let target = points(t.width);
+        // Widths that cells ask for, spread over the columns they cover.
+        let mut wish: Vec<Option<f32>> = vec![None; n];
+        for (_, _, cells) in rows {
+            for c in cells.iter().filter(|c| c.columns.len() == 1) {
+                if let Some(w) = points(c.format.width) {
+                    let i = c.columns.start;
+                    wish[i] = Some(wish[i].map_or(w, |o| if t.fixed { o } else { o.max(w) }));
+                }
+            }
+        }
+        for (_, _, cells) in rows {
+            for c in cells.iter().filter(|c| c.columns.len() > 1) {
+                let Some(w) = points(c.format.width) else { continue };
+                let known: f32 = c.columns.clone().filter_map(|i| wish[i]).sum();
+                let open: Vec<usize> = c.columns.clone().filter(|i| wish[*i].is_none()).collect();
+                if !open.is_empty() && w > known {
+                    let grid = |i: &usize| t.grid.get(*i).copied().unwrap_or(1.0).max(0.1);
+                    let sum: f32 = open.iter().map(grid).sum();
+                    for i in &open {
+                        wish[*i] = Some((w - known) * grid(i) / sum);
+                    }
+                }
+            }
+        }
+        let grid = |i: usize| t.grid.get(i).copied().filter(|w| *w > 0.0);
+        if t.fixed {
+            // TL-02
+            let mut w: Vec<f32> = (0..n).map(|i| wish[i].or(grid(i)).unwrap_or(0.0)).collect();
+            let blank = w.iter().filter(|w| **w <= 0.0).count();
+            if blank > 0 {
+                let left = (target.unwrap_or(base) - w.iter().sum::<f32>()).max(0.0);
+                w.iter_mut().filter(|w| **w <= 0.0).for_each(|w| *w = left / blank as f32);
+            }
+            return edges(&w);
+        }
+
+        let (mut min, mut max) = (vec![0.0f32; n], vec![0.0f32; n]);
+        let mut wide = Vec::new();
+        for (_, _, cells) in rows {
+            for c in cells {
+                let (a, z) = self.wants(c, at);
+                if c.columns.len() == 1 {
+                    let i = c.columns.start;
+                    (min[i], max[i]) = (min[i].max(a), max[i].max(z));
+                } else {
+                    wide.push((c.columns.clone(), a, z));
+                }
+            }
+        }
+        for (r, a, z) in wide {
+            // TL-06: shared out by what the columns want themselves.
+            for (list, need) in [(true, a), (false, z)] {
+                let have: f32 = r.clone().map(|i| if list { min[i] } else { max[i] }).sum();
+                if need > have {
+                    let share: Vec<f32> = r.clone().map(|i| (min[i] + max[i]).max(0.1)).collect();
+                    let sum: f32 = share.iter().sum();
+                    for (k, i) in r.clone().enumerate() {
+                        let add = (need - have) * share[k] / sum;
+                        if list { min[i] += add } else { max[i] += add }
+                    }
+                }
+            }
+        }
+        for i in 0..n {
+            max[i] = max[i].max(min[i]);
+        }
+        let any_wish = wish.iter().any(Option::is_some);
+        // TL-03 and TL-04: start from what cells ask for, otherwise from the longest line.
+        let mut w: Vec<f32> = (0..n).map(|i| wish[i].unwrap_or(max[i]).max(min[i])).collect();
+        let sum = |w: &[f32]| w.iter().sum::<f32>();
+        // A table without a width of its own stays inside the space it has.
+        let room = if modern { space - t.indent.max(0.0) } else { base - t.indent.max(0.0) };
+        let goal = match target {
+            Some(t) => t,
+            None if any_wish => {
+                sum(&(0..n).map(|i| wish[i].unwrap_or(max[i])).collect::<Vec<_>>()).min(room.max(sum(&min)))
+            }
+            None => sum(&w).min(room),
+        };
+        let now = sum(&w);
+        if now > goal + 0.01 {
+            let give: Vec<f32> = (0..n).map(|i| w[i] - min[i]).collect();
+            let spare = sum(&give);
+            if spare >= now - goal {
+                for i in 0..n {
+                    w[i] -= give[i] * (now - goal) / spare;
+                }
+            } else if matches!(t.width, Width::Points(_)) {
+                // TL-05: a width in points gives way to the longest words.
+                w = min;
+            } else {
+                let limit = goal.max(1.0);
+                let s = sum(&min);
+                w = if s > limit { min.iter().map(|m| m * limit / s).collect() } else { min };
+            }
+        } else if now < goal - 0.01 && target.is_some() {
+            // Spare room goes to the columns in proportion to their width.
+            let open: Vec<usize> = (0..n).filter(|i| wish[*i].is_none()).collect();
+            let pool: Vec<usize> = if open.is_empty() { (0..n).collect() } else { open };
+            let s: f32 = pool.iter().map(|i| w[*i].max(0.1)).sum();
+            let add = goal - now;
+            for i in pool {
+                w[i] += add * w[i].max(0.1) / s;
+            }
+        }
+        edges(&w)
+    }
+}
+
+fn edges(w: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0];
+    let mut x = 0.0;
+    for w in w {
+        x += w;
+        out.push(x);
+    }
+    out
+}
+
+fn first_para(blocks: &[Block]) -> Option<&Arc<write_doc::model::Para>> {
+    blocks.iter().find_map(|b| match b {
+        Block::Para(p) => Some(p),
+        Block::Group(g) if g.kind == GroupKind::Wrap => first_para(&g.kids),
+        _ => None,
+    })
+}
+
+/// Counts the rows each merged cell reaches over.
+fn merge_rows(rows: &mut [RowBox]) {
+    for r in 0..rows.len() {
+        for c in 0..rows[r].cells.len() {
+            if rows[r].cells[c].merge != Merge::Start {
+                continue;
+            }
+            let columns = rows[r].cells[c].columns.clone();
+            let below = rows[r + 1..]
+                .iter()
+                .take_while(|b| b.cells.iter().any(|x| x.merge == Merge::Continue && x.columns.start == columns.start))
+                .count();
+            rows[r].cells[c].rows = below + 1;
+            // The lower border is that of the last cell in the merge.
+            let bottom =
+                rows[r + below].cells.iter().find(|x| x.columns.start == columns.start).map(|x| x.borders.bottom);
+            if let Some(b) = bottom {
+                rows[r].cells[c].borders.bottom = b;
+            }
+        }
+    }
+}
+
+fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) {
+    for r in 0..rows.len() {
+        let above = if r > 0 { Some(&rows[r - 1]) } else { None };
+        let line = rows[r]
+            .cells
+            .iter()
+            .filter(|c| c.merge != Merge::Continue)
+            .map(|c| {
+                let over = above
+                    .and_then(|a| a.cells.iter().find(|x| x.columns.contains(&c.columns.start)))
+                    .and_then(|x| x.borders.bottom);
+                stronger(c.borders.top, over).map_or(0.0, |b| b.width)
+            })
+            .fold(0.0, f32::max);
+        // TL-12: text starts below the largest top padding of the row.
+        let top = rows[r].cells.iter().map(|c| c.pad.top).fold(0.0, f32::max);
+        for c in &mut rows[r].cells {
+            c.pad.top = top;
+        }
+        let content = rows[r]
+            .cells
+            .iter()
+            .filter(|c| c.rows == 1 && c.merge != Merge::Continue)
+            .map(|c| c.pad.top + c.stack.height + c.pad.bottom)
+            .fold(0.0, f32::max);
+        let bottom = rows[r].cells.iter().map(|c| c.pad.bottom).fold(0.0, f32::max);
+        rows[r].line = line;
+        rows[r].height = match source[r].1.height {
+            // TL-14
+            RowHeight::Exact(h) => h + bottom,
+            RowHeight::AtLeast(h) => line + content.max(h),
+            RowHeight::Auto => line + content,
+        };
+        // A merged cell that needs more than its rows have makes the last of them higher.
+        for s in 0..=r {
+            for c in 0..rows[s].cells.len() {
+                let (span, need) = {
+                    let c = &rows[s].cells[c];
+                    (c.rows, c.pad.top + c.stack.height + c.pad.bottom)
+                };
+                if span > 1 && s + span == r + 1 && !rows[r].exact {
+                    let have: f32 = rows[s..=r].iter().map(|r| r.height).sum::<f32>() - rows[s].line;
+                    if need > have {
+                        rows[r].height += need - have;
+                    }
+                }
+            }
+        }
+    }
+}

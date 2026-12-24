@@ -1,0 +1,461 @@
+//! Rules from docs/riset/03-aturan-tata-letak-word.md about where things go on the page.
+use std::path::Path;
+use write_doc::{Document, Paper, Pos, package::Package, xml::namespace};
+use write_layout::{Area, Engine, Layout, What, fonts::Fonts, line::ParaBox};
+
+const W: f32 = 451.3;
+
+/// A4 with margins of an inch, Arial 10, and only what `body` adds.
+fn open(body: &str) -> Document {
+    open_with(&[], body)
+}
+
+fn open_with(parts: &[(&str, &str, String)], body: &str) -> Document {
+    let mut p = Package::read(&Document::new(Paper::A4).save().unwrap()).unwrap();
+    let ns = ["w", "r", "wp", "a", "wps"].map(|p| format!(" xmlns:{p}=\"{}\"", namespace(p).unwrap())).concat();
+    let styles = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:sz w:val=\"20\"/></w:rPr></w:rPrDefault></w:docDefaults>";
+    p.set("word/styles.xml", format!("<w:styles{ns}>{styles}</w:styles>").into_bytes());
+    let mut rels = String::from_utf8(p.get("word/_rels/document.xml.rels").unwrap().to_vec()).unwrap();
+    let mut types = String::from_utf8(p.get("[Content_Types].xml").unwrap().to_vec()).unwrap();
+    for (n, (name, kind, xml)) in parts.iter().enumerate() {
+        let root = xml[1..].split(['>', ' ']).next().unwrap().to_string();
+        p.set(&format!("word/{name}"), xml.replacen(&root, &format!("{root}{ns}"), 1).into_bytes());
+        let base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        rels = rels.replace(
+            "</Relationships>",
+            &format!("<Relationship Id=\"rIdT{n}\" Type=\"{base}/{kind}\" Target=\"{name}\"/></Relationships>"),
+        );
+        types = types.replace(
+            "</Types>",
+            &format!("<Override PartName=\"/word/{name}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/></Types>"),
+        );
+    }
+    p.set("word/_rels/document.xml.rels", rels.into_bytes());
+    p.set("[Content_Types].xml", types.into_bytes());
+    let end = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let end = if body.trim_end().ends_with("</w:sectPr>") { "" } else { end };
+    p.set("word/document.xml", format!("<w:document{ns}><w:body>{body}{end}</w:body></w:document>").into_bytes());
+    Document::open(&p.write().unwrap()).unwrap()
+}
+
+fn engine() -> Engine {
+    Engine::new(Fonts::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"), false))
+}
+
+fn lay(d: &Document) -> Layout {
+    let l = engine().layout(d.snapshot(), None);
+    assert_eq!(l.stuck, 0);
+    l
+}
+
+fn p(props: &str, text: &str) -> String {
+    format!("<w:p><w:pPr>{props}</w:pPr><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Seen {
+    page: usize,
+    area: Area,
+    left: f32,
+    right: f32,
+    top: f32,
+    height: f32,
+    base: f32,
+    text: String,
+}
+
+/// Every line of text on every page.
+fn lines(l: &Layout) -> Vec<Seen> {
+    let mut out = Vec::new();
+    for (page, p) in l.pages.iter().enumerate() {
+        for i in &p.items {
+            let What::Text { para, lines, x, y } = &i.what else { continue };
+            for line in &para.lines[lines.clone()] {
+                let left = line.pieces.first().map_or(0.0, |p| x + p.x);
+                let right = line.pieces.last().map_or(0.0, |p| x + p.x + p.width);
+                let text: String = shown(para, line.from, line.chars.end);
+                out.push(Seen {
+                    page,
+                    area: i.area,
+                    left,
+                    right,
+                    top: y + line.top,
+                    height: line.height,
+                    base: y + line.top + line.base,
+                    text,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn shown(p: &ParaBox, from: usize, end: u32) -> String {
+    let chars: Vec<char> = p.para.text.chars().collect();
+    let c = p.shaped.clusters[from..].iter().skip_while(|c| c.at < p.shaped.clusters[from].at);
+    c.take_while(|c| c.at < end).flat_map(|c| &chars[c.at as usize..c.at as usize + usize::from(c.len)]).collect()
+}
+
+fn body(l: &Layout) -> Vec<Seen> {
+    lines(l).into_iter().filter(|l| l.area == Area::Body).collect()
+}
+
+#[track_caller]
+fn near(a: f32, b: f32) {
+    assert!((a - b).abs() < 0.11, "{a} is not {b}");
+}
+
+const LONG: &str = "The quick brown fox jumps over the lazy dog while the sun goes down behind the hills and the river runs on to the sea without a sound, as it has done for longer than anyone can say.";
+
+#[test]
+fn lh01_lh07_lh09_lh10_line_heights() {
+    let one = |spacing: &str| {
+        let l = lay(&open(&p(&format!("<w:spacing {spacing}/>"), LONG)));
+        let b = body(&l);
+        assert!(b.len() > 1);
+        (b[1].top - b[0].top, b[0].base - b[0].top)
+    };
+    near(one("w:line=\"240\" w:lineRule=\"auto\"").0, 11.5);
+    near(one("w:line=\"276\" w:lineRule=\"auto\"").0, 13.22);
+    let (height, base) = one("w:line=\"400\" w:lineRule=\"exact\"");
+    near(height, 20.0);
+    near(base, 16.0);
+    // The extra room of a minimum height goes above the text.
+    let (height, base) = one("w:line=\"400\" w:lineRule=\"atLeast\"");
+    near(height, 20.0);
+    near(base, 20.0 - 2.12);
+}
+
+#[test]
+fn sp01_sp02_the_larger_space_counts() {
+    let gap = |a: &str, b: &str| {
+        let l = lay(&open(&format!("{}{}", p(a, "one"), p(b, "two"))));
+        let b = body(&l);
+        b[1].top - b[0].top - b[0].height
+    };
+    near(gap("<w:spacing w:after=\"240\"/>", "<w:spacing w:before=\"80\"/>"), 12.0);
+    near(gap("<w:spacing w:after=\"80\"/>", "<w:spacing w:before=\"240\"/>"), 12.0);
+    near(gap("<w:spacing w:after=\"200\"/><w:contextualSpacing/>", "<w:spacing w:before=\"40\"/>"), 2.0);
+}
+
+#[test]
+fn sp06_pages_start_without_the_space_before() {
+    let text: String = (0..60).map(|n| p("<w:spacing w:before=\"200\"/>", &format!("line {n}"))).collect();
+    let l = lay(&open(&text));
+    assert!(l.pages.len() > 1);
+    let b = body(&l);
+    // The document starts with it, the page after a full one does not.
+    near(b[0].top, 72.0 + 10.0);
+    near(b.iter().find(|l| l.page == 1).unwrap().top, 72.0);
+}
+
+#[test]
+fn pg01_no_line_stands_alone() {
+    let filler = |n: usize| (0..n).map(|n| p("", &format!("line {n}"))).collect::<String>();
+    // 60 lines of 11.5 fit on a page of 697.9.
+    let split = |before: usize, control: &str| {
+        let l = lay(&open(&format!("{}{}", filler(before), p(control, &format!("{LONG} {LONG}")))));
+        let b = body(&l);
+        let own: Vec<&Seen> = b.iter().filter(|l| !l.text.starts_with("line")).collect();
+        (own.iter().filter(|l| l.page == 0).count(), own.iter().filter(|l| l.page == 1).count())
+    };
+    let all = split(0, "").0;
+    assert!(all >= 4);
+    assert_eq!(split(59, ""), (0, all));
+    assert_eq!(split(60 - all + 1, ""), (all - 2, 2));
+    assert_eq!(split(59, "<w:widowControl w:val=\"0\"/>"), (1, all - 1));
+    assert_eq!(split(58, "<w:keepLines/>"), (0, all));
+}
+
+#[test]
+fn pg03_headings_stay_with_what_follows() {
+    let filler: String = (0..58).map(|n| p("", &format!("line {n}"))).collect();
+    let l = lay(&open(&format!("{filler}{}{}", p("<w:keepNext/>", "heading"), p("<w:keepLines/>", LONG))));
+    let b = body(&l);
+    let heading = b.iter().find(|l| l.text == "heading").unwrap();
+    assert_eq!(heading.page, 1);
+    near(heading.top, 72.0);
+}
+
+#[test]
+fn breaks_start_new_pages() {
+    let l = lay(&open(&format!(
+        "{}<w:p><w:r><w:t>b</w:t><w:br w:type=\"page\"/><w:t>c</w:t></w:r></w:p>{}",
+        p("", "a"),
+        p("<w:pageBreakBefore/>", "d")
+    )));
+    let b: Vec<(usize, String)> = body(&l).into_iter().map(|l| (l.page, l.text.trim().to_string())).collect();
+    assert_eq!(b.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 0, 1, 2]);
+    assert_eq!(l.pages.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+#[test]
+fn alignment_and_tabs() {
+    let at = |props: &str, text: &str| {
+        let l = lay(&open(&p(props, text)));
+        body(&l)[0].clone()
+    };
+    near(at("", "word").left, 72.0);
+    let r = at("<w:jc w:val=\"right\"/>", "word");
+    near(r.right, 72.0 + W);
+    let c = at("<w:jc w:val=\"center\"/>", "word");
+    near(c.left - 72.0, 72.0 + W - c.right);
+    let j = at("<w:jc w:val=\"both\"/>", LONG);
+    near(j.right, 72.0 + W);
+    let i = at("<w:ind w:left=\"720\" w:hanging=\"360\"/>", "word");
+    near(i.left, 72.0 + 18.0);
+    let tab = |tab: &str| {
+        let l = lay(&open(&format!(
+            "<w:p><w:pPr><w:tabs>{tab}</w:tabs></w:pPr><w:r><w:t>a</w:t><w:tab/><w:t>12.5</w:t></w:r></w:p>"
+        )));
+        let id = l_para(&l);
+        let caret = |n| l.caret(id, n, false).unwrap().x;
+        (caret(2), caret(4), caret(6))
+    };
+    near(tab("<w:tab w:val=\"left\" w:pos=\"2880\"/>").0, 72.0 + 144.0);
+    near(tab("<w:tab w:val=\"right\" w:pos=\"2880\"/>").2, 72.0 + 144.0);
+    near(tab("<w:tab w:val=\"decimal\" w:pos=\"2880\"/>").1, 72.0 + 144.0);
+    let (a, _, z) = tab("<w:tab w:val=\"center\" w:pos=\"2880\"/>");
+    near((a + z) / 2.0, 72.0 + 144.0);
+}
+
+fn l_para(l: &Layout) -> write_doc::model::NodeId {
+    l.pages[0]
+        .items
+        .iter()
+        .find_map(|i| match &i.what {
+            What::Text { para, .. } => Some(para.para.id),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn table(props: &str, rows: &[(&str, Vec<String>)]) -> String {
+    let border = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .map(|e| format!("<w:{e} w:val=\"single\" w:sz=\"8\" w:color=\"000000\"/>"))
+        .concat();
+    let rows: String = rows
+        .iter()
+        .map(|(tr, cells)| {
+            let cells: String = cells
+                .iter()
+                .map(|c| format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>{c}</w:tc>"))
+                .collect();
+            format!("<w:tr><w:trPr>{tr}</w:trPr>{cells}</w:tr>")
+        })
+        .collect();
+    format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>{border}</w:tblBorders>{props}</w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>{rows}</w:tbl>"
+    )
+}
+
+#[test]
+fn tl18_header_rows_come_back_on_every_page() {
+    let row = |n: usize| ("", vec![p("", &format!("row {n}")), p("", "x")]);
+    let mut rows = vec![("<w:tblHeader/>", vec![p("", "Name"), p("", "Value")])];
+    rows.extend((0..120).map(row));
+    let l = lay(&open(&format!("{}{}", table("<w:tblLayout w:type=\"fixed\"/>", &rows), p("", "end"))));
+    assert_eq!(l.pages.len(), 3);
+    let b = body(&l);
+    assert_eq!(b.iter().filter(|l| l.text == "Name").map(|l| l.page).collect::<Vec<_>>(), [0, 1, 2]);
+    // Every row is there once.
+    let rows: Vec<&Seen> = b.iter().filter(|l| l.text.starts_with("row")).collect();
+    assert_eq!(rows.len(), 120);
+    // Lines of the table are drawn as part of the page: around and between the cells.
+    let rules = l.pages[0].items.iter().filter(|i| matches!(i.what, What::Rule { .. })).count();
+    assert!(rules >= 50, "{rules}");
+}
+
+#[test]
+fn tl15_rows_split_between_lines() {
+    let filler: String = (0..56).map(|n| p("", &format!("line {n}"))).collect();
+    let cell = |n: usize| (0..n).map(|n| p("", &format!("cell {n}"))).collect::<String>();
+    let split = |tr: &str| {
+        let t = table("", &[(tr, vec![cell(8), p("", "x")])]);
+        let l = lay(&open(&format!("{filler}{t}{}", p("", "end"))));
+        let b = body(&l);
+        let on = |page| b.iter().filter(|l| l.text.starts_with("cell") && l.page == page).count();
+        (on(0), on(1))
+    };
+    let (a, z) = split("");
+    assert!(a >= 2 && z >= 2 && a + z == 8, "{a} and {z}");
+    assert_eq!(split("<w:cantSplit/>"), (0, 8));
+}
+
+#[test]
+fn tables_with_merged_cells_keep_the_row_heights_apart() {
+    let cell = |merge: &str, inner: &str| {
+        format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/>{merge}</w:tcPr>{inner}</w:tc>")
+    };
+    let (start, more) = ("<w:vMerge w:val=\"restart\"/>", "<w:vMerge/>");
+    let tall: String = (0..3).map(|n| p("", &format!("tall {n}"))).collect();
+    let body_xml = format!(
+        "<w:tbl><w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>\
+         <w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{}",
+        cell(start, &tall),
+        cell("", &p("", "a")),
+        cell(more, "<w:p/>"),
+        cell("", &p("", "b")),
+        p("", "end")
+    );
+    let l = lay(&open(&body_xml));
+    let b = body(&l);
+    let top = |t: &str| b.iter().find(|l| l.text == t).unwrap().top;
+    near(top("tall 0"), top("a"));
+    near(top("b") - top("a"), 11.5);
+    // The merged cell decides where the table ends.
+    near(top("end") - top("tall 0"), 3.0 * 11.5);
+}
+
+fn float(wrap: &str, x: i32, y: i32, w: i32, h: i32) -> String {
+    let e = 12_700;
+    format!(
+        "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" relativeHeight=\"1\" behindDoc=\"0\">\
+         <wp:positionH relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionH>\
+         <wp:positionV relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionV>\
+         <wp:extent cx=\"{}\" cy=\"{}\"/>{wrap}<wp:docPr id=\"1\" name=\"x\"/><a:graphic><a:graphicData uri=\"u\"><wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>",
+        x * e,
+        y * e,
+        w * e,
+        h * e
+    )
+}
+
+#[test]
+fn fl_text_keeps_clear_of_floating_objects() {
+    let text = format!("{LONG} {LONG} {LONG} {LONG}");
+    let doc = |wrap: &str, x| {
+        let f = float(wrap, x, 100, 150, 60);
+        // The object is anchored after text that it pushes away.
+        open(&format!("{}<w:p>{f}<w:r><w:t>{text}</w:t></w:r></w:p>", p("", &text)))
+    };
+    let crosses = |l: &Layout, x: f32| {
+        lines(l)
+            .into_iter()
+            .filter(|l| l.top < 160.0 - 0.5 && l.top + l.height > 100.5 && l.right > x && l.left < x + 150.0)
+            .count()
+    };
+    let l = lay(&doc("<wp:wrapSquare wrapText=\"bothSides\"/>", 380));
+    assert_eq!(crosses(&l, 380.0), 0);
+    assert!(lines(&l).iter().any(|l| l.top > 100.0 && l.top < 150.0), "text runs beside it");
+    let l = lay(&doc("<wp:wrapTopAndBottom/>", 100));
+    assert!(lines(&l).iter().all(|l| l.top + l.height <= 100.6 || l.top >= 159.4));
+    // Without wrapping, text runs across it.
+    assert!(crosses(&lay(&doc("<wp:wrapNone/>", 100)), 100.0) > 0);
+}
+
+#[test]
+fn hd04_headers_push_the_text_and_count_pages() {
+    let field = |code: &str| {
+        format!(
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText> {code} </w:instrText><w:fldChar w:fldCharType=\"separate\"/><w:t>9</w:t><w:fldChar w:fldCharType=\"end\"/></w:r>"
+        )
+    };
+    let header = format!("<w:hdr>{}</w:hdr>", (0..8).map(|n| p("", &format!("head {n}"))).collect::<String>());
+    let footer = format!("<w:ftr><w:p>{}<w:r><w:t>/</w:t></w:r>{}</w:p></w:ftr>", field("PAGE"), field("NUMPAGES"));
+    let text: String = (0..100).map(|n| p("", &format!("line {n}"))).collect();
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:footerReference w:type=\"default\" r:id=\"rIdT1\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let d =
+        open_with(&[("header1.xml", "header", header), ("footer1.xml", "footer", footer)], &format!("{text}{sect}"));
+    let l = lay(&d);
+    assert_eq!(l.pages.len(), 2);
+    near(body(&l)[0].top, 36.0 + 8.0 * 11.5);
+    let all = lines(&l);
+    assert_eq!(all.iter().filter(|l| l.area == Area::Header).count(), 16);
+    // The footer has one line per page, and the numbers are those of the pages.
+    for page in 0..2 {
+        let f = l.pages[page].items.iter().find(|i| i.area == Area::Footer).unwrap();
+        let What::Text { para, .. } = &f.what else { panic!() };
+        let mut glyphs = para.shaped.clusters.iter().map(|c| para.shaped.glyphs[c.glyphs.start as usize].id);
+        let face = &l.faces[usize::from(para.shaped.looks[0].face.0)];
+        let digit = |c| face.glyph(c).unwrap();
+        assert!(glyphs.next() == Some(digit(['1', '2'][page])) && glyphs.next() == Some(digit('/')));
+        assert_eq!(glyphs.next(), Some(digit('2')));
+    }
+}
+
+#[test]
+fn fn_notes_stand_at_the_bottom_of_their_page() {
+    let note = |id: &str, text: &str| format!("<w:footnote w:id=\"{id}\">{}</w:footnote>", p("", text));
+    let notes = format!("<w:footnotes>{}{}</w:footnotes>", note("2", "first note"), note("3", "second note"));
+    let refer = |id: &str| format!("<w:p><w:r><w:t>see</w:t><w:footnoteReference w:id=\"{id}\"/></w:r></w:p>");
+    let filler: String = (0..70).map(|n| p("", &format!("line {n}"))).collect();
+    let d = open_with(&[("footnotes.xml", "footnotes", notes)], &format!("{}{filler}{}", refer("2"), refer("3")));
+    let l = lay(&d);
+    let all = lines(&l);
+    let find = |t: &str| all.iter().find(|l| l.text == t).unwrap();
+    assert_eq!((find("first note").page, find("second note").page), (0, 1));
+    let note = find("first note");
+    assert_eq!(note.area, Area::Note);
+    near(note.top + note.height, 841.9 - 72.0);
+    // Text stops above the notes.
+    let low = all.iter().filter(|l| l.area == Area::Body && l.page == 0).map(|l| l.top + l.height).fold(0.0, f32::max);
+    assert!(low < note.top - 10.0);
+}
+
+#[test]
+fn sc02_columns_before_a_continuous_section_end_level() {
+    let cols = "<w:p><w:pPr><w:sectPr><w:type w:val=\"continuous\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/><w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr></w:pPr></w:p>";
+    let text: String = (0..20).map(|n| p("", &format!("line {n}"))).collect();
+    let last = "<w:sectPr><w:type w:val=\"continuous\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>";
+    let l = lay(&open(&format!("{text}{cols}{}{last}", p("", "after"))));
+    assert_eq!(l.pages.len(), 1);
+    let b = body(&l);
+    let left = b.iter().filter(|l| l.text.starts_with("line") && l.left < 200.0).count();
+    let right = b.iter().filter(|l| l.text.starts_with("line") && l.left > 200.0).count();
+    assert_eq!((left, right), (10, 10));
+    near(b.iter().find(|l| l.text == "after").unwrap().top, 72.0 + 10.0 * 11.5);
+    assert_eq!(l.pages[0].zones.len(), 2);
+}
+
+#[test]
+fn clicks_find_the_place_the_caret_is_drawn_at() {
+    let arabic = "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>שלום עולם</w:t></w:r></w:p>";
+    let d = open(&format!(
+        "{}{arabic}{}",
+        p("<w:jc w:val=\"both\"/>", LONG),
+        table("", &[("", vec![p("", "in a cell"), p("", "next")])])
+    ));
+    let l = lay(&d);
+    let mut seen = 0;
+    for para in d.snapshot().body().paras() {
+        for at in 0..=para.text.chars().count() {
+            let Some(c) = l.caret(para.id, at, false) else { panic!("no caret at {at} of {}", para.text) };
+            let (id, hit, _) = l.hit(c.page, c.x, c.top + c.height / 2.0, &[Area::Body]).unwrap();
+            assert_eq!((id, hit), (para.id, at), "{}", para.text);
+            seen += 1;
+        }
+    }
+    assert!(seen > 200);
+}
+
+#[test]
+fn covers_what_is_selected() {
+    let d = open(&p("", LONG));
+    let l = lay(&d);
+    let id = d.snapshot().body().paras()[0].id;
+    let all = l.cover(id, 0..LONG.len());
+    assert_eq!(all.len(), body(&l).len());
+    let part = l.cover(id, 4..9);
+    assert_eq!(part.len(), 1);
+    let (a, z) = (l.caret(id, 4, false).unwrap(), l.caret(id, 9, true).unwrap());
+    near(part[0].1.x, a.x);
+    near(part[0].1.right(), z.x);
+}
+
+#[test]
+fn typing_only_shapes_what_changed_and_ends_up_the_same() {
+    let text: String = (0..300).map(|n| p("", &format!("{n} {LONG}"))).collect();
+    let rows: Vec<_> = (0..30).map(|n| ("", vec![p("", &format!("row {n}")), p("", "x")])).collect();
+    let mut d = open(&format!("{text}{}{text}", table("", &rows)));
+    let mut e = engine();
+    let mut l = e.layout(d.snapshot(), None);
+    assert!(l.pages.len() > 10);
+    for (n, para) in [(5, 5), (100, 100), (310, 310)] {
+        let id = d.snapshot().body().paras()[para].id;
+        d.edit(None, |e| e.insert_text(Pos { para: id, at: 1 }, "some more words ", None).map(|_| None)).unwrap();
+        l = e.layout(d.snapshot(), Some(&l));
+        assert!(e.shaped <= 2, "{} paragraphs shaped again for {n}", e.shaped);
+        assert_eq!(lines(&l), lines(&lay(&d)));
+    }
+}

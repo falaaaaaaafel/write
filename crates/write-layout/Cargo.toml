@@ -1,0 +1,19 @@
+[package]
+name = "write-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Lays out Word documents in lines, tables and pages"
+
+[lints]
+workspace = true
+
+[dependencies]
+write-doc = { path = "../write-doc" }
+fontdb = "0.24"
+harfrust = "0.16.2"
+skrifa = "0.50"
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-script = "0.5.9"

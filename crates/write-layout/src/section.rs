@@ -1,0 +1,208 @@
+//! Page setup: the size of the paper, its margins and columns, and which headers it shows.
+use crate::object::Rect;
+use std::collections::HashMap;
+use write_doc::{
+    Snapshot,
+    format::{Border, Edges, Formats, VAlign},
+    model::{Block, NodeId},
+    xml::{El, parse_fragment},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    NextPage,
+    Continuous,
+    NextColumn,
+    EvenPage,
+    OddPage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Which {
+    Default,
+    First,
+    Even,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    /// The node that ends the section: a paragraph, or the setup at the end of the document.
+    pub id: NodeId,
+    /// Blocks of the body that belong to it.
+    pub blocks: std::ops::Range<usize>,
+    pub start: Start,
+    pub size: (f32, f32),
+    pub margins: Edges<f32>,
+    /// A negative margin in the file means that headers never push the text (HD-04).
+    pub fixed: (bool, bool),
+    pub gutter: f32,
+    pub header: f32,
+    pub footer: f32,
+    /// Width of each column and the space after it.
+    pub columns: Vec<(f32, f32)>,
+    /// Whether a line is drawn between columns.
+    pub rule: bool,
+    /// Parts by kind, with those taken over from earlier sections filled in.
+    pub headers: HashMap<Which, String>,
+    pub footers: HashMap<Which, String>,
+    /// Headers this section sets itself. The others follow the section before.
+    pub own: Vec<(bool, Which)>,
+    pub first_differs: bool,
+    pub number_start: Option<i32>,
+    pub number_format: String,
+    /// Distance between the lines of the grid, when it is in use.
+    pub grid: Option<f32>,
+    pub valign: VAlign,
+    pub borders: Edges<Option<Border>>,
+    /// Borders are measured from the text and not from the edge of the page.
+    pub borders_from_text: bool,
+    pub bidi: bool,
+}
+
+impl Section {
+    /// The area between the margins, before headers push it.
+    pub fn body(&self) -> Rect {
+        let (w, h) = self.size;
+        let m = &self.margins;
+        let left = m.left + self.gutter;
+        Rect::new(left, m.top, (w - left - m.right).max(10.0), (h - m.top - m.bottom).max(10.0))
+    }
+    /// Left edge and width of a column.
+    pub fn column(&self, n: usize) -> (f32, f32) {
+        let body = self.body();
+        let before: f32 = self.columns[..n].iter().map(|(w, s)| w + s).sum();
+        let w = self.columns[n].0;
+        // Columns of right-to-left sections start on the right.
+        (if self.bidi { body.right() - before - w } else { body.x + before }, w)
+    }
+}
+
+/// Splits the body into sections. There is always at least one.
+pub fn sections(snap: &Snapshot, formats: &Formats) -> Vec<Section> {
+    let body = &snap.body().blocks;
+    let mut out: Vec<Section> = Vec::new();
+    let mut from = 0;
+    let mut add = |id: NodeId, e: &El, range: std::ops::Range<usize>| {
+        let next = read(id, e, range, snap, formats, out.last());
+        out.push(next);
+    };
+    for (i, b) in body.iter().enumerate() {
+        match b {
+            Block::Section(r) => {
+                if let Ok(e) = parse_fragment(&r.xml) {
+                    add(r.id, &e, from..i + 1);
+                    from = i + 1;
+                }
+            }
+            _ => {
+                let mut found = None;
+                b.each_para(&mut |p| {
+                    if let Some(e) = p.props.el("sectPr") {
+                        found = Some((p.id, e));
+                    }
+                });
+                if let Some((id, e)) = found {
+                    add(id, &e, from..i + 1);
+                    from = i + 1;
+                }
+            }
+        }
+    }
+    if from < body.len() || out.is_empty() {
+        // A file can have no text at all, and still has a page.
+        let id = body.last().map_or(NodeId::NONE, Block::id);
+        let next = read(id, &El::new("w:sectPr"), from..body.len(), snap, formats, out.last());
+        out.push(next);
+    }
+    out
+}
+
+fn read(
+    id: NodeId,
+    e: &El,
+    blocks: std::ops::Range<usize>,
+    snap: &Snapshot,
+    formats: &Formats,
+    before: Option<&Section>,
+) -> Section {
+    let tw = |el: &str, attr: &str| write_doc::format::twips(e.get(el)?.attr(attr)?);
+    let on = |name: &str| e.get(name).is_some_and(|x| !matches!(x.val(), Some("0" | "false" | "off")));
+    let size = (tw("w:pgSz", "w:w").unwrap_or(612.0).max(20.0), tw("w:pgSz", "w:h").unwrap_or(792.0).max(20.0));
+    let m = |a: &str, base: f32| tw("w:pgMar", a).unwrap_or(base);
+    let (top, bottom) = (m("w:top", 72.0), m("w:bottom", 72.0));
+    let gutter = m("w:gutter", 0.0);
+    let margins = Edges { top: top.abs(), left: m("w:left", 72.0), bottom: bottom.abs(), right: m("w:right", 72.0) };
+    let width = (size.0 - margins.left - margins.right - gutter).max(10.0);
+    let cols = e.get("w:cols");
+    let space = tw("w:cols", "w:space").unwrap_or(36.0);
+    let equal = cols.and_then(|c| c.attr("w:equalWidth")).is_none_or(|v| !matches!(v, "0" | "false" | "off"));
+    let set: Vec<(f32, f32)> = cols
+        .into_iter()
+        .flat_map(El::els)
+        .filter(|c| c.name == "w:col")
+        .filter_map(|c| {
+            let n = |a: &str| c.attr(a).and_then(write_doc::format::twips);
+            Some((n("w:w")?, n("w:space").unwrap_or(0.0)))
+        })
+        .collect();
+    let columns = if !equal && !set.is_empty() {
+        set
+    } else {
+        let n = cols.and_then(|c| c.attr("w:num")?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 45);
+        let w = ((width - space * (n - 1) as f32) / n as f32).max(5.0);
+        (0..n).map(|i| (w, if i + 1 < n { space } else { 0.0 })).collect()
+    };
+    let mut headers = before.map_or_else(HashMap::new, |b| b.headers.clone());
+    let mut footers = before.map_or_else(HashMap::new, |b| b.footers.clone());
+    let mut own = Vec::new();
+    for r in e.els().filter(|r| matches!(r.name.as_str(), "w:headerReference" | "w:footerReference")) {
+        let which = match r.attr("w:type") {
+            Some("first") => Which::First,
+            Some("even") => Which::Even,
+            _ => Which::Default,
+        };
+        let Some(rel) = r.attr("r:id").and_then(|i| snap.rel(&snap.body().part, i)) else { continue };
+        let footer = r.name == "w:footerReference";
+        own.push((footer, which));
+        (if footer { &mut footers } else { &mut headers }).insert(which, rel.target.clone());
+    }
+    let borders = e.get("w:pgBorders");
+    Section {
+        id,
+        blocks,
+        start: match e.get("w:type").and_then(El::val) {
+            Some("continuous") => Start::Continuous,
+            Some("nextColumn") => Start::NextColumn,
+            Some("evenPage") => Start::EvenPage,
+            Some("oddPage") => Start::OddPage,
+            _ => Start::NextPage,
+        },
+        size,
+        margins,
+        fixed: (top < 0.0, bottom < 0.0),
+        gutter,
+        header: m("w:header", 36.0),
+        footer: m("w:footer", 36.0),
+        columns,
+        rule: cols.and_then(|c| c.attr("w:sep")).is_some_and(|v| matches!(v, "1" | "true" | "on")),
+        headers,
+        footers,
+        own,
+        first_differs: on("w:titlePg"),
+        number_start: e.get("w:pgNumType").and_then(|p| p.attr("w:start")?.parse().ok()),
+        number_format: e.get("w:pgNumType").and_then(|p| p.attr("w:fmt")).unwrap_or("decimal").into(),
+        // LH-12: the distance alone does not switch the grid on.
+        grid: e
+            .get("w:docGrid")
+            .filter(|g| matches!(g.attr("w:type"), Some("lines" | "linesAndChars" | "snapToChars")))
+            .and_then(|_| tw("w:docGrid", "w:linePitch")),
+        valign: match e.get("w:vAlign").and_then(El::val) {
+            Some("center") => VAlign::Center,
+            Some("bottom") => VAlign::Bottom,
+            _ => VAlign::Top,
+        },
+        borders: formats.page_borders(borders),
+        borders_from_text: borders.and_then(|b| b.attr("w:offsetFrom")) != Some("page"),
+        bidi: on("w:bidi"),
+    }
+}

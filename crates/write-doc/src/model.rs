@@ -11,6 +11,11 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub(crate) u64);
 
+impl NodeId {
+    /// Stands for nothing in any document.
+    pub const NONE: NodeId = NodeId(0);
+}
+
 /// Stands in the text for anything that is not a character: an image, a field code, a bookmark.
 pub const OBJECT: char = '\u{FFFC}';
 

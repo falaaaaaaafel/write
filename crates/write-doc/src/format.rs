@@ -340,7 +340,8 @@ const TOGGLES: [&str; 13] = [
     "vanish",
 ];
 
-pub(crate) fn twips(s: &str) -> Option<f32> {
+/// Reads a length in twips, or with a unit as some files have it, into points.
+pub fn twips(s: &str) -> Option<f32> {
     // Strict files may write "1in" or "12pt" instead of twips.
     let units = [("pt", 1.0), ("in", 72.0), ("cm", 72.0 / 2.54), ("mm", 72.0 / 25.4), ("pc", 12.0), ("pi", 12.0)];
     if let Some((u, f)) = units.iter().find(|(u, _)| s.ends_with(u)) {
@@ -577,6 +578,12 @@ impl Formats {
             bottom: side(["w:bottom", "w:bottom"]),
             right: side(["w:right", "w:end"]),
         }
+    }
+
+    /// The borders around a page, from `w:pgBorders`.
+    pub fn page_borders(&self, e: Option<&El>) -> Edges<Option<Border>> {
+        let b = self.edges(e);
+        Edges { top: b.top.flatten(), left: b.left.flatten(), bottom: b.bottom.flatten(), right: b.right.flatten() }
     }
 
     /// Paragraph properties before list and direct formatting: defaults, table, style.

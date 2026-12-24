@@ -476,6 +476,25 @@ pub fn read_block(
     })))
 }
 
+/// Reads blocks that live inside a stored object, such as the text of a text box.
+///
+/// They can be shown but not edited, since they are not in the store. Their ids lie far above those
+/// of the document: `nth` keeps the ones of different boxes apart.
+pub fn read_aside(xml: &str, nth: u32) -> Result<Vec<Block>> {
+    let source: Arc<str> = format!("<x>{xml}</x>").into();
+    let src = Parsed { root: crate::xml::parse_fragment(&source)?, source };
+    let doc = new_doc();
+    let tree = doc.get_tree("aside");
+    import_blocks(&tree, TreeParentId::Root, &src.root, &src, &mut |_, _| {})?;
+    doc.commit();
+    let mut ids = Ids { next: (1 << 63) | (u64::from(nth) << 24), ..Ids::default() };
+    let mut out = Vec::new();
+    for at in tree.children(TreeParentId::Root).unwrap_or_default() {
+        out.push(read_block(&tree, 0, at, &mut ids, &mut |at, id| Ok(Arc::new(read_para(&tree, at, id)?)))?);
+    }
+    Ok(out)
+}
+
 // --- The model into the store -----------------------------------------------------------------
 
 /// Makes the children of `parent` equal to `want`, given that they now read as `now`.
