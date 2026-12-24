@@ -187,14 +187,19 @@ fn overwrite(path: &Path, put: impl Fn(&[u8]) -> io::Result<fs::File>, bytes: &[
     done.map(|m| Stamp::from(&m))
 }
 
-/// The name a file gets when the user gives this one: always one that Word opens.
-pub fn with_extension(path: PathBuf) -> PathBuf {
-    let known = |e: &std::ffi::OsStr| ["docx", "docm", "dotx", "dotm"].iter().any(|k| e.eq_ignore_ascii_case(k));
+/// The endings of documents that Word opens.
+pub const DOCUMENTS: &[&str] = &["docx", "docm", "dotx", "dotm"];
+
+/// The name a file gets when the user gives this one: always one with an ending of its kind, and that is
+/// the first of them when there was none.
+pub fn with_extension(path: PathBuf, kinds: &[&str]) -> PathBuf {
+    let known = |e: &std::ffi::OsStr| kinds.iter().any(|k| e.eq_ignore_ascii_case(k));
     if path.extension().is_some_and(known) {
         return path;
     }
     let mut name = path.into_os_string();
-    name.push(".docx");
+    name.push(".");
+    name.push(kinds[0]);
     name.into()
 }
 

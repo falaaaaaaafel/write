@@ -505,6 +505,22 @@ impl Strip {
     }
 }
 
+/// One of the choices of which one holds.
+pub fn radio(name: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(name)
+        .role(Role::RadioButton)
+        .aria_label(name)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .debug_selector(|| name.to_string())
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!on, |d| d.hover(|s| s.bg(theme().hover)))
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+}
+
 /// Choices of which one holds, next to each other, with a thumb that slides below that one.
 pub fn segments(
     id: &'static str,

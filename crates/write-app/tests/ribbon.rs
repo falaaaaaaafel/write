@@ -562,6 +562,11 @@ fn file(cx: &mut TestAppContext) {
     h.app.typed("s come in");
     h.press("Save");
     assert_eq!(text_of(&file), "Tides come in");
+    h.press("Export PDF");
+    h.app.tap("Export");
+    let pdf = h.app.folder.at("tide.pdf");
+    h.app.choose_new(pdf.clone());
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
     h.press("New");
     assert_eq!(h.app.windows(), 2);
     h.press("Open");

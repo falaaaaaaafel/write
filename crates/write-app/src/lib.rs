@@ -6,6 +6,7 @@ mod clipboard;
 mod combo;
 pub mod desk;
 mod dialog;
+mod export;
 mod field;
 pub mod files;
 mod finder;

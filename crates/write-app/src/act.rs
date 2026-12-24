@@ -1,7 +1,7 @@
 //! What the user can ask for, however they ask: with a button, a key or the mouse.
 use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use write_doc::{
     CharChange, PageChange, ParaChange, Wrapping,
     format::{Align, LineHeight, LineStyle, VAlign},
@@ -9,13 +9,51 @@ use write_doc::{
     table::TableChange,
     theme::Paint,
 };
-use write_session::{Layer, Motion, Toggle, Unit};
+use write_session::{DOCUMENTS, Layer, Motion, PdfWishes, Toggle, Unit, with_extension};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum After {
     Stay,
     Close,
+}
+
+/// What a file will hold that the user gives a name to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    Document(After),
+    Pdf(PdfWishes),
+}
+
+impl Named {
+    /// The file with the ending that is right for it.
+    pub fn file(&self, chosen: &Path) -> PathBuf {
+        with_extension(chosen.into(), if matches!(self, Named::Pdf(_)) { &["pdf"] } else { DOCUMENTS })
+    }
+
+    /// What to call it, by the name of the file that the document has or would have.
+    pub fn name(&self, document: &str) -> String {
+        match self {
+            Named::Document(_) => document.into(),
+            Named::Pdf(_) => Path::new(document).with_extension("pdf").to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Puts it there, whatever is there now.
+    pub fn put(&self, to: PathBuf) -> Act {
+        match self {
+            Named::Document(after) => Act::SaveOver(Some(to), *after),
+            Named::Pdf(wishes) => Act::ExportTo(to, wishes.clone()),
+        }
+    }
+
+    /// Asks for another name.
+    pub fn again(&self) -> (&'static str, Act) {
+        match self {
+            Named::Document(after) => ("Save As…", Act::SaveAs(*after)),
+            Named::Pdf(wishes) => ("Other Name…", Act::ExportAs(wishes.clone())),
+        }
+    }
 }
 
 /// The lists that buttons of the ribbon open.
@@ -88,6 +126,14 @@ pub enum Act {
     SaveAs(After),
     /// Saves in this file or the document's own, whatever is there now.
     SaveOver(Option<PathBuf>, After),
+    /// Dialog for making a PDF file.
+    Export,
+    /// Asks for a name for a PDF file.
+    ExportAs(PdfWishes),
+    /// Makes a PDF file, whatever is there now.
+    ExportTo(PathBuf, PdfWishes),
+    /// Opens a file in the program that the system has for it.
+    Show(PathBuf),
     Close,
     /// Closes and lets go of what is not saved.
     Abandon,

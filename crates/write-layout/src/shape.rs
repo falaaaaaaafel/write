@@ -118,6 +118,20 @@ pub struct Shaped {
     pub hidden: bool,
 }
 
+impl Shaped {
+    /// The pictures and shapes that belong to the paragraph, with the character that holds each.
+    pub fn drawings(&self) -> impl Iterator<Item = (u32, &Arc<Drawing>)> {
+        let inline = self.clusters.iter().filter_map(|c| match c.kind {
+            Kind::Object(n) => match &self.objects[usize::from(n)] {
+                Object::Drawing(d) => Some((c.at, d)),
+                _ => None,
+            },
+            _ => None,
+        });
+        inline.chain(self.anchors.iter().map(|(at, d)| (*at, d)))
+    }
+}
+
 /// What stands in for page numbers.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PageValues {

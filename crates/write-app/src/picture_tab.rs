@@ -335,8 +335,8 @@ impl Form for Entity<AltForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (520.0, None)
     }
-    fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
+    fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let text = self.read(cx).text.read(cx).text().to_string();
-        Ok(Box::new(move |s| s.describe_picture(&text)))
+        Ok(Some(Box::new(move |s| s.describe_picture(&text))))
     }
 }

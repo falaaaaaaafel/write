@@ -1,7 +1,7 @@
 //! Pages: paper and margins, breaks, headers and footers, and page numbers.
 use crate::{Error, Session};
 use std::{ops::Range, sync::Arc};
-use write_doc::{Editor, PageChange, ParaChange, Pos, Selection, Which, format::Align, model::*};
+use write_doc::{Editor, PageChange, ParaChange, Pos, Selection, Which, field::Field, format::Align, model::*};
 use write_layout::{Area, section::Section};
 
 /// The header or footer that is being written in.
@@ -30,39 +30,8 @@ const COUNTING: [&str; 3] = ["PAGE", "NUMPAGES", "SECTIONPAGES"];
 
 /// The fields of a paragraph that count pages: where they are and which one it is.
 fn counting(p: &Para) -> Vec<(Range<usize>, &'static str)> {
-    let mut out = Vec::new();
-    let mut open: Vec<(usize, String)> = Vec::new();
-    for (at, r) in p.spans() {
-        let Some(o) = &r.obj else { continue };
-        match o.name() {
-            "w:fldChar" if o.xml.contains("\"begin\"") => open.push((at, String::new())),
-            "w:fldChar" if o.xml.contains("\"end\"") => {
-                let Some((from, code)) = open.pop() else { continue };
-                let word = code.split_whitespace().next().unwrap_or("").to_uppercase();
-                if let Some(name) = COUNTING.iter().find(|n| **n == word) {
-                    out.push((from..at + r.len, *name));
-                }
-            }
-            "w:instrText" => {
-                if let (Some(f), Some(e)) = (open.last_mut(), o.el()) {
-                    f.1.push_str(&e.text());
-                }
-            }
-            "w:fldSimple" if o.kind == ObjKind::Open => {
-                let code = o.el().and_then(|e| e.attr("w:instr").map(str::to_string)).unwrap_or_default();
-                open.push((at, code));
-            }
-            "w:fldSimple" if o.kind == ObjKind::Close => {
-                let Some((from, code)) = open.pop() else { continue };
-                let word = code.split_whitespace().next().unwrap_or("").to_uppercase();
-                if let Some(name) = COUNTING.iter().find(|n| **n == word) {
-                    out.push((from..at + r.len, *name));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+    let known = |f: &Field| COUNTING.into_iter().find(|n| *n == f.name());
+    p.fields().into_iter().filter_map(|f| Some((f.range.clone(), known(&f)?))).collect()
 }
 
 fn numbered(p: &Para) -> bool {

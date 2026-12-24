@@ -49,6 +49,8 @@ pub struct Letter<'a> {
     pub face: &'a Arc<Face>,
     /// What it stands for.
     pub cluster: &'a Cluster,
+    /// Whether it belongs to the number or sign in front of a paragraph in a list.
+    pub label: bool,
 }
 
 impl Letter<'_> {
@@ -202,6 +204,7 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
                 look,
                 face,
                 cluster: c,
+                label: item.clusters.start < shaped.label,
             }));
         });
     }

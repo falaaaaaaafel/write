@@ -1,0 +1,16 @@
+[package]
+name = "write-pdf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Makes PDF files from laid out documents"
+
+[lints]
+workspace = true
+
+[dependencies]
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+thiserror = "2"
+write-doc = { path = "../write-doc" }
+write-layout = { path = "../write-layout" }

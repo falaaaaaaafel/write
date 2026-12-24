@@ -3,12 +3,12 @@ use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
     dialog::{Deed, Form},
-    kit::{card, icon, labelled, line, pair, segments, switch_line},
+    kit::{card, icon, labelled, line, pair, radio, segments, switch_line},
     theme::theme,
 };
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    Pixels, Render, Role, SharedString, Subscription, Toggled, Window, canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
+    Render, Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use std::sync::Arc;
 use write_doc::{
@@ -322,19 +322,10 @@ impl PageForm {
         let margins = Edges { top: 120.0, bottom: 120.0, left: 110.0, right: 110.0 };
         let way = |(name, wide): (&'static str, bool)| {
             let size = if wide { (842.0, 595.0) } else { (595.0, 842.0) };
-            div()
-                .id(name)
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_toggled(if self.wide == wide { Toggled::True } else { Toggled::False })
-                .debug_selector(|| name.to_string())
-                .tab_index(0)
+            radio(name, self.wide == wide)
                 .h(px(28.0))
                 .px(px(12.0))
-                .flex()
-                .items_center()
                 .gap(px(7.0))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |f, _, _, cx| f.turn(wide, cx)))
                 .child(Sheet { size, margins, gutter: 0.0, number: None }.picture(18.0, 18.0))
                 .child(name)
@@ -438,9 +429,9 @@ impl Form for Entity<PageForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (640.0, Some(328.0))
     }
-    fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
+    fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let (whole, changes) = self.read(cx).changes(cx)?;
-        Ok(Box::new(move |s| if changes.is_empty() { Ok(()) } else { s.change_pages(whole, &changes) }))
+        Ok((!changes.is_empty()).then(|| Box::new(move |s: &mut Session| s.change_pages(whole, &changes)) as Deed))
     }
 }
 
@@ -531,7 +522,7 @@ impl Form for Entity<NumberForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (420.0, None)
     }
-    fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
+    fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let f = self.read(cx);
         let look = f.look.read(cx).value(cx);
         // A format that this list does not have stays as it is.
@@ -539,7 +530,7 @@ impl Form for Entity<NumberForm> {
         let starts = &*f.from.read(cx).value(cx) == STARTS;
         f.start.read(cx).changed(cx)?;
         let start = f.start.read(cx).value(cx).filter(|_| starts).map(|n| n as i32);
-        Ok(Box::new(move |s| s.change_pages(false, &[PageChange::Numbers(format, start)])))
+        Ok(Some(Box::new(move |s| s.change_pages(false, &[PageChange::Numbers(format, start)]))))
     }
 }
 

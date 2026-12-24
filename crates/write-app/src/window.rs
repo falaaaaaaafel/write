@@ -1,9 +1,10 @@
 //! The window: title bar, ribbon, pages, desk and status bar.
 use crate::{
-    act::{Act, After, Do},
+    act::{Act, After, Do, Named},
     amount::Measure,
     desk::{Desk, Event},
     dialog::{Closed, Dialog, StartForm},
+    export::{ExportForm, Exported, Exporting},
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
     home::{Home, style_name},
@@ -101,6 +102,9 @@ pub struct Shell {
     /// The save that is under way, and the one that waits for it.
     pub(crate) saving: Option<Task<()>>,
     pub(crate) next: Option<Request>,
+    /// The PDF file that is being made, and the one that was made last.
+    pub(crate) exporting: Option<Exporting>,
+    pub(crate) exported: Option<Exported>,
     /// Set for a moment after everything was saved.
     pub(crate) safe: bool,
     pub(crate) keeping: Keeping,
@@ -173,6 +177,8 @@ impl Shell {
             section: (0, 0, 0),
             saving: None,
             next: None,
+            exporting: None,
+            exported: None,
             safe: false,
             keeping: Keeping::default(),
             unguarded: false,
@@ -331,8 +337,12 @@ impl Shell {
             Act::Open => self.ask_for_file(w, cx),
             Act::OpenFile(f) => self.open(f.clone(), w, cx),
             Act::Save(after) => self.save(None, false, *after, w, cx),
-            Act::SaveAs(after) => self.ask_where(*after, w, cx),
+            Act::SaveAs(after) => self.ask_where(Named::Document(*after), w, cx),
             Act::SaveOver(to, after) => self.save(to.clone(), true, *after, w, cx),
+            Act::Export => self.ask(act, w, cx),
+            Act::ExportAs(wishes) => self.ask_where(Named::Pdf(wishes.clone()), w, cx),
+            Act::ExportTo(to, wishes) => self.make_pdf(to.clone(), wishes.clone(), w, cx),
+            Act::Show(file) => cx.open_with_system(file),
             Act::Close => {
                 if self.may_close(w, cx) {
                     return w.remove_window();
@@ -408,7 +418,14 @@ impl Shell {
         let Some((desk, _)) = self.desk.clone() else { return };
         let measure = Measure::with(paper(cx));
         let session = desk.read(cx).session().clone();
+        let mut export = None;
         let dialog = cx.new(|cx| match act {
+            Act::Export => {
+                let (current, count) = (desk.read(cx).current(), desk.read(cx).pages());
+                let form = cx.new(|cx| ExportForm::new(current, count, w, cx));
+                export = Some(form.clone());
+                Dialog::of("Export PDF", form, 0, desk, w, cx)
+            }
             Act::NumberValue => {
                 let form = cx.new(|cx| StartForm::new(w, cx));
                 Dialog::of("Set Numbering Value", form, 0, desk, w, cx)
@@ -453,6 +470,9 @@ impl Shell {
             me.leave(w, cx);
             if new_table && *done {
                 me.turn_to(Tab::TableDesign, cx);
+            }
+            if let Some(form) = export.as_ref().filter(|_| *done) {
+                me.name_export(form, w, cx);
             }
         });
         self.dialog = Some((dialog, watch));
@@ -610,6 +630,7 @@ impl Shell {
         };
         let state = match (self.saving.is_some(), edited, self.safe) {
             (true, ..) => Some("Saving…"),
+            _ if self.exporting.is_some() => Some("Exporting…"),
             (_, true, _) => Some("Edited"),
             (.., true) => Some("Saved"),
             _ => None,
@@ -706,40 +727,49 @@ impl Shell {
 
     fn banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme();
+        let dismiss = |forget: fn(&mut Self), cx: &mut Context<Self>| {
+            div()
+                .id("dismiss")
+                .role(Role::Button)
+                .aria_label("Dismiss")
+                .debug_selector(|| "Dismiss".into())
+                .tab_index(0)
+                .size(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(t.chosen_edge))
+                .hover(|s| s.bg(t.hover))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |me, _, _, cx| {
+                    forget(me);
+                    cx.notify();
+                }))
+                .child(icon("x", 12.0, t.quiet))
+        };
         let problem = self.problem.clone().map(|text| {
-            Self::strip("problem", "warning-circle", t.danger, text).child(
-                div()
-                    .id("dismiss")
-                    .role(Role::Button)
-                    .aria_label("Dismiss")
-                    .tab_index(0)
-                    .size(px(32.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.border_color(t.chosen_edge))
-                    .hover(|s| s.bg(t.hover))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(cx.listener(|me, _, _, cx| {
-                        me.problem = None;
-                        cx.notify();
-                    }))
-                    .child(icon("x", 12.0, t.quiet)),
-            )
+            Self::strip("problem", "warning-circle", t.danger, text).child(dismiss(|me| me.problem = None, cx))
+        });
+        let button = |name, act| {
+            press(name, name, act, true).px(px(14.0)).py(px(6.0)).rounded_full().child(strong(div()).child(name))
+        };
+        let main = |name, act| button(name, act).bg(t.chosen).text_color(t.accent).hover(|s| s.bg(t.press));
+        let made = self.exported.as_ref().map(|e| {
+            Self::strip("exported", "check-circle", t.green, e.text.clone())
+                .role(Role::Status)
+                .child(main("Open PDF", Act::Show(e.path.clone())))
+                .child(dismiss(|me| me.exported = None, cx))
         });
         let lost = lost(cx).map(|l| {
             let text = format!("“{}” was not saved when Write stopped {}.", l.name, ago(l.time));
-            let button = |name, act| {
-                press(name, name, act, true).px(px(14.0)).py(px(6.0)).rounded_full().child(strong(div()).child(name))
-            };
             Self::strip("lost", "first-aid-kit", t.green, text.into())
                 .child(button("Discard", Act::Discard).hover(|s| s.bg(t.hover)))
-                .child(button("Recover", Act::Recover).bg(t.chosen).text_color(t.accent).hover(|s| s.bg(t.press)))
+                .child(main("Recover", Act::Recover))
         });
-        lost.into_iter().chain(problem).map(|d| d.into_any_element()).collect()
+        lost.into_iter().chain(problem).chain(made).map(|d| d.into_any_element()).collect()
     }
 
     /// Where the user is in the document, on an island that floats over the foot of the pages.

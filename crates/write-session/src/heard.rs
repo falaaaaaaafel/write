@@ -150,15 +150,7 @@ impl Session {
 
     fn alt(&self, (id, at): (NodeId, u32)) -> String {
         let Some(shown) = self.layout().shown(id) else { return String::new() };
-        let s = &shown.shaped;
-        let line = s.clusters.iter().filter(|c| c.at == at).find_map(|c| match c.kind {
-            Kind::Object(n) => Some(&s.objects[usize::from(n)]),
-            _ => None,
-        });
-        match line {
-            Some(Object::Drawing(d)) => d.alt.clone(),
-            _ => s.anchors.iter().find(|a| a.0 == at).map_or_else(String::new, |a| a.1.alt.clone()),
-        }
+        shown.shaped.drawings().find(|d| d.0 == at).map_or_else(String::new, |d| d.1.alt.clone())
     }
 }
 

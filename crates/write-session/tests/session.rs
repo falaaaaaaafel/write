@@ -10,7 +10,9 @@ use write_doc::{
     theme::Paint,
 };
 use write_layout::{Engine, Layout, Rect, What};
-use write_session::{Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Session, Unit, with_extension};
+use write_session::{
+    DOCUMENTS, Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Session, Unit, with_extension,
+};
 
 mod util;
 use util::*;
@@ -441,7 +443,7 @@ fn a_failed_save_leaves_the_document_unsaved() {
 
 #[test]
 fn names_end_in_something_word_opens() {
-    let name = |n: &str| with_extension(n.into()).to_string_lossy().into_owned();
+    let name = |n: &str| with_extension(n.into(), DOCUMENTS).to_string_lossy().into_owned();
     assert_eq!(name("a"), "a.docx");
     assert_eq!(name("version 1.2"), "version 1.2.docx");
     assert_eq!(name("a.DOCX"), "a.DOCX");

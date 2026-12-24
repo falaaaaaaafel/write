@@ -124,7 +124,7 @@ pub(crate) fn tab_key(name: &str) -> SharedString {
 /// The letters on a tab. A list that belongs to a button has them, and not the button.
 pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
     match tab {
-        Tab::File => &[("New", "N"), ("Open", "O"), ("Save", "S"), ("Save As", "A")],
+        Tab::File => &[("New", "N"), ("Open", "O"), ("Save", "S"), ("Save As", "A"), ("Export PDF", "E")],
         Tab::Home => &[
             ("Undo", "AZ"),
             ("Redo", "AY"),

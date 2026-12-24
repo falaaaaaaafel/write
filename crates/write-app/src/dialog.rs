@@ -33,8 +33,12 @@ pub trait Form {
     fn view(&self) -> AnyView;
     /// How large it is. A dialog keeps its size while its tabs change.
     fn size(&self) -> (f32, Option<f32>);
-    /// What the user asks for, or what is wrong with it.
-    fn deed(&self, cx: &App) -> Result<Deed, SharedString>;
+    /// What its main button is called.
+    fn verb(&self) -> &'static str {
+        "Done"
+    }
+    /// What the user asks for, if that changes the document, or what is wrong with it.
+    fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString>;
 }
 
 /// What a dialog shows below its title, one at a time.
@@ -194,8 +198,11 @@ impl Dialog {
 
     fn apply(&self, cx: &mut Context<Self>) -> Result<(), SharedString> {
         let paras = self.para.as_ref().map_or(Ok(vec![]), |p| p.read(cx).changes(cx))?;
-        let deed = self.form.as_ref().map(|f| f.deed(cx)).transpose()?;
+        let deed = self.form.as_ref().map_or(Ok(None), |f| f.deed(cx))?;
         let draft = self.style.as_ref().map(|s| s.read(cx).draft(cx));
+        if draft.is_none() && deed.is_none() && paras.is_empty() {
+            return Ok(());
+        }
         let done = self.desk.update(cx, |d, cx| {
             d.show(true, cx, |s| match (draft, deed) {
                 (Some(mut draft), _) => {
@@ -205,7 +212,6 @@ impl Dialog {
                     s.keep_style(&draft, draft.id.is_none())
                 }
                 (None, Some(deed)) => deed(s),
-                (None, None) if paras.is_empty() => Ok(()),
                 (None, None) => s.format_paras(&paras),
             })
         });
@@ -248,9 +254,9 @@ impl Form for Entity<StartForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (320.0, None)
     }
-    fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
+    fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let n = self.read(cx).start.read(cx).changed(cx)?.unwrap_or(1.0) as i32;
-        Ok(Box::new(move |s| s.restart_numbers(n)))
+        Ok(Some(Box::new(move |s| s.restart_numbers(n))))
     }
 }
 
@@ -300,7 +306,7 @@ impl Render for Dialog {
         };
         let side = || div().flex_1().flex();
         let cancel = button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed { done: false })));
-        let done = button("Done", true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
+        let done = button(form.map_or("Done", |f| f.verb()), true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()
             .id("dialog")

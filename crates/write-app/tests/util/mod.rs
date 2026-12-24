@@ -129,6 +129,9 @@ impl App {
     pub fn problem(&mut self) -> Option<String> {
         self.shell.read_with(&self.cx, |s, _| s.problem().map(|p| p.to_string())).unwrap()
     }
+    pub fn notice(&mut self) -> Option<String> {
+        self.shell.read_with(&self.cx, |s, _| s.notice().map(|p| p.to_string())).unwrap()
+    }
     pub fn question(&mut self) -> Option<String> {
         self.shell.read_with(&self.cx, |s, _| s.question().map(|p| p.to_string())).unwrap()
     }

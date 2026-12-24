@@ -29,6 +29,8 @@ pub struct Face {
     pub strike: (f32, f32),
     pub x_height: f32,
     pub cap_height: f32,
+    /// Whoever made it does not want it inside of other files.
+    pub restricted: bool,
 }
 
 impl Face {
@@ -75,6 +77,7 @@ impl Face {
             strike: line(m.strikeout, 0.28),
             x_height: m.x_height.map_or(0.5, part),
             cap_height: m.cap_height.map_or(0.7, part),
+            restricted: font.os2().is_ok_and(|o| o.fs_type() & 0xF == 2),
             upem,
             index,
             data,

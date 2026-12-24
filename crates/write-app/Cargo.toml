@@ -30,4 +30,5 @@ futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
+lopdf = { version = "0.48", default-features = false }
 serde_json = "1"

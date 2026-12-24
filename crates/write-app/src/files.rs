@@ -1,6 +1,6 @@
 //! Opening, saving and closing the document of a window, and copies in case Write stops.
 use crate::{
-    act::{Act, After},
+    act::{Act, After, Named},
     assets::{font_folder, font_problem},
     desk::Desk,
     finder::Finder,
@@ -16,13 +16,13 @@ use std::{
 };
 use write_doc::{Paper, Snapshot};
 use write_layout::fonts::Fonts;
-use write_session::{Error, Lost, Safety, Saved, Session, guarded, session_name, with_extension};
+use write_session::{Error, Lost, Safety, Saved, Session, guarded, session_name};
 
 const PORTAL: &str = "It comes from a desktop portal, such as xdg-desktop-portal-kde or xdg-desktop-portal-gtk, \
                       which has to be installed and running.";
 
 /// What kind of error it is, without the name of the file.
-fn kind(e: &Error) -> String {
+pub(crate) fn kind(e: &Error) -> String {
     match e {
         Error::Unreadable(_, e) | Error::NotSaved(_, e) => format!("{e}"),
         Error::Damaged(_, e) | Error::Edit(e) => format!("{e}"),
@@ -272,19 +272,16 @@ impl Shell {
     pub fn no_name_chooser(
         &mut self,
         cause: anyhow::Error,
-        after: After,
+        named: Named,
         folder: &Path,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         log::error!("no window for choosing a name: {cause:#}");
         let Some(name) = self.session(cx, |s| s.file_name()) else { return };
-        let path = free_path(folder, &name);
-        let text = format!("{PORTAL} Until then, Write can save the document as {}.", path.display());
-        let answers = vec![
-            ("Save There", Act::SaveOver(Some(path), after), Weight::Main),
-            ("Cancel", Act::Escape, Weight::Other),
-        ];
+        let path = free_path(folder, &named.name(&name));
+        let text = format!("{PORTAL} Until then, Write can save it as {}.", path.display());
+        let answers = vec![("Save There", named.put(path), Weight::Main), ("Cancel", Act::Escape, Weight::Other)];
         let title = "The window for choosing a name could not be shown";
         self.question = Some(Question::new(title, text, answers, w, cx));
         cx.notify();
@@ -368,7 +365,7 @@ impl Shell {
             return;
         }
         let Some(saving) = self.session(cx, |s| s.save(to.clone(), force)) else { return };
-        let Some(saving) = saving else { return self.ask_where(after, w, cx) };
+        let Some(saving) = saving else { return self.ask_where(Named::Document(after), w, cx) };
         let work = cx.background_spawn(async move { saving.run() });
         self.saving = Some(cx.spawn_in(w, async move |me, cx| {
             let result = work.await;
@@ -434,15 +431,15 @@ impl Shell {
         }
     }
 
-    /// Lets the user choose a name and a folder, and saves there.
-    pub(crate) fn ask_where(&mut self, after: After, w: &mut Window, cx: &mut Context<Self>) {
+    /// Lets the user choose a name and a folder, and saves the document or a PDF file there.
+    pub(crate) fn ask_where(&mut self, named: Named, w: &mut Window, cx: &mut Context<Self>) {
         let Some((name, folder)) =
             self.session(cx, |s| (s.file_name(), s.path().and_then(Path::parent).map(Path::to_path_buf)))
         else {
             return;
         };
         let folder = folder.unwrap_or_else(documents);
-        let answer = cx.prompt_for_new_path(&folder, Some(&name));
+        let answer = cx.prompt_for_new_path(&folder, Some(&named.name(&name)));
         let of = self.desk.as_ref().map(|(d, _)| d.entity_id());
         cx.spawn_in(w, async move |me, cx| {
             let answer = answer.await;
@@ -450,22 +447,26 @@ impl Shell {
                 // The name was for a document that is not here any more.
                 _ if me.desk.as_ref().map(|(d, _)| d.entity_id()) != of => {}
                 Ok(Ok(Some(chosen))) => {
-                    let path = with_extension(chosen.clone());
+                    let path = named.file(&chosen);
                     // The window for choosing only asked about the name that was typed.
                     if path != chosen && path.exists() {
                         let title = format!("Replace “{}”?", session_name(&path));
                         let text = "A file with this name is already in that folder.";
+                        let (other, again) = named.again();
                         let answers = vec![
-                            ("Save As…", Act::SaveAs(after), Weight::Main),
-                            ("Replace", Act::SaveOver(Some(path), after), Weight::Other),
+                            (other, again, Weight::Main),
+                            ("Replace", named.put(path), Weight::Other),
                             ("Cancel", Act::Escape, Weight::Other),
                         ];
                         me.question = Some(Question::new(title, text, answers, w, cx));
                         return cx.notify();
                     }
-                    me.save(Some(path), false, after, w, cx);
+                    match named {
+                        Named::Document(after) => me.save(Some(path), false, after, w, cx),
+                        Named::Pdf(wishes) => me.make_pdf(path, wishes, w, cx),
+                    }
                 }
-                Ok(Err(e)) => me.no_name_chooser(e, after, &folder, w, cx),
+                Ok(Err(e)) => me.no_name_chooser(e, named, &folder, w, cx),
                 _ => {}
             });
         })
@@ -476,6 +477,10 @@ impl Shell {
     pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.saving.is_some() {
             self.save(None, false, After::Close, w, cx);
+            return false;
+        }
+        if let Some(e) = &mut self.exporting {
+            e.close = true;
             return false;
         }
         let Some((name, true)) = self.session(cx, |s| (s.name(), s.modified())) else {

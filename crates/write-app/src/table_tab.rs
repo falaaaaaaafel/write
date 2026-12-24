@@ -554,10 +554,10 @@ impl Form for Entity<CountForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (340.0, None)
     }
-    fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
+    fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let f = self.read(cx);
         let count = |a: &Entity<Amount>| Ok::<_, SharedString>(a.read(cx).given(cx)? as usize);
         let (columns, rows, make) = (count(&f.columns)?, count(&f.rows)?, f.make);
-        Ok(Box::new(move |s| make(s, columns, rows)))
+        Ok(Some(Box::new(move |s| make(s, columns, rows))))
     }
 }

@@ -82,7 +82,8 @@ impl Shell {
                     .child(big("file-plus", t.blue, "New", Act::New, true))
                     .child(big("folder-open", t.amber, "Open", Act::Open, true))
                     .child(big("floppy-disk", t.green, "Save", Act::Save(After::Stay), true))
-                    .child(big("floppy-disk-back", t.green, "Save As", Act::SaveAs(After::Stay), true)),
+                    .child(big("floppy-disk-back", t.green, "Save As", Act::SaveAs(After::Stay), true))
+                    .child(big("file-pdf", t.rose, "Export PDF", Act::Export, self.exporting.is_none())),
             ))
             .when(!none, |d| d.child(group("Recent", div().flex().gap(px(6.0)).children(cards))))
             .into_any_element()

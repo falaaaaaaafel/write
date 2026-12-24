@@ -8,7 +8,7 @@ use std::{
 };
 use util::*;
 use write_app::{
-    act::{Act, After, Do},
+    act::{Act, After, Do, Named},
     window::Shell,
 };
 use write_doc::package::Package;
@@ -119,7 +119,7 @@ fn without_a_window_for_names_there_is_still_a_way_to_save(cx: &mut TestAppConte
     fs::write(folder.join("Winter tides.docx"), "someone else's").unwrap();
     at_once(&mut app, |s, w, cx| {
         s.update(cx, |s, cx| {
-            s.no_name_chooser(gpui::private::anyhow::anyhow!("no portal"), After::Stay, &folder, w, cx)
+            s.no_name_chooser(gpui::private::anyhow::anyhow!("no portal"), Named::Document(After::Stay), &folder, w, cx)
         })
     });
     app.cx.run_until_parked();

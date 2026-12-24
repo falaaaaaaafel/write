@@ -40,6 +40,8 @@ pub enum Error {
     NoName,
     #[error("{0}")]
     Edit(write_doc::Error),
+    #[error("The PDF could not be made. {0}")]
+    Pdf(write_pdf::Error),
 }
 
 impl Error {
@@ -264,7 +266,7 @@ impl Session {
     /// by what it begins with.
     pub fn file_name(&self) -> String {
         if self.path.is_some() || self.title != UNNAMED {
-            return crate::with_extension(self.name().into()).to_string_lossy().into_owned();
+            return crate::with_extension(self.name().into(), crate::DOCUMENTS).to_string_lossy().into_owned();
         }
         let first = self.snapshot().body().paras().into_iter().map(|p| p.plain());
         let first = first.into_iter().find(|t| t.chars().any(char::is_alphanumeric)).unwrap_or_default();

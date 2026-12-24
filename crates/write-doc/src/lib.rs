@@ -3,6 +3,7 @@ mod change;
 mod clip;
 mod document;
 mod edit;
+pub mod field;
 pub mod format;
 pub mod lists;
 pub mod model;

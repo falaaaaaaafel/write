@@ -2,12 +2,12 @@
 use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
-    kit::{button, card, icon, labelled, line, pair, segments, switch_line},
+    kit::{button, card, icon, labelled, line, pair, radio, segments, switch_line},
     theme::theme,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render,
-    Role, SharedString, Subscription, Toggled, Window, canvas, div, fill, point, prelude::*, px, size,
+    Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use write_doc::{
     ParaChange,
@@ -319,20 +319,9 @@ impl ParaForm {
         let t = theme();
         let aligns = ALIGNS.map(|(image, name, a)| {
             let on = self.align == Some(a);
-            div()
-                .id(name)
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .debug_selector(|| name.to_string())
-                .tab_index(0)
+            radio(name, on)
                 .w(px(44.0))
                 .h(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(!on, |d| d.hover(|s| s.bg(t.hover)))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |f, _, _, cx| {
                     f.align = Some(a);
                     cx.notify();
