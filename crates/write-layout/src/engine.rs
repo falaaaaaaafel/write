@@ -2,14 +2,19 @@
 use crate::{
     fonts::Fonts,
     line::{ParaBox, Rules, break_lines},
+    past::Past,
     shape::{Around, NoteRef, PageValues, Shaped, shape},
     table::TableBox,
 };
-use std::{collections::HashMap, sync::Arc};
+use rustc_hash::FxHashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use write_doc::{
     Sheet, Snapshot,
     format::{CellText, Formats, ParaFormat, Rgb},
-    model::{Block, Group, GroupKind, NodeId, Para, Story},
+    model::{Block, Group, GroupKind, IdMap, NodeId, Para, Story},
     numbering::{Label, number},
 };
 
@@ -17,7 +22,7 @@ use write_doc::{
 pub struct Scene {
     pub snap: Arc<Snapshot>,
     pub formats: Arc<Formats>,
-    pub labels: HashMap<NodeId, Label>,
+    pub labels: IdMap<Label>,
     /// The number each note reference shows, and the note itself with the part it is in.
     pub marks: HashMap<NoteRef, String>,
     pub notes: HashMap<NoteRef, (Arc<Group>, Arc<str>)>,
@@ -52,7 +57,6 @@ struct ParaEntry {
     format: Arc<ParaFormat>,
     shaped: Arc<Shaped>,
     boxes: Vec<(f32, Option<f32>, Arc<ParaBox>)>,
-    turn: u32,
 }
 
 struct TableEntry {
@@ -63,7 +67,6 @@ struct TableEntry {
     values: Option<PageValues>,
     own_mark: Option<String>,
     table: Arc<TableBox>,
-    turn: u32,
 }
 
 pub struct Engine {
@@ -71,13 +74,32 @@ pub struct Engine {
     scene: Option<Arc<Scene>>,
     /// Definitions the cached results were made with.
     sheets: Option<[Arc<Sheet>; 3]>,
-    paras: HashMap<(NodeId, i32), ParaEntry>,
-    tables: HashMap<NodeId, Vec<TableEntry>>,
-    turn: u32,
+    paras: FxHashMap<(NodeId, i32), ParaEntry>,
+    tables: IdMap<Vec<TableEntry>>,
+    /// How many paragraphs to remember before looking which ones are gone.
+    keep: usize,
     /// Set when something laid out shows a page number.
-    paged: bool,
+    pub(crate) paged: bool,
+    /// What the last layout was made from.
+    pub(crate) past: Option<Past>,
     /// Paragraphs shaped since the last start, to tell how much work was saved.
     pub shaped: usize,
+}
+
+/// The notes a paragraph refers to, and whether they are numbered. A mark of the writer's own
+/// follows as text and takes no number.
+pub(crate) fn notes_in(p: &Para) -> impl Iterator<Item = (NoteRef, bool)> {
+    p.runs.iter().filter_map(|r| {
+        let o = r.obj.as_ref()?;
+        let endnote = match o.name() {
+            "w:footnoteReference" => false,
+            "w:endnoteReference" => true,
+            _ => return None,
+        };
+        let el = o.el()?;
+        let own = el.attr("w:customMarkFollows").is_some_and(|v| !matches!(v, "0" | "false"));
+        Some((NoteRef { endnote, id: el.attr("w:id").unwrap_or("").into() }, !own))
+    })
 }
 
 /// Numbers all notes in the order in which the text refers to them.
@@ -91,22 +113,14 @@ fn number_notes(snap: &Snapshot) -> (HashMap<NoteRef, String>, Vec<NoteRef>) {
     let (foot, end) = (style("footnotePr", "decimal"), style("endnotePr", "lowerRoman"));
     let (mut f, mut e) = (foot.1, end.1);
     for p in snap.body().paras() {
-        for o in p.runs.iter().filter_map(|r| r.obj.as_ref()) {
-            let endnote = match o.name() {
-                "w:footnoteReference" => false,
-                "w:endnoteReference" => true,
-                _ => continue,
-            };
-            let Some(el) = o.el() else { continue };
-            let note = NoteRef { endnote, id: el.attr("w:id").unwrap_or("").into() };
-            if endnote {
+        for (note, numbered) in notes_in(p) {
+            if note.endnote {
                 ends.push(note.clone());
             }
-            // A mark of the writer's own follows as text and takes no number.
-            if el.attr("w:customMarkFollows").is_some_and(|v| !matches!(v, "0" | "false")) {
+            if !numbered {
                 continue;
             }
-            let (n, format) = if endnote { (&mut e, &end.0) } else { (&mut f, &foot.0) };
+            let (n, format) = if note.endnote { (&mut e, &end.0) } else { (&mut f, &foot.0) };
             marks.insert(note, number(*n, format));
             *n += 1;
         }
@@ -116,7 +130,7 @@ fn number_notes(snap: &Snapshot) -> (HashMap<NoteRef, String>, Vec<NoteRef>) {
 
 impl Scene {
     pub fn new(snap: &Arc<Snapshot>, formats: Arc<Formats>) -> Scene {
-        let mut labels = HashMap::new();
+        let mut labels = IdMap::default();
         for s in &snap.stories {
             labels.extend(formats.labels(s));
         }
@@ -152,10 +166,11 @@ impl Engine {
             fonts,
             scene: None,
             sheets: None,
-            paras: HashMap::new(),
-            tables: HashMap::new(),
-            turn: 0,
+            paras: FxHashMap::default(),
+            tables: IdMap::default(),
             paged: false,
+            past: None,
+            keep: 0,
             shaped: 0,
         }
     }
@@ -166,7 +181,6 @@ impl Engine {
 
     /// Gets ready for a new version of the document.
     pub(crate) fn start(&mut self, snap: &Arc<Snapshot>) -> Arc<Scene> {
-        self.turn = self.turn.wrapping_add(1);
         self.shaped = 0;
         let sheets = [snap.styles.clone(), snap.numbering.clone(), snap.settings.clone()];
         let same = self.sheets.as_ref().is_some_and(|s| s.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b)));
@@ -175,6 +189,7 @@ impl Engine {
             _ => {
                 self.paras.clear();
                 self.tables.clear();
+                self.past = None;
                 Arc::new(Formats::new(snap))
             }
         };
@@ -184,19 +199,22 @@ impl Engine {
         scene
     }
 
-    /// Forgets what has not been used for a while. Paragraphs in a table that is taken over as a
-    /// whole are not looked at, so they are kept for some time.
-    pub(crate) fn finish(&mut self) {
-        let turn = self.turn;
-        if !turn.is_multiple_of(64) {
-            return;
+    /// Keeps a finished layout for the next one, and forgets paragraphs that have been deleted.
+    pub(crate) fn finish(&mut self, past: Past) {
+        if self.paras.len() + self.tables.len() > self.keep {
+            fn add(b: &Block, live: &mut HashSet<NodeId>) {
+                live.insert(b.id());
+                if let Block::Group(g) = b {
+                    g.kids.iter().for_each(|k| add(k, live));
+                }
+            }
+            let mut live = HashSet::new();
+            past.scene.snap.stories.iter().flat_map(|s| &s.blocks).for_each(|b| add(b, &mut live));
+            self.paras.retain(|(id, _), _| live.contains(id));
+            self.tables.retain(|id, _| live.contains(id));
+            self.keep = 2 * (self.paras.len() + self.tables.len()) + 1000;
         }
-        let used = |t: u32| turn.wrapping_sub(t) < 256;
-        self.paras.retain(|_, e| used(e.turn));
-        self.tables.retain(|_, v| {
-            v.retain(|e| used(e.turn));
-            !v.is_empty()
-        });
+        self.past = Some(past);
     }
 
     pub(crate) fn shaped(&mut self, p: &Arc<Para>, at: &Setting) -> (Arc<ParaFormat>, Arc<Shaped>) {
@@ -221,7 +239,6 @@ impl Engine {
                 && same_cell(e.cell.as_ref(), at.cell)
                 && marks().eq(e.marks.iter().map(Option::as_ref))
             {
-                e.turn = self.turn;
                 self.paged |= e.values.is_some();
                 return key;
             }
@@ -253,7 +270,6 @@ impl Engine {
             format,
             shaped,
             boxes: vec![],
-            turn: self.turn,
         };
         self.paras.insert(key, entry);
         key
@@ -300,7 +316,6 @@ impl Engine {
                 && e.labels.iter().all(|(id, l)| scene.labels.get(id) == Some(l))
                 && e.marks.iter().all(|(n, m)| scene.marks.get(n) == Some(m))
         })?;
-        found.turn = self.turn;
         self.paged |= found.values.is_some();
         Some(found.table.clone())
     }
@@ -330,10 +345,10 @@ impl Engine {
             values: paged.then(|| at.values.clone()),
             own_mark: at.own_mark.map(str::to_string),
             table: table.clone(),
-            turn: self.turn,
         };
         let list = self.tables.entry(t.id).or_default();
-        list.retain(|e| Arc::ptr_eq(&e.group, t));
+        let page = at.values.page;
+        list.retain(|e| Arc::ptr_eq(&e.group, t) && e.values.as_ref().is_none_or(|v| v.page != page));
         if list.len() >= 6 && !paged {
             list.remove(0);
         }

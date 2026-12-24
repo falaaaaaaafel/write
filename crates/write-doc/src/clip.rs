@@ -1,0 +1,515 @@
+//! Copying a piece of a document, and pasting it there or in another document.
+use crate::{
+    Document, Editor, Pos, Result, Selection, Snapshot,
+    edit::deletable,
+    model::*,
+    package::Package,
+    store::{self, Item},
+    xml::{El, Node, Parsed, declared, namespace, parse_fragment},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
+
+/// A piece of a document. It keeps what it needs from there: styles, lists, pictures and links.
+#[derive(Clone)]
+pub struct Clip {
+    blocks: Vec<Block>,
+    /// The last paragraph came without its end, so it joins the text it is pasted into.
+    open: bool,
+    text: String,
+    from: Arc<Snapshot>,
+    package: Package,
+    part: String,
+    /// Names declared where it came from.
+    names: Vec<(String, String)>,
+}
+
+impl Clip {
+    /// The same as plain text: paragraphs on lines of their own, cells separated by tabs.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl Document {
+    /// Takes a copy of what is selected. `None` when that is nothing.
+    pub fn copy(&self, selection: Selection) -> Option<Clip> {
+        let snap = self.snapshot();
+        let (from, to) = snap.ordered(selection)?;
+        let part = self.part_of(from.para)?;
+        let mut blocks = cut(&snap.story(&part)?.blocks, Some(from), Some(to));
+        // A selection that runs to the start of a paragraph takes nothing from that one.
+        let mark_only = to.at == 0 && from.para != to.para;
+        if mark_only && matches!(blocks.last(), Some(Block::Para(p)) if p.is_empty()) {
+            blocks.pop();
+        }
+        let open = !mark_only && matches!(blocks.last(), Some(Block::Para(_)));
+        if blocks.is_empty() || (open && blocks.len() == 1 && from == to) {
+            return None;
+        }
+        let mut text = String::new();
+        plain(&blocks, &mut text);
+        if open {
+            text.pop();
+        }
+        let names = self.head_of(from.para).map(declared).unwrap_or_default();
+        Some(Clip { blocks, open, text, from: snap.clone(), package: self.package.clone(), part, names })
+    }
+}
+
+fn plain(blocks: &[Block], out: &mut String) {
+    for b in blocks {
+        match b {
+            Block::Para(p) => {
+                out.push_str(&p.plain());
+                out.push('\n');
+            }
+            Block::Group(g) if g.kind == GroupKind::Row => {
+                for (i, c) in g.parts(GroupKind::Cell).into_iter().enumerate() {
+                    if i > 0 {
+                        out.push('\t');
+                    }
+                    let mut cell = String::new();
+                    plain(&c.kids, &mut cell);
+                    out.push_str(cell.trim_end_matches('\n'));
+                }
+                out.push('\n');
+            }
+            Block::Group(g) => plain(&g.kids, out),
+            Block::Raw(_) | Block::Section(_) => {}
+        }
+    }
+}
+
+fn holds(b: &Block, id: NodeId) -> bool {
+    let mut found = false;
+    b.each_para(&mut |p| found |= p.id == id);
+    found
+}
+
+/// The content between two places. An end that is not given lies outside `blocks`.
+fn cut(blocks: &[Block], from: Option<Pos>, to: Option<Pos>) -> Vec<Block> {
+    let place = |p: Option<Pos>, or: usize| p.map_or(Some(or), |p| blocks.iter().position(|b| holds(b, p.para)));
+    let (Some(i), Some(j)) = (place(from, 0), place(to, blocks.len().saturating_sub(1))) else { return vec![] };
+    let mut out = Vec::new();
+    for (k, b) in blocks.iter().enumerate().take(j + 1).skip(i) {
+        let (from, to) = (from.filter(|_| k == i), to.filter(|_| k == j));
+        match b {
+            Block::Para(p) => {
+                let range = from.map_or(0, |f| f.at)..to.map_or(p.len(), |t| t.at.min(p.len()));
+                // The end of a section is part of the paragraph's end.
+                let props = if to.is_some() { p.props.with("sectPr", None) } else { p.props.clone() };
+                out.push(Block::Para(Arc::new(part_of(p, range, props))));
+            }
+            Block::Section(_) => {}
+            Block::Raw(_) => out.push(b.clone()),
+            Block::Group(g) if from.is_none() && to.is_none() => out.push(Block::Group(whole(g))),
+            // Both ends in the same table row, cell or note: what is around them stays behind.
+            Block::Group(g) => {
+                let ends = |p: Option<Pos>| p.and_then(|p| g.kids.iter().position(|k| holds(k, p.para)));
+                let (a, z) = (ends(from), ends(to));
+                let inside = a.is_some() && a == z;
+                let table = matches!(g.kind, GroupKind::Table | GroupKind::Row);
+                if !table || inside {
+                    out.extend(cut(&g.kids, from, to));
+                } else {
+                    // Of a table that is partly selected, whole rows go along.
+                    let kids = &g.kids[a.unwrap_or(0)..=z.unwrap_or(g.kids.len() - 1)];
+                    let some = Group { kids: kids.to_vec(), ..(**g).clone() };
+                    out.push(Block::Group(whole(&some)));
+                }
+            }
+        }
+    }
+    // Cells alone have no place outside a table.
+    if out.iter().any(|b| matches!(b, Block::Group(g) if g.kind == GroupKind::Cell)) {
+        out = vec![table_of(vec![row_of(out)])];
+    } else if out.iter().any(|b| matches!(b, Block::Group(g) if g.kind == GroupKind::Row)) {
+        out = vec![table_of(out)];
+    }
+    out
+}
+
+fn row_of(cells: Vec<Block>) -> Block {
+    group(GroupKind::Row, String::new(), cells)
+}
+fn table_of(rows: Vec<Block>) -> Block {
+    group(GroupKind::Table, "<w:tblGrid/>".into(), rows)
+}
+fn group(kind: GroupKind, shell: String, kids: Vec<Block>) -> Block {
+    let (id, attrs, props, tail) = (NodeId::NONE, String::new(), Props::default(), String::new());
+    Block::Group(Arc::new(Group { id, kind, attrs, props, shell, tail, kids }))
+}
+
+/// A copy without the marks that tell one place in a file from another.
+fn whole(g: &Group) -> Arc<Group> {
+    let kids = g
+        .kids
+        .iter()
+        .filter(|k| !matches!(k, Block::Section(_)))
+        .map(|k| match k {
+            Block::Para(p) => Block::Para(Arc::new(part_of(p, 0..p.len(), p.props.clone()))),
+            Block::Group(g) => Block::Group(whole(g)),
+            other => other.clone(),
+        })
+        .collect();
+    Arc::new(Group { attrs: String::new(), kids, ..g.clone() })
+}
+
+/// A part of a paragraph. Halves of links, fields and the like are left out.
+fn part_of(p: &Para, range: Range<usize>, props: Props) -> Para {
+    let items = store::items_of(p, 0);
+    let mut out = Para { id: NodeId::NONE, attrs: String::new(), props, text: String::new(), runs: vec![] };
+    for i in deletable(p, range).into_iter().flat_map(|r| &items[r]) {
+        out.text.push(i.ch);
+        match out.runs.last_mut() {
+            Some(r) if r.obj.is_none() && i.obj.is_none() && r.props == i.props => r.len += 1,
+            _ => out.runs.push(Run { len: 1, props: i.props.clone(), obj: i.obj.clone() }),
+        }
+    }
+    out
+}
+
+impl Editor<'_> {
+    /// Puts a copied piece in the text and returns the place after it. Styles that the document has
+    /// already keep the look they have here.
+    pub fn paste(&mut self, at: Pos, clip: &Clip) -> Result<Pos> {
+        let mut graft = Graft::new(self, at.para, clip);
+        let mut kept: Vec<(bool, String)> = Vec::new();
+        for b in &clip.blocks {
+            let mut xml = String::new();
+            store::write_block(b, &|_| None, &mut xml);
+            let mut holder = parse_fragment(&format!("<x>{xml}</x>"))?;
+            graft.fit(&mut holder)?;
+            let text: String = holder.kids.iter().map(node_xml).collect();
+            kept.push((matches!(b, Block::Para(_)), text));
+        }
+        if let ([(true, xml)], true) = (&kept[..], clip.open) {
+            return self.insert_items(at, &items_in(xml)?);
+        }
+
+        let here = self.para(at.para)?;
+        let (left, right) = match () {
+            _ if here.is_empty() || at.at == 0 => (None, at.para),
+            _ => (Some(at.para), self.split(at)?.para),
+        };
+        let all: String = kept.iter().map(|(_, x)| x.as_str()).collect();
+        let new = self.insert_xml(right, false, &all)?;
+        if let (Some(left), Some((true, _)), Some(first)) = (left, kept.first(), new.first()) {
+            self.join(left, *first)?;
+        }
+        if let (true, Some((true, _)), Some(last)) = (clip.open, kept.last(), new.last()) {
+            let end = self.para(*last)?;
+            let items = store::items_of(&end, 0);
+            if self.para(right)?.is_empty() {
+                let sect = self.para(right)?.props.get("sectPr").map(str::to_string);
+                self.set_props(right, &end.props.with("sectPr", sect.as_deref()))?;
+            }
+            self.insert_items(Pos { para: right, at: 0 }, &items)?;
+            self.remove(*last)?;
+            return Ok(Pos { para: right, at: items.len() });
+        }
+        Ok(Pos { para: right, at: 0 })
+    }
+}
+
+fn node_xml(n: &Node) -> String {
+    let mut out = String::new();
+    match n {
+        Node::El(e) => e.write(&mut out),
+        Node::Text(t) => crate::xml::escape_text(t, &mut out),
+    }
+    out
+}
+
+/// The content of a paragraph given as XML.
+fn items_in(xml: &str) -> Result<Vec<Item>> {
+    let source: Arc<str> = xml.into();
+    let src = Parsed { root: parse_fragment(&source)?, source };
+    Ok(store::read_items(&src.root, &src))
+}
+
+/// Makes a copied piece fit the document it goes to.
+struct Graft<'a, 'b> {
+    to: &'a mut Editor<'b>,
+    clip: &'a Clip,
+    near: NodeId,
+    here: Arc<Snapshot>,
+    /// New names for what goes by another name here. `None` means that it has no place here.
+    styles: HashMap<String, String>,
+    lists: HashMap<String, String>,
+    links: HashMap<String, Option<String>>,
+    parts: HashMap<String, String>,
+    /// Bookmarks by the number they had, with their new number.
+    marks: HashMap<String, Option<u64>>,
+    next_mark: u64,
+    /// Bookmark names, comments and notes that the document uses already.
+    taken: HashSet<(&'static str, String)>,
+}
+
+/// The number after `prefix` in the keys of a sheet, one higher than any there is.
+fn free_number(keys: impl Iterator<Item = String>) -> i64 {
+    keys.filter_map(|k| k.split(':').nth(1)?.trim_end_matches('+').parse::<i64>().ok()).max().unwrap_or(0) + 1
+}
+
+impl<'a, 'b> Graft<'a, 'b> {
+    fn new(to: &'a mut Editor<'b>, near: NodeId, clip: &'a Clip) -> Self {
+        let here = to.snapshot().clone();
+        let (mut taken, mut next_mark) = (HashSet::new(), 0);
+        for p in here.stories.iter().flat_map(|s| s.paras()) {
+            for o in p.runs.iter().filter_map(|r| r.obj.as_ref()) {
+                let kind = match o.name() {
+                    "w:bookmarkStart" => "w:bookmarkStart",
+                    "w:commentReference" => "w:commentReference",
+                    "w:footnoteReference" => "w:footnoteReference",
+                    "w:endnoteReference" => "w:endnoteReference",
+                    _ => continue,
+                };
+                let Some(e) = o.el() else { continue };
+                let id = e.attr("w:id").unwrap_or_default().to_string();
+                if kind == "w:bookmarkStart" {
+                    next_mark = next_mark.max(id.parse().unwrap_or(0) + 1);
+                    taken.insert((kind, e.attr("w:name").unwrap_or_default().to_string()));
+                } else {
+                    taken.insert((kind, id));
+                }
+            }
+        }
+        Graft {
+            to,
+            clip,
+            near,
+            here,
+            styles: HashMap::new(),
+            lists: HashMap::new(),
+            links: HashMap::new(),
+            parts: HashMap::new(),
+            marks: HashMap::new(),
+            next_mark,
+            taken,
+        }
+    }
+
+    /// Adapts everything in `e`, and takes out what cannot come along.
+    fn fit(&mut self, e: &mut El) -> Result<()> {
+        let mut kids = Vec::with_capacity(e.kids.len());
+        for mut k in std::mem::take(&mut e.kids) {
+            if let Node::El(k) = &mut k {
+                if !self.keep(k)? {
+                    continue;
+                }
+                self.fit(k)?;
+            }
+            kids.push(k);
+        }
+        e.kids = kids;
+        Ok(())
+    }
+
+    fn keep(&mut self, e: &mut El) -> Result<bool> {
+        match e.name.as_str() {
+            "w:pStyle" | "w:rStyle" | "w:tblStyle" => {
+                if let Some(id) = e.val().map(str::to_string) {
+                    e.set("w:val", self.style(&id)?);
+                }
+            }
+            "w:numId" => {
+                if let Some(id) = e.val().map(str::to_string) {
+                    e.set("w:val", self.list(&id)?);
+                }
+            }
+            "w:bookmarkStart" => {
+                let (id, name) = (e.attr("w:id").unwrap_or_default(), e.attr("w:name").unwrap_or_default());
+                let new = self.taken.insert(("w:bookmarkStart", name.into())).then(|| {
+                    self.next_mark += 1;
+                    self.next_mark - 1
+                });
+                self.marks.insert(id.into(), new);
+                let Some(new) = new else { return Ok(false) };
+                e.set("w:id", new);
+            }
+            "w:bookmarkEnd" => {
+                let Some(Some(new)) = self.marks.get(e.attr("w:id").unwrap_or_default()) else { return Ok(false) };
+                e.set("w:id", new);
+            }
+            // A note or comment exists once. It can be moved, but not be in two places.
+            name @ ("w:commentReference"
+            | "w:commentRangeStart"
+            | "w:commentRangeEnd"
+            | "w:footnoteReference"
+            | "w:endnoteReference") => {
+                let (kind, part) = match name {
+                    "w:footnoteReference" => ("w:footnoteReference", "footnotes"),
+                    "w:endnoteReference" => ("w:endnoteReference", "endnotes"),
+                    _ => ("w:commentReference", "comments"),
+                };
+                let id = e.attr("w:id").unwrap_or_default();
+                if self.taken.contains(&(kind, id.to_string())) || !self.same_note(part, id) {
+                    return Ok(false);
+                }
+            }
+            _ => {}
+        }
+        // Names that this program has no fixed meaning for bring their declaration along.
+        let names = std::iter::once(&e.name).chain(e.attrs.iter().map(|(k, _)| k));
+        let foreign: HashSet<String> = names
+            .filter_map(|n| n.split_once(':').map(|(p, _)| p.to_string()))
+            .filter(|p| p != "xmlns" && namespace(p).is_none())
+            .collect();
+        for p in foreign {
+            let key = format!("xmlns:{p}");
+            if let (None, Some((_, uri))) = (e.attr(&key), self.clip.names.iter().find(|(n, _)| *n == p)) {
+                let uri = uri.clone();
+                e.set(&key, uri);
+            }
+        }
+        for i in (0..e.attrs.len()).rev() {
+            if !e.attrs[i].0.starts_with("r:") || e.attrs[i].1.is_empty() {
+                continue;
+            }
+            match self.link(&e.attrs[i].1.clone())? {
+                Some(id) => e.attrs[i].1 = id,
+                None if e.name.ends_with("Reference") => return Ok(false),
+                None => drop(e.attrs.remove(i)),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether both documents hold the same note under this number.
+    fn same_note(&self, part: &str, id: &str) -> bool {
+        let find = |s: &Snapshot| -> Option<String> {
+            let story = s.stories.iter().find(|s| s.part.rsplit('/').next().is_some_and(|n| n.starts_with(part)))?;
+            story.blocks.iter().find_map(|b| match b {
+                Block::Group(g) if g.attr("w:id").as_deref() == Some(id) => {
+                    let mut text = String::new();
+                    plain(&g.kids, &mut text);
+                    Some(text)
+                }
+                _ => None,
+            })
+        };
+        find(&self.here).is_some_and(|t| Some(t) == find(&self.clip.from))
+    }
+
+    /// The style to use here for one of there, brought over if there is none.
+    fn style(&mut self, id: &str) -> Result<String> {
+        if let Some(s) = self.styles.get(id) {
+            return Ok(s.clone());
+        }
+        let key = format!("style:{id}");
+        let theirs = self.clip.from.styles.get(&key);
+        let name = |e: &El| e.get("w:name").and_then(El::val).map(str::to_lowercase);
+        let wanted = theirs.as_ref().and_then(name);
+        let ours = self.here.styles.get(&key);
+        // The same style may go by another id, since those can depend on the language.
+        let alike = |k: &str| -> Option<String> {
+            let e = self.here.styles.get(k).filter(|e| e.name == "w:style" && name(e) == wanted)?;
+            e.attr("w:styleId").map(str::to_string)
+        };
+        let known = match (&theirs, ours) {
+            (None, _) => Some(id.to_string()),
+            (Some(_), Some(o)) if name(&o) == wanted => Some(id.to_string()),
+            _ if wanted.is_some() => self.here.styles.keys().find_map(alike),
+            _ => None,
+        };
+        if let Some(k) = known {
+            self.styles.insert(id.into(), k.clone());
+            return Ok(k);
+        }
+        let mut new = theirs.expect("checked above");
+        let mut free = id.to_string();
+        while self.here.styles.get(&format!("style:{free}")).is_some() {
+            free.push('0');
+        }
+        self.styles.insert(id.into(), free.clone());
+        new.set("w:styleId", &free);
+        new.unset("w:default");
+        for k in ["w:basedOn", "w:next", "w:link"] {
+            let Some(v) = new.get(k).and_then(El::val).map(str::to_string) else { continue };
+            let v = self.style(&v)?;
+            new.get_mut(k).expect("found just now").set("w:val", v);
+        }
+        self.fit(&mut new)?;
+        self.to.define("styles", &format!("style:{free}"), Some(&new.to_string()))?;
+        Ok(free)
+    }
+
+    /// The list to use here for one of there. Copies within a document go on counting in the same one.
+    fn list(&mut self, id: &str) -> Result<String> {
+        if let Some(l) = self.lists.get(id) {
+            return Ok(l.clone());
+        }
+        let find = |s: &Snapshot, id: &str| -> Option<(El, El)> {
+            let num = s.numbering.get(&format!("num:{id}"))?;
+            let kind = num.get("w:abstractNumId")?.val()?.to_string();
+            Some((num, s.numbering.get(&format!("abstractNum:{kind}"))?))
+        };
+        let theirs = find(&self.clip.from, id);
+        let Some((mut num, mut kind)) = theirs.filter(|t| find(&self.here, id).as_ref() != Some(t)) else {
+            self.lists.insert(id.into(), id.into());
+            return Ok(id.into());
+        };
+        // The same list may be here from an earlier time, under another number. Two lists that only
+        // look alike must not become one, so each is taken once.
+        let bare = |(num, kind): &(El, El)| {
+            let (mut num, mut kind) = (num.clone(), kind.clone());
+            num.unset("w:numId");
+            num.kids.retain(|k| !matches!(k, Node::El(e) if e.name == "w:abstractNumId"));
+            kind.unset("w:abstractNumId");
+            (num, kind)
+        };
+        let mut fitted = kind.clone();
+        self.fit(&mut fitted)?;
+        let wanted = bare(&(num.clone(), fitted));
+        let known =
+            self.here.numbering.keys().filter_map(|k| k.strip_prefix("num:")).find(|n| {
+                !self.lists.values().any(|l| l == n) && find(&self.here, n).is_some_and(|o| bare(&o) == wanted)
+            });
+        if let Some(n) = known.map(str::to_string) {
+            self.lists.insert(id.into(), n.clone());
+            return Ok(n);
+        }
+        let taken = self.lists.len() as i64;
+        let free = |what: &str| {
+            let prefix = format!("{what}:");
+            free_number(self.here.numbering.keys().filter(|k| k.starts_with(&prefix)).map(str::to_string)) + taken
+        };
+        let (new, new_kind) = (free("num").to_string(), free("abstractNum").to_string());
+        self.lists.insert(id.into(), new.clone());
+        kind.set("w:abstractNumId", &new_kind);
+        num.set("w:numId", &new);
+        num.get_mut("w:abstractNumId").expect("found just now").set("w:val", &new_kind);
+        self.fit(&mut kind)?;
+        self.to.define("numbering", &format!("abstractNum:{new_kind}"), Some(&kind.to_string()))?;
+        self.to.define("numbering", &format!("num:{new}"), Some(&num.to_string()))?;
+        Ok(new)
+    }
+
+    /// The id here for a link of there, with what it leads to.
+    fn link(&mut self, id: &str) -> Result<Option<String>> {
+        if let Some(l) = self.links.get(id) {
+            return Ok(l.clone());
+        }
+        let new = match self.clip.from.rel(&self.clip.part, id).cloned() {
+            Some(rel) if rel.external => Some(self.to.link_part(self.near, &rel.kind, &rel.target, true)?),
+            // Headers belong to the pages of a document and not to a piece of its text.
+            Some(rel) if matches!(rel.kind.as_str(), "header" | "footer") => {
+                let same = self.here.rel(&self.clip.part, id) == Some(&rel)
+                    && self.here.story(&rel.target).map(|s| &s.blocks)
+                        == self.clip.from.story(&rel.target).map(|s| &s.blocks);
+                same.then(|| id.to_string())
+            }
+            Some(rel) if self.clip.package.get(&rel.target).is_some() => {
+                let name = self.to.adopt(&self.clip.package, &rel.target, &mut self.parts)?;
+                Some(self.to.link_part(self.near, &rel.kind, &name, false)?)
+            }
+            _ => None,
+        };
+        self.links.insert(id.into(), new.clone());
+        Ok(new)
+    }
+}

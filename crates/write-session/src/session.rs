@@ -1,8 +1,9 @@
+use crate::file::{Saved, Saving, Stamp};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use write_doc::{Document, Paper, Snapshot};
+use write_doc::{Document, Draft, Paper, Pos, Selection, Snapshot, model::*};
 use write_layout::{Engine, Layout, fonts::Fonts};
 
 /// Why a document could not be opened or saved, in words for the user.
@@ -16,15 +17,48 @@ pub enum Error {
     Unreadable(String, std::io::Error),
     #[error("“{0}” could not be opened. {1}")]
     Damaged(String, write_doc::Error),
+    #[error("“{0}” was changed by another program since it was opened here.")]
+    Changed(String),
+    #[error("“{0}” could not be saved: {1}")]
+    NotSaved(String, std::io::Error),
+    #[error("{0}")]
+    Edit(write_doc::Error),
 }
 
 pub struct Session {
-    doc: Document,
+    pub(crate) doc: Document,
     engine: Engine,
-    layout: Arc<Layout>,
+    pub(crate) layout: Arc<Layout>,
     path: Option<PathBuf>,
+    /// What to call a document that has no file.
+    title: String,
+    /// The file as it was when it was last read or written here.
+    stamp: Option<Stamp>,
+    /// What is in the file. `None` when that is not what was opened.
+    kept: Option<Arc<Snapshot>>,
+    words: usize,
+    counted: Arc<Snapshot>,
+
+    pub(crate) selection: Selection,
+    /// The caret is at the end of a wrapped line and not at the start of the next.
+    pub(crate) at_end: bool,
+    /// How far from the left the caret wants to be while it goes up and down.
+    pub(crate) goal: Option<f32>,
+    /// What the mouse took hold of when its button went down.
+    pub(crate) grab: Option<(crate::Unit, (Pos, Pos))>,
+    pub(crate) composed: Option<(Pos, Pos)>,
+    /// Characters typed since the last step for undo began.
+    pub(crate) typed: usize,
+    pub(crate) was_space: bool,
+    pub(crate) last: crate::typing::Step,
 }
 
+/// Words in some blocks. Counts like Word: what stands between spaces is a word.
+fn words(blocks: &[Block]) -> usize {
+    let mut n = 0;
+    blocks.iter().for_each(|b| b.each_para(&mut |p| n += p.plain().split_whitespace().count()));
+    n
+}
 /// The name of a file without its folder.
 pub fn session_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -47,10 +81,95 @@ impl Session {
         Self::start(Document::new(paper), fonts, None)
     }
 
+    /// A copy that was left behind when Write stopped all of a sudden. It has no file of its own yet.
+    pub fn recover(lost: &crate::Lost, fonts: Fonts) -> Result<Session, Error> {
+        let mut s = Self::open(&lost.copy, fonts)?;
+        (s.path, s.stamp, s.kept) = (None, None, None);
+        s.title = lost.name.clone();
+        Ok(s)
+    }
+
+    /// A document that has no file yet.
+    pub fn of(doc: Document, fonts: Fonts) -> Session {
+        Self::start(doc, fonts, None)
+    }
+
     fn start(doc: Document, fonts: Fonts, path: Option<PathBuf>) -> Session {
         let mut engine = Engine::new(fonts);
-        let layout = Arc::new(engine.layout(doc.snapshot(), None));
-        Session { doc, engine, layout, path }
+        let layout = Arc::new(engine.layout(doc.snapshot()));
+        let snapshot = doc.snapshot().clone();
+        let nowhere = Selection::caret(Pos { para: NodeId::NONE, at: 0 });
+        let mut s = Session {
+            doc,
+            engine,
+            layout,
+            stamp: path.as_deref().and_then(Stamp::of),
+            path,
+            title: "Untitled".into(),
+            kept: Some(snapshot.clone()),
+            words: words(&snapshot.body().blocks),
+            counted: snapshot,
+            selection: nowhere,
+            at_end: false,
+            goal: None,
+            grab: None,
+            composed: None,
+            typed: 0,
+            was_space: false,
+            last: crate::typing::Step::Other,
+        };
+        s.go_home();
+        s
+    }
+
+    /// Puts the caret at the start of the text.
+    pub(crate) fn go_home(&mut self) {
+        let paras = self.snapshot().body().paras();
+        let first = paras.iter().find(|p| self.layout.shown(p.id).is_some()).or(paras.first()).map(|p| p.id);
+        if let Some(para) = first {
+            let at = self.snap(Pos { para, at: 0 });
+            self.stand(at, at, false);
+        }
+    }
+
+    /// Lays out the document as it is now.
+    pub(crate) fn update(&mut self) {
+        if Arc::ptr_eq(self.doc.snapshot(), &self.counted) {
+            return;
+        }
+        self.layout = Arc::new(self.engine.layout(self.doc.snapshot()));
+        // Only what changed is counted again.
+        let (old, new) = (&self.counted.body().blocks, &self.doc.snapshot().body().blocks);
+        let head = old.iter().zip(new).take_while(|(a, b)| a.same(b)).count();
+        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
+        self.words = self.words + words(&new[head..new.len() - tail]) - words(&old[head..old.len() - tail]);
+        self.counted = self.doc.snapshot().clone();
+    }
+
+    /// Whether there is anything that is not in the file.
+    pub fn modified(&self) -> bool {
+        self.kept.as_ref().is_none_or(|k| !k.same(self.snapshot()))
+    }
+
+    /// The document as it is now, for a copy elsewhere.
+    pub fn draft(&self) -> Draft {
+        self.doc.draft()
+    }
+
+    /// Prepares to save under a name, or without one in the same file. `None` when there is no file.
+    /// With `force`, what another program wrote there since is replaced too.
+    pub fn save(&mut self, to: Option<PathBuf>, force: bool) -> Option<Saving> {
+        // Undo leads back to what is in the file, and not past it.
+        self.doc.break_typing();
+        let other = to.as_ref().is_some_and(|t| self.path.as_ref() != Some(t));
+        let path = to.or_else(|| self.path.clone())?;
+        // The user chose another file knowingly.
+        Some(Saving { draft: self.draft(), path, over: self.stamp.filter(|_| !force && !other) })
+    }
+
+    /// Takes note of a save.
+    pub fn saved(&mut self, s: Saved) {
+        (self.path, self.stamp, self.kept) = (Some(s.path), s.stamp, Some(s.snapshot));
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -59,7 +178,7 @@ impl Session {
 
     /// What to call the document in the window.
     pub fn name(&self) -> String {
-        self.path.as_deref().map_or_else(|| "Untitled".into(), session_name)
+        self.path.as_deref().map_or_else(|| self.title.clone(), session_name)
     }
 
     pub fn snapshot(&self) -> &Arc<Snapshot> {
@@ -79,8 +198,17 @@ impl Session {
         self.doc.package().get(part).cloned()
     }
 
-    /// Words in the text. Counts like Word: what stands between spaces is a word.
+    /// Words in the text.
     pub fn words(&self) -> usize {
-        self.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum()
+        self.words
+    }
+
+    /// Words in what is selected.
+    pub fn words_selected(&self) -> usize {
+        let in_part = |(id, r): (NodeId, std::ops::Range<u32>)| {
+            let p = self.snapshot().para(id)?;
+            Some(p.plain_in(r.start as usize..r.end as usize).split_whitespace().count())
+        };
+        self.selected().into_iter().filter_map(in_part).sum()
     }
 }

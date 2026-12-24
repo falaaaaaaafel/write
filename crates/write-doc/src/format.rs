@@ -4,7 +4,7 @@
 //! Rule numbers such as ST-05 refer to `docs/riset/03-aturan-tata-letak-word.md`.
 use crate::{
     document::Snapshot,
-    model::{Group, GroupKind, NodeId, Para, Props, Story, key_of},
+    model::{Group, GroupKind, IdMap, Para, Props, Story, key_of},
     numbering::{Label, Numbering},
     theme::Theme,
     xml::{El, Node},
@@ -1053,11 +1053,14 @@ impl Formats {
     }
 
     /// List numbers and bullets for every paragraph of a story.
-    pub fn labels(&self, story: &Story) -> HashMap<NodeId, Label> {
+    pub fn labels(&self, story: &Story) -> IdMap<Label> {
         let mut counters = self.numbering.counters();
-        let mut out = HashMap::new();
+        let mut out = IdMap::default();
+        // Few paragraphs differ in what decides this, and there can be many of them.
+        let mut known = HashMap::new();
         for p in story.paras() {
-            if let Some(list) = self.list_of(p)
+            let key = (p.props.get("pStyle"), p.props.get("numPr"));
+            if let Some(list) = *known.entry(key).or_insert_with(|| self.list_of(p))
                 && let Some(label) = counters.next(list.0, list.1)
             {
                 out.insert(p.id, label);

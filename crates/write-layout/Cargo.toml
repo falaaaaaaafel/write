@@ -13,6 +13,7 @@ workspace = true
 write-doc = { path = "../write-doc" }
 fontdb = "0.24"
 harfrust = "0.16.2"
+rustc-hash = "2.1"
 skrifa = "0.50"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"

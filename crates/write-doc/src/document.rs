@@ -8,7 +8,10 @@ use crate::{
     theme::Theme,
     xml::{El, parse_fragment, parse_part},
 };
-use loro::{ContainerID, ContainerTrait, LoroDoc, LoroMap, LoroTree, LoroValue, Subscription, TreeID, TreeParentId};
+use loro::{
+    ContainerID, ContainerTrait, Index, LoroDoc, LoroMap, LoroTree, LoroValue, Subscription, TreeExternalDiff, TreeID,
+    TreeParentId, event::Diff,
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -35,6 +38,10 @@ impl Snapshot {
     pub(crate) fn sheets(&self) -> [Arc<Sheet>; 3] {
         [self.styles.clone(), self.numbering.clone(), self.settings.clone()]
     }
+    /// Whether both say the same. Cheap, because what did not change is the same allocation.
+    pub fn same(&self, other: &Snapshot) -> bool {
+        self.sheets() == other.sheets() && self.stories.iter().zip(&other.stories).all(|(a, b)| a.same(b))
+    }
     pub fn story(&self, part: &str) -> Option<&Arc<Story>> {
         self.stories.iter().find(|s| s.part == part)
     }
@@ -51,6 +58,9 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|(k, _)| k.as_str())
+    }
     pub fn get(&self, key: &str) -> Option<El> {
         self.entries.iter().find(|(k, _)| k == key).and_then(|(_, x)| parse_fragment(x).ok())
     }
@@ -64,28 +74,50 @@ struct Frame {
 }
 
 struct StoryStore {
-    frame: Frame,
     tree: LoroTree,
-    /// The part's text as opened, with the place and content of every node in it.
+    file: Arc<StoryFile>,
+}
+
+/// A story as it was in the file.
+struct StoryFile {
+    frame: Frame,
+    /// The part's text, with the place and content of every node in it.
     source: Arc<str>,
-    origin: HashMap<NodeId, (std::ops::Range<usize>, Block)>,
-    /// The top level nodes as opened, in order.
+    origin: IdMap<(std::ops::Range<usize>, Block)>,
+    /// The top level nodes, in order.
     roots: Vec<NodeId>,
 }
 
 struct SheetStore {
-    frame: Frame,
     map: LoroMap,
-    /// Entries as opened, in file order.
+    file: Arc<SheetFile>,
+}
+
+struct SheetFile {
+    frame: Frame,
+    /// Entries in file order.
     origin: Vec<(String, Arc<str>)>,
     /// Whether the package had this part in a form we could read.
     readable: bool,
 }
 
+/// A document at one moment, ready to become a file. Another thread can do that while the
+/// document itself changes further.
+pub struct Draft {
+    package: Package,
+    snapshot: Arc<Snapshot>,
+    stories: Vec<Arc<StoryFile>>,
+    sheets: Vec<Arc<SheetFile>>,
+}
+
+/// What the store reported since the snapshot was made.
 #[derive(Default)]
 struct Changes {
-    nodes: HashSet<ContainerID>,
-    shape: bool,
+    /// Nodes whose text or properties changed.
+    nodes: HashSet<TreeID>,
+    /// Nodes that gained, lost or moved children, and trees where that happened at the top.
+    parents: HashSet<TreeID>,
+    trees: HashSet<ContainerID>,
     sheets: bool,
 }
 
@@ -97,9 +129,7 @@ pub struct Document {
     sheets: Vec<SheetStore>,
     snapshot: Arc<Snapshot>,
     rels: Arc<HashMap<String, Vec<Rel>>>,
-    paras: HashMap<NodeId, Arc<Para>>,
-    /// Which paragraph a text or property container belongs to.
-    owner: HashMap<ContainerID, NodeId>,
+    paras: IdMap<Arc<Para>>,
     ids: Ids,
     changes: Arc<Mutex<Changes>>,
     _subscription: Subscription,
@@ -128,7 +158,7 @@ impl Document {
         for kind in ["header", "footer", "footnotes", "endnotes", "comments"] {
             for r in links.iter().filter(|r| r.kind == kind && !r.external) {
                 // A damaged header must not keep the body from opening. Its part is saved unchanged.
-                if !stories.iter().any(|s: &StoryStore| s.frame.part == r.target)
+                if !stories.iter().any(|s: &StoryStore| s.file.frame.part == r.target)
                     && let Ok(s) = read_story(&package, &store, &r.target, None, stories.len(), &mut ids)
                 {
                     stories.push(s);
@@ -147,12 +177,30 @@ impl Document {
         let subscription = store.subscribe_root(Arc::new(move |e| {
             let mut c = sink.lock().expect("no code panics while holding this lock");
             for d in &e.events {
-                match &d.diff {
-                    loro::event::Diff::Tree(_) => c.shape = true,
-                    _ if d.path.len() == 1 => c.sheets = true,
-                    _ => {
-                        c.nodes.insert(d.target.clone());
+                let node = d.path.iter().rev().find_map(|(_, i)| match i {
+                    Index::Node(at) => Some(*at),
+                    _ => None,
+                });
+                match (&d.diff, node) {
+                    (Diff::Tree(t), _) => {
+                        let mut add = |parent: &TreeParentId| match parent {
+                            TreeParentId::Node(at) => drop(c.parents.insert(*at)),
+                            TreeParentId::Root => drop(c.trees.insert(d.target.clone())),
+                            TreeParentId::Deleted | TreeParentId::Unexist => {}
+                        };
+                        for i in &t.diff {
+                            match &i.action {
+                                TreeExternalDiff::Create { parent, .. } => add(parent),
+                                TreeExternalDiff::Move { parent, old_parent, .. } => {
+                                    add(parent);
+                                    add(old_parent);
+                                }
+                                TreeExternalDiff::Delete { old_parent, .. } => add(old_parent),
+                            }
+                        }
                     }
+                    (_, Some(at)) => drop(c.nodes.insert(at)),
+                    (_, None) => c.sheets = true,
                 }
             }
         }));
@@ -172,18 +220,18 @@ impl Document {
             stories,
             sheets,
             snapshot: Arc::new(empty),
-            paras: HashMap::new(),
-            owner: HashMap::new(),
+            paras: IdMap::default(),
             ids,
             changes,
             _subscription: subscription,
         };
-        doc.rebuild(true, true)?;
+        doc.read_all()?;
         // Remember what every node looked like, to recognise later which ones changed.
         let first = doc.snapshot.clone();
         for (s, snap) in doc.stories.iter_mut().zip(&first.stories) {
+            let file = Arc::get_mut(&mut s.file).expect("nobody else has it yet");
             for b in &snap.blocks {
-                remember(b, &mut s.origin);
+                remember(b, &mut file.origin);
             }
         }
         Ok(doc)
@@ -206,25 +254,25 @@ impl Document {
 
     pub(crate) fn refresh(&mut self) -> Result<()> {
         let c = std::mem::take(&mut *self.changes.lock().expect("no code panics while holding this lock"));
-        let (mut shape, mut touched) = (c.shape, HashSet::new());
-        for id in c.nodes {
-            match self.owner.get(&id) {
-                Some(n) => {
-                    self.paras.remove(n);
-                    touched.insert(*n);
-                }
-                // Tables, page setup, or containers that undo created anew.
-                None => shape = true,
+        let mut touched = HashSet::new();
+        let mut again = c.parents;
+        for at in c.nodes {
+            // Everything but a paragraph is read again together with what is in it.
+            match self.ids.known(at).filter(|id| self.paras.remove(id).is_some()) {
+                Some(id) => drop(touched.insert(id)),
+                None => drop(again.insert(at)),
             }
         }
-        if shape {
-            return self.rebuild(true, c.sheets);
-        }
-        // The usual case while typing: put the new paragraphs in place of the old ones.
+        let shape = !again.is_empty() || !c.trees.is_empty();
         let mut stories = self.snapshot.stories.clone();
+        // The usual case while typing: put the new paragraphs in place of the old ones.
         let mut places = HashSet::new();
         for id in &touched {
             let (story, at) = self.ids.place(*id).ok_or_else(|| Error::Edit("a node is missing".into()))?;
+            if shape {
+                again.insert(at);
+                continue;
+            }
             self.paras.insert(*id, Arc::new(store::read_para(&self.stories[story].tree, at, *id)?));
             places.insert(story);
         }
@@ -233,51 +281,94 @@ impl Document {
                 stories[at] = Arc::new(Story { part: stories[at].part.clone(), blocks });
             }
         }
-        if !touched.is_empty() || c.sheets {
+        if shape {
+            self.read_again(&mut stories, again, &c.trees)?;
+        }
+        if shape || !touched.is_empty() || c.sheets {
             self.publish(stories, c.sheets);
         }
         Ok(())
     }
 
-    fn rebuild(&mut self, shape: bool, sheets: bool) -> Result<()> {
-        if shape {
-            self.owner.clear();
-        }
-        let (paras, owner) = (&mut self.paras, &mut self.owner);
-        let mut stories = Vec::new();
-        for (i, s) in self.stories.iter().enumerate() {
-            let mut fetch = |at: TreeID, id: NodeId| -> Result<Arc<Para>> {
-                if shape {
-                    owner.insert(s.tree.get_meta(at)?.id(), id);
-                    owner.insert(store::text_of(&s.tree, at)?.id(), id);
-                }
-                if let Some(p) = paras.get(&id) {
-                    return Ok(p.clone());
-                }
-                let p = Arc::new(store::read_para(&s.tree, at, id)?);
-                paras.insert(id, p.clone());
-                Ok(p)
-            };
-            let mut blocks = Vec::new();
-            for at in s.tree.children(TreeParentId::Root).unwrap_or_default() {
-                blocks.push(store::read_block(&s.tree, i, at, &mut self.ids, &mut fetch)?);
-            }
-            // Keep what is equal as the same allocation, so that others can tell quickly.
-            if let Some(old) = self.snapshot.stories.get(i) {
-                let known: HashMap<NodeId, &Block> = old.blocks.iter().map(|b| (b.id(), b)).collect();
-                for b in &mut blocks {
-                    if let Some(o) = known.get(&b.id()).filter(|o| **o == b) {
-                        *b = (*o).clone();
+    /// Reads the given nodes again with everything they are in. All else is taken over.
+    fn read_again(
+        &mut self,
+        stories: &mut [Arc<Story>],
+        nodes: HashSet<TreeID>,
+        trees: &HashSet<ContainerID>,
+    ) -> Result<()> {
+        let mut again = HashSet::new();
+        let mut roots: Vec<bool> = self.stories.iter().map(|s| trees.contains(&s.tree.id())).collect();
+        for mut at in nodes {
+            // A node without a name is new, and the one it is in has been reported too.
+            let Some((story, _)) = self.ids.known(at).and_then(|id| self.ids.place(id)) else { continue };
+            while again.insert(at) {
+                match self.stories[story].tree.parent(at) {
+                    Some(TreeParentId::Node(parent)) => at = parent,
+                    Some(TreeParentId::Root) => {
+                        roots[story] = true;
+                        break;
                     }
+                    _ => break,
                 }
             }
-            let story = Story { part: s.frame.part.clone(), blocks };
-            stories.push(match self.snapshot.stories.get(i) {
-                Some(old) if **old == story => old.clone(),
-                _ => Arc::new(story),
-            });
         }
-        self.publish(stories, sheets);
+        for (i, _) in roots.iter().enumerate().filter(|(_, r)| **r) {
+            let old = stories[i].clone();
+            let blocks = self.read_children(i, TreeParentId::Root, &old.blocks, &again)?;
+            if blocks != old.blocks {
+                stories[i] = Arc::new(Story { part: old.part.clone(), blocks });
+            }
+        }
+        Ok(())
+    }
+
+    fn read_children(
+        &mut self,
+        story: usize,
+        parent: TreeParentId,
+        old: &[Block],
+        again: &HashSet<TreeID>,
+    ) -> Result<Vec<Block>> {
+        let known: IdMap<&Block> = old.iter().map(|b| (b.id(), b)).collect();
+        let tree = self.stories[story].tree.clone();
+        let mut out = Vec::with_capacity(old.len() + 1);
+        for at in tree.children(parent).unwrap_or_default() {
+            let was = self.ids.known(at).and_then(|id| known.get(&id).copied());
+            let b = match was {
+                Some(b) if !again.contains(&at) => b.clone(),
+                Some(Block::Group(g)) => {
+                    let kids = self.read_children(story, TreeParentId::Node(at), &g.kids, again)?;
+                    store::read_group(&tree, at, g.id, kids)?
+                }
+                _ => {
+                    let paras = &mut self.paras;
+                    store::read_block(&tree, story, at, &mut self.ids, &mut |at, id| read(paras, &tree, at, id))?
+                }
+            };
+            // What is equal stays the same allocation, so that others can tell quickly.
+            out.push(was.filter(|o| **o == b).cloned().unwrap_or(b));
+        }
+        Ok(out)
+    }
+
+    /// Whether the snapshot says what the store says. Only for tests: it reads everything.
+    #[doc(hidden)]
+    pub fn is_current(&mut self) -> bool {
+        let (was, paras) = (self.snapshot.clone(), std::mem::take(&mut self.paras));
+        let read = self.read_all().is_ok();
+        let now = std::mem::replace(&mut self.snapshot, was);
+        self.paras = paras;
+        read && now.stories == self.snapshot.stories && now.sheets() == self.snapshot.sheets()
+    }
+
+    fn read_all(&mut self) -> Result<()> {
+        let mut stories = Vec::new();
+        for i in 0..self.stories.len() {
+            let blocks = self.read_children(i, TreeParentId::Root, &[], &HashSet::new())?;
+            stories.push(Arc::new(Story { part: self.stories[i].file.frame.part.clone(), blocks }));
+        }
+        self.publish(stories, true);
         Ok(())
     }
 
@@ -313,8 +404,12 @@ impl Document {
         let story = self.ids.place(id).map_or(0, |p| p.0);
         self.ids.name(story, at)
     }
+    /// The start of the part that holds this node, where its names are declared.
+    pub(crate) fn head_of(&self, id: NodeId) -> Option<&str> {
+        self.ids.place(id).map(|(story, _)| self.stories[story].file.frame.head.as_str())
+    }
     pub(crate) fn part_of(&self, id: NodeId) -> Option<String> {
-        self.ids.place(id).map(|(story, _)| self.stories[story].frame.part.clone())
+        self.ids.place(id).map(|(story, _)| self.stories[story].file.frame.part.clone())
     }
 
     /// Changes the document until it reads as `want`.
@@ -350,16 +445,43 @@ impl Document {
 
     /// Writes a `.docx`. Whatever was not edited keeps its original bytes.
     pub fn save(&self) -> Result<Vec<u8>> {
-        self.write(false)
+        self.draft().write(false)
     }
 
     /// Like [`Self::save`], but writes every paragraph anew. Exists to test that nothing is lost.
     pub fn save_rewritten(&self) -> Result<Vec<u8>> {
-        self.write(true)
+        self.draft().write(true)
     }
 
-    fn write(&self, all: bool) -> Result<Vec<u8>> {
-        let mut package = self.package.clone();
+    /// The document as it is now, to be saved elsewhere.
+    pub fn draft(&self) -> Draft {
+        Draft {
+            package: self.package.clone(),
+            snapshot: self.snapshot.clone(),
+            stories: self.stories.iter().map(|s| s.file.clone()).collect(),
+            sheets: self.sheets.iter().map(|s| s.file.clone()).collect(),
+        }
+    }
+}
+
+impl Draft {
+    /// What will be in the file.
+    pub fn snapshot(&self) -> &Arc<Snapshot> {
+        &self.snapshot
+    }
+
+    pub fn save(self) -> Result<Vec<u8>> {
+        self.write(false)
+    }
+
+    /// Writes the kind of file that goes with this extension: `docx`, `docm`, `dotx` or `dotm`.
+    pub fn save_as(mut self, extension: &str) -> Result<Vec<u8>> {
+        self.package.become_kind(extension)?;
+        self.write(false)
+    }
+
+    fn write(self, all: bool) -> Result<Vec<u8>> {
+        let mut package = self.package;
         for (s, now) in self.stories.iter().zip(&self.snapshot.stories) {
             let verbatim = |b: &Block| -> Option<&str> {
                 let (range, was) = s.origin.get(&b.id())?;
@@ -369,30 +491,49 @@ impl Document {
             if same_order && now.blocks.iter().all(|b| verbatim(b).is_some()) {
                 continue;
             }
-            let mut out = s.frame.head.clone();
-            now.blocks.iter().for_each(|b| store::write_block(b, &verbatim, &mut out));
-            out.push_str(&s.frame.tail);
-            package.set(&s.frame.part, out.into_bytes());
+            let mut body = String::with_capacity(s.source.len());
+            now.blocks.iter().for_each(|b| store::write_block(b, &verbatim, &mut body));
+            package.set(&s.frame.part, s.frame.around(&body));
         }
-        for (s, kind) in self.sheets.iter().zip(SHEETS) {
-            let now = s.read().entries;
-            if now == s.origin && !(all && s.readable) {
+        for ((s, now), kind) in self.sheets.iter().zip(self.snapshot.sheets()).zip(SHEETS) {
+            if now.entries == s.origin && !(all && s.readable) {
                 continue;
             }
             if package.get(&s.frame.part).is_none() {
                 let content_type = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
                 package.add_named(&s.frame.part, &content_type, Vec::new())?;
-                package.add_rel(&self.stories[0].frame.part, kind, &s.frame.part, false)?;
+                package.add_rel(&self.snapshot.stories[0].part, kind, &s.frame.part, false)?;
             }
-            let body: String = now.iter().map(|(_, x)| &**x).collect();
-            package.set(&s.frame.part, format!("{}{body}{}", s.frame.head, s.frame.tail).into_bytes());
+            let body: String = now.entries.iter().map(|(_, x)| &**x).collect();
+            package.set(&s.frame.part, s.frame.around(&body));
         }
         package.write()
     }
 }
 
+impl Frame {
+    /// The whole part with this between its tags.
+    fn around(&self, body: &str) -> Vec<u8> {
+        let mut out = crate::xml::declare(&self.head, body);
+        out.reserve(body.len() + self.tail.len());
+        out.push_str(body);
+        out.push_str(&self.tail);
+        out.into_bytes()
+    }
+}
+
+/// A paragraph, from memory if it was read before.
+fn read(paras: &mut IdMap<Arc<Para>>, tree: &LoroTree, at: TreeID, id: NodeId) -> Result<Arc<Para>> {
+    if let Some(p) = paras.get(&id) {
+        return Ok(p.clone());
+    }
+    let p = Arc::new(store::read_para(tree, at, id)?);
+    paras.insert(id, p.clone());
+    Ok(p)
+}
+
 /// A copy of `blocks` with the touched paragraphs replaced, or `None` when none is in here.
-fn replace(blocks: &[Block], touched: &HashSet<NodeId>, paras: &HashMap<NodeId, Arc<Para>>) -> Option<Vec<Block>> {
+fn replace(blocks: &[Block], touched: &HashSet<NodeId>, paras: &IdMap<Arc<Para>>) -> Option<Vec<Block>> {
     let mut out: Option<Vec<Block>> = None;
     for (i, b) in blocks.iter().enumerate() {
         let new = match b {
@@ -409,10 +550,10 @@ fn replace(blocks: &[Block], touched: &HashSet<NodeId>, paras: &HashMap<NodeId, 
 }
 
 fn all_links(package: &Package, stories: &[StoryStore]) -> HashMap<String, Vec<Rel>> {
-    stories.iter().map(|s| (s.frame.part.clone(), package.rels(&s.frame.part))).collect()
+    stories.iter().map(|s| &s.file.frame.part).map(|p| (p.clone(), package.rels(p))).collect()
 }
 
-fn remember(b: &Block, origin: &mut HashMap<NodeId, (std::ops::Range<usize>, Block)>) {
+fn remember(b: &Block, origin: &mut IdMap<(std::ops::Range<usize>, Block)>) {
     if let Some(slot) = origin.get_mut(&b.id()) {
         slot.1 = b.clone();
     }
@@ -446,13 +587,14 @@ fn read_story(
     };
     let tree = store.get_tree(format!("story:{part}"));
     tree.enable_fractional_index(0);
-    let mut origin = HashMap::new();
+    let mut origin = IdMap::default();
     store::import_blocks(&tree, TreeParentId::Root, content, &parsed, &mut |id, e| {
         let id = ids.name(story, id);
         origin.insert(id, (e.range.clone(), Block::Raw(Arc::new(Raw { id, xml: String::new() }))));
     })?;
     let roots = tree.children(TreeParentId::Root).unwrap_or_default().into_iter().map(|t| ids.name(story, t)).collect();
-    Ok(StoryStore { frame: frame(part, &parsed.source, content), tree, source: parsed.source.clone(), origin, roots })
+    let file = StoryFile { frame: frame(part, &parsed.source, content), source: parsed.source.clone(), origin, roots };
+    Ok(StoryStore { tree, file: Arc::new(file) })
 }
 
 /// The key of a definition: its id where it has one, otherwise its element name.
@@ -493,7 +635,8 @@ fn read_sheet(package: &Package, store: &LoroDoc, kind: &str, part: Option<Strin
         map.insert(&key, xml)?;
         origin.push((key, xml.into()));
     }
-    Ok(SheetStore { frame: frame(&part, &parsed.source, &parsed.root), map, origin, readable })
+    let file = SheetFile { frame: frame(&part, &parsed.source, &parsed.root), origin, readable };
+    Ok(SheetStore { map, file: Arc::new(file) })
 }
 
 impl SheetStore {
@@ -506,7 +649,8 @@ impl SheetStore {
                 now.insert(k.to_string(), s.as_str().into());
             }
         });
-        let mut entries: Vec<_> = self.origin.iter().filter_map(|(k, _)| Some((k.clone(), now.remove(k)?))).collect();
+        let mut entries: Vec<_> =
+            self.file.origin.iter().filter_map(|(k, _)| Some((k.clone(), now.remove(k)?))).collect();
         let mut new: Vec<_> = now.into_iter().collect();
         new.sort_by_key(|(k, _)| (k.len(), k.clone()));
         for (k, x) in new {

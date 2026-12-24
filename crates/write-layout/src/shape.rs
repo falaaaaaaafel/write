@@ -118,7 +118,7 @@ pub struct Shaped {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PageValues {
     pub page: i32,
-    pub format: String,
+    pub format: Arc<str>,
     pub pages: i32,
     pub section_pages: i32,
 }
@@ -217,7 +217,7 @@ impl Display {
 fn field_value(code: &str, v: &PageValues) -> Option<String> {
     let mut words = code.split_whitespace();
     let n = match words.next()?.to_ascii_uppercase().as_str() {
-        "PAGE" => (v.page, v.format.as_str()),
+        "PAGE" => (v.page, &*v.format),
         "NUMPAGES" => (v.pages, "decimal"),
         "SECTIONPAGES" => (v.section_pages, "decimal"),
         _ => return None,

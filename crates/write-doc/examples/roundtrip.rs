@@ -116,8 +116,11 @@ fn check(path: &Path) -> Result<bool, String> {
         }
         let parse = |b: &[u8]| parse_part(b).map_err(|e| format!("{n}: {e}"));
         let (mut x, mut y) = (Vec::new(), Vec::new());
-        facts(&parse(a)?.root, &mut x);
-        facts(&parse(b)?.root, &mut y);
+        let (was, mut now) = (parse(a)?.root, parse(b)?.root);
+        // A name declared further in can move to the top.
+        now.attrs.retain(|(k, _)| !k.starts_with("xmlns:") || was.attr(k).is_some());
+        facts(&was, &mut x);
+        facts(&now, &mut y);
         x.retain(|f| !f.is_empty());
         y.retain(|f| !f.is_empty());
         if x != y {

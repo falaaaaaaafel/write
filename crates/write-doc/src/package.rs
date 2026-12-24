@@ -1,7 +1,7 @@
 //! The zip container of a `.docx`: named parts, their content types and the links between them.
 use crate::{
     Error, Result,
-    xml::{El, parse_part},
+    xml::{El, Node, parse_part},
 };
 use std::{
     collections::HashMap,
@@ -123,7 +123,12 @@ impl Package {
     }
 
     /// Adds a link and returns its new id. The rest of the relationship part stays as it was.
+    /// A link that is there already is used again.
     pub fn add_rel(&mut self, part: &str, kind: &str, target: &str, external: bool) -> Result<String> {
+        let same = |r: &Rel| r.kind == kind && r.target == target && r.external == external;
+        if let Some(r) = self.rels(part).into_iter().find(same) {
+            return Ok(r.id);
+        }
         let name = rels_name(part);
         let mut root = match self.get(&name) {
             Some(b) => parse_part(b)?.root,
@@ -159,6 +164,102 @@ impl Package {
         }
         self.set(&name, data);
         Ok(name)
+    }
+
+    /// Makes this the kind of file that goes with an extension. Word refuses a file whose content
+    /// is of another kind, and macros in one that says it has none.
+    pub fn become_kind(&mut self, extension: &str) -> Result<()> {
+        let word = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+        let macros = "application/vnd.ms-word";
+        let want = match extension {
+            "docm" => format!("{macros}.document.macroEnabled.main+xml"),
+            "dotm" => format!("{macros}.template.macroEnabledTemplate.main+xml"),
+            "dotx" => format!("{word}.template.main+xml"),
+            _ => format!("{word}.document.main+xml"),
+        };
+        let main = self.main_part()?;
+        if self.content_type(&main).as_ref() == Some(&want) {
+            return Ok(());
+        }
+        let full = format!("/{main}");
+        let mut types = parse_part(self.get(CONTENT_TYPES).ok_or(Error::NotDocx)?)?.root;
+        types
+            .kids
+            .retain(|k| !matches!(k, Node::El(e) if e.attr("PartName").is_some_and(|p| p.eq_ignore_ascii_case(&full))));
+        types = types.child(El::new("Override").with("PartName", full).with("ContentType", want));
+        self.set(CONTENT_TYPES, part_bytes(&types));
+        if !matches!(extension, "docm" | "dotm") && self.rel_of_kind(&main, "vbaProject").is_some() {
+            let name = rels_name(&main);
+            let mut root = parse_part(self.get(&name).ok_or(Error::NotDocx)?)?.root;
+            root.kids
+                .retain(|k| !matches!(k, Node::El(e) if e.attr("Type").is_some_and(|t| t.ends_with("/vbaProject"))));
+            self.set(&name, part_bytes(&root));
+            self.remove(|n| {
+                let name = n.rsplit('/').next().unwrap_or(n).to_lowercase();
+                name.starts_with("vbaproject.") || name.starts_with("vbadata.")
+            })?;
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, gone: impl Fn(&str) -> bool) -> Result<()> {
+        self.parts.retain(|(n, _)| !gone(n));
+        self.index = self.parts.iter().enumerate().map(|(i, (n, _))| (n.to_lowercase(), i)).collect();
+        let mut types = parse_part(self.get(CONTENT_TYPES).ok_or(Error::NotDocx)?)?.root;
+        types.kids.retain(|k| !matches!(k, Node::El(e) if e.attr("PartName").is_some_and(&gone)));
+        self.set(CONTENT_TYPES, part_bytes(&types));
+        Ok(())
+    }
+
+    fn content_type(&self, name: &str) -> Option<String> {
+        let types = parse_part(self.get(CONTENT_TYPES)?).ok()?.root;
+        let full = format!("/{name}");
+        let own = types.els().find(|e| e.attr("PartName").is_some_and(|p| p.eq_ignore_ascii_case(&full)));
+        let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+        let kind = || types.els().find(|e| e.attr("Extension").is_some_and(|x| x.eq_ignore_ascii_case(ext)));
+        own.or_else(kind)?.attr("ContentType").map(str::to_string)
+    }
+
+    /// Brings a part over from another package, with all that it links to, and returns its name here.
+    /// What is here already is used again. `done` remembers what came along before.
+    pub fn adopt(&mut self, from: &Package, name: &str, done: &mut HashMap<String, String>) -> Result<String> {
+        if let Some(n) = done.get(name) {
+            return Ok(n.clone());
+        }
+        let data =
+            from.get(name).ok_or_else(|| Error::Edit(format!("“{name}” is missing from where it was copied")))?;
+        let rels = from.get(&rels_name(name));
+        if self.get(name) == Some(data) && self.get(&rels_name(name)) == rels {
+            done.insert(name.into(), name.into());
+            return Ok(name.into());
+        }
+        if rels.is_none()
+            && let Some((n, _)) = self.parts.iter().find(|(n, d)| d == data && self.get(&rels_name(n)).is_none())
+        {
+            done.insert(name.into(), n.clone());
+            return Ok(n.clone());
+        }
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "bin"));
+        let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        let kind = from.content_type(name).unwrap_or_else(|| "application/octet-stream".into());
+        let new = self.add_part(stem, ext, &kind, data.to_vec())?;
+        done.insert(name.into(), new.clone());
+        if let Some(rels) = rels {
+            let mut root = parse_part(rels)?.root;
+            let links = from.rels(name);
+            for k in &mut root.kids {
+                let Node::El(e) = k else { continue };
+                let Some(link) = links.iter().find(|l| Some(l.id.as_str()) == e.attr("Id") && !l.external) else {
+                    continue;
+                };
+                // A link to nothing was broken before and may stay so.
+                if from.get(&link.target).is_some() {
+                    e.set("Target", format!("/{}", self.adopt(from, &link.target, done)?));
+                }
+            }
+            self.set(&rels_name(&new), part_bytes(&root));
+        }
+        Ok(new)
     }
 
     /// The main document part, found through the package links rather than by its usual name.

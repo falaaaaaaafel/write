@@ -7,7 +7,7 @@ ribbon people already know, and shows the parts of a document that are usually h
 
 > **Status: early.** Write opens and shows `.docx` files. Editing them comes next.
 
-Try it (Linux, with [Rust](https://rustup.rs) and the headers of `libxkbcommon`, `libxkbcommon-x11` and `libxcb`):
+Try it (Linux, with [Rust](https://rustup.rs) and the headers of `fontconfig`, `libxkbcommon`, `libxkbcommon-x11` and `libxcb`):
 
 ```bash
 cargo run --release -p write-app -- samples/coastal-restoration-handbook.docx

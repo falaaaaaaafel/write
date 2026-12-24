@@ -3,11 +3,17 @@ use crate::{
     Document, Error, Result,
     document::{Sheet, Snapshot},
     model::*,
+    order,
+    package::Package,
     store::{self, Item, items_of},
     xml::{El, parse_fragment},
 };
 use loro::{LoroMap, LoroText, TreeParentId};
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 /// A place between two characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -209,7 +215,7 @@ impl Snapshot {
 
 /// The pairs inside a paragraph that must stay whole: links, fields, bookmarks and the like.
 /// Returns the parts of `range` that can go without breaking one.
-fn deletable(p: &Para, range: Range<usize>) -> Vec<Range<usize>> {
+pub(crate) fn deletable(p: &Para, range: Range<usize>) -> Vec<Range<usize>> {
     /// Which pair an object belongs to, and whether it opens or closes it.
     enum Half {
         Open(String),
@@ -321,7 +327,7 @@ impl Editor<'_> {
         self.insert_items(pos, &[Item { ch: OBJECT, props, obj: Some(Obj { kind, xml: xml.into() }) }])
     }
 
-    fn insert_items(&mut self, pos: Pos, items: &[Item]) -> Result<Pos> {
+    pub(crate) fn insert_items(&mut self, pos: Pos, items: &[Item]) -> Result<Pos> {
         store::put_items(&self.text(pos.para)?, pos.at, items)?;
         Ok(Pos { at: pos.at + items.len(), ..pos })
     }
@@ -391,14 +397,14 @@ impl Editor<'_> {
     }
 
     /// Appends paragraph `b` to `a` and removes `b`.
-    fn join(&mut self, a: NodeId, b: NodeId) -> Result<()> {
+    pub(crate) fn join(&mut self, a: NodeId, b: NodeId) -> Result<()> {
         let (first, second) = (self.para(a)?, self.para(b)?);
         let items = items_of(&second, 0);
         store::put_items(&self.text(a)?, first.len(), &items)?;
         let base = if first.is_empty() { &second } else { &first };
         // The mark that remains is the second one, and it holds the section break if there is one.
         let props = base.props.with("sectPr", second.props.get("sectPr"));
-        self.replace_props(a, &props)?;
+        self.set_props(a, &props)?;
         self.remove(b)
     }
 
@@ -418,7 +424,7 @@ impl Editor<'_> {
         };
         if pos.at == 0 && !p.is_empty() {
             let id = make(index)?;
-            self.replace_props(id, &p.props.with("sectPr", None))?;
+            self.set_props(id, &p.props.with("sectPr", None))?;
             return Ok(pos);
         }
         // Links that run across the split are closed before it and opened again after it.
@@ -444,7 +450,12 @@ impl Editor<'_> {
         let start = tail.len();
         tail.extend(items_of(&p, pos.at));
         let id = make(index + 1)?;
-        self.replace_props(id, &p.props)?;
+        // An empty paragraph goes on with the letters of the text before it.
+        let props = match pos.at == p.len() && !p.is_empty() {
+            true => p.props.with("rPr", mark_props(&typing_props(&p, pos.at)).as_deref()),
+            false => p.props.clone(),
+        };
+        self.set_props(id, &props)?;
         store::put_items(&self.text(id)?, 0, &tail)?;
         let text = self.text(pos.para)?;
         text.delete(pos.at, p.len() - pos.at)?;
@@ -452,7 +463,7 @@ impl Editor<'_> {
         store::put_items(&text, pos.at, &ends)?;
         self.prune(pos.para)?;
         if p.props.has("sectPr") {
-            self.replace_props(pos.para, &p.props.with("sectPr", None))?;
+            self.set_props(pos.para, &p.props.with("sectPr", None))?;
         }
         let before = self.para(id)?.len();
         self.prune(id)?;
@@ -485,7 +496,8 @@ impl Editor<'_> {
         Ok(())
     }
 
-    fn replace_props(&mut self, id: NodeId, props: &Props) -> Result<()> {
+    /// Gives a paragraph, table, row or cell exactly these properties.
+    pub fn set_props(&mut self, id: NodeId, props: &Props) -> Result<()> {
         let now = store::meta_props(&self.meta(id)?);
         for (k, _) in now.iter().filter(|(k, _)| !props.has(k)) {
             self.set_prop(id, k, None)?;
@@ -543,8 +555,15 @@ impl Editor<'_> {
 
     /// Stores a web address and returns the link id to use from the story that holds `near`.
     pub fn add_link(&mut self, near: NodeId, url: &str) -> Result<String> {
+        self.link_part(near, "hyperlink", url, true)
+    }
+
+    pub(crate) fn link_part(&mut self, near: NodeId, kind: &str, target: &str, external: bool) -> Result<String> {
         let part = self.doc.part_of(near).ok_or_else(|| Error::Edit("the document has no such place".into()))?;
-        self.doc.change_package(|p| p.add_rel(&part, "hyperlink", url, true))
+        self.doc.change_package(|p| p.add_rel(&part, kind, target, external))
+    }
+    pub(crate) fn adopt(&mut self, from: &Package, part: &str, done: &mut HashMap<String, String>) -> Result<String> {
+        self.doc.change_package(|p| p.adopt(from, part, done))
     }
 }
 
@@ -567,6 +586,11 @@ pub fn typing_props(p: &Para, at: usize) -> Props {
         Some(r) => r.props.clone(),
         None => p.props.el("rPr").map_or_else(Props::default, |e| props_of(&e)),
     }
+}
+
+/// The properties of a paragraph mark for letters that look like this.
+pub fn mark_props(letters: &Props) -> Option<String> {
+    (!letters.is_empty()).then(|| format!("<w:rPr>{}</w:rPr>", order::join(letters, order::RPR)))
 }
 
 /// The children of a property element, as properties.
@@ -595,6 +619,11 @@ impl Sweep {
                 Block::Para(p) if p.id == self.from => self.inside = true,
                 Block::Para(p) if p.id == self.to => self.inside = false,
                 Block::Section(_) => {}
+                // The ends of a bookmark or comment do not show, and may belong to text elsewhere.
+                Block::Raw(r)
+                    if ["bookmark", "comment", "perm", "move"]
+                        .iter()
+                        .any(|n| r.xml[1..].starts_with(&format!("w:{n}"))) => {}
                 // Rows and cells keep their place in a table that is only partly selected.
                 Block::Group(g) if self.holds_end(b) => self.walk(&g.kids),
                 Block::Group(g)

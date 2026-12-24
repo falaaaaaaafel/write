@@ -1,0 +1,340 @@
+//! What the keyboard does to the text.
+use crate::{Error, Motion, Session};
+use std::sync::Arc;
+use write_doc::{Clip, Editor, Pos, Selection, model::*};
+
+/// What a change is for undo. Steps of one kind that follow each other can be taken back together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Typing,
+    Erasing,
+    Other,
+}
+
+/// After this many characters, a new word begins a new step for undo.
+const STRETCH: usize = 30;
+
+const NO_LIST: &str = "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>";
+
+impl Session {
+    /// Runs one change of the document and shows its result. `f` gets the caret and returns where it
+    /// goes. What is selected is deleted first.
+    pub(crate) fn change(&mut self, f: impl FnOnce(&mut Editor, Pos) -> write_doc::Result<Pos>) -> Result<(), Error> {
+        self.step(Step::Other, self.selection, f)
+    }
+
+    /// Like [`Self::change`]. `before` is the selection that undo goes back to.
+    fn step(
+        &mut self,
+        step: Step,
+        before: Selection,
+        f: impl FnOnce(&mut Editor, Pos) -> write_doc::Result<Pos>,
+    ) -> Result<(), Error> {
+        let (range, caret) = (self.snapshot().ordered(self.selection), self.selection.head);
+        if step != self.last {
+            self.doc.break_typing();
+        }
+        self.last = step;
+        let run = |e: &mut Editor| -> write_doc::Result<Option<Selection>> {
+            let at = match range {
+                Some((from, to)) if from != to => e.delete(from, to)?,
+                _ => caret,
+            };
+            f(e, at).map(|p| Some(Selection::caret(p)))
+        };
+        let after = match step {
+            Step::Other => self.doc.edit(Some(before), run),
+            _ => self.doc.edit_typing(Some(before), run),
+        };
+        if step != Step::Typing {
+            self.typed = 0;
+        }
+        self.show(after.map_err(Error::Edit)?);
+        Ok(())
+    }
+
+    /// Lays out what changed and puts the caret in its place.
+    fn show(&mut self, selection: Option<Selection>) {
+        self.update();
+        if let Some(s) = selection {
+            self.stand(s.anchor, s.head, false);
+        }
+        // Undo can lead back to a place that has gone from the text.
+        if self.snapshot().para(self.selection.head.para).is_none() {
+            self.go_home();
+        }
+    }
+
+    /// The formatting for text that replaces the selection, which is that of its first letter.
+    fn letters(&self) -> Option<Props> {
+        let (from, to) = self.snapshot().ordered(self.selection).filter(|(a, b)| a != b)?;
+        let p = self.snapshot().para(from.para)?;
+        let end = if from.para == to.para { to.at } else { p.len() };
+        let shows = |r: &Run| r.obj.as_ref().is_none_or(|o| o.kind == ObjKind::InRun);
+        p.spans().find(|(at, r)| at + r.len > from.at && *at < end && shows(r)).map(|(_, r)| r.props.clone())
+    }
+
+    /// Text over three clicks replaces the text of the paragraphs, but the last of them stays a
+    /// paragraph of its own.
+    fn spare_mark(&mut self) {
+        let Some((from, to)) = self.snapshot().ordered(self.selection) else { return };
+        if from.para != to.para
+            && to.at == 0
+            && let Some(p) = self.neighbour(to.para, false)
+        {
+            self.stand(from, Pos { para: p.id, at: p.len() }, false);
+        }
+    }
+
+    /// Types text where the caret is, in place of what is selected.
+    pub fn input(&mut self, text: &str) -> Result<(), Error> {
+        let before = self.selection;
+        self.spare_mark();
+        if self.any_selected() {
+            self.doc.break_typing();
+        }
+        self.type_over(text, before)
+    }
+
+    /// Puts text in place of the selection, as part of what is being typed.
+    fn type_over(&mut self, text: &str, before: Selection) -> Result<(), Error> {
+        let letters = self.letters();
+        let space = text.starts_with(char::is_whitespace);
+        if self.typed >= STRETCH && self.was_space && !space {
+            self.doc.break_typing();
+            self.typed = 0;
+        }
+        self.typed += text.chars().count();
+        self.was_space = space;
+        self.step(Step::Typing, before, |e, at| e.insert_text(at, text, letters.as_ref()))
+    }
+
+    /// Text that an input method is still putting together. The next call replaces it. `caret` counts
+    /// its characters. Empty text ends it without a trace.
+    pub fn compose(&mut self, text: &str, caret: usize) -> Result<(), Error> {
+        if let Some((from, to)) = self.composed.take() {
+            self.stand(from, to, false);
+            self.type_over(text, Selection::caret(from))?;
+        } else if text.is_empty() {
+            return Ok(());
+        } else {
+            self.input(text)?;
+        }
+        let to = self.selection.head;
+        let len = text.chars().count();
+        let from = Pos { at: to.at.saturating_sub(len), ..to };
+        if len > 0 {
+            let at = Pos { at: from.at + caret.min(len), ..to };
+            self.stand(at, at, false);
+            self.composed = Some((from, to));
+        }
+        Ok(())
+    }
+
+    /// The text that an input method is putting together.
+    pub fn composed(&self) -> Option<(Pos, Pos)> {
+        self.composed
+    }
+
+    /// The input method is done with its text, which stays as it is.
+    pub fn end_composing(&mut self) {
+        if let Some((_, to)) = self.composed.take() {
+            self.stand(to, to, false);
+        }
+    }
+
+    /// Takes the paragraph out of its list, as pressing Enter twice does.
+    fn leave_list(&mut self, id: NodeId) -> Result<(), Error> {
+        self.change(|e, at| {
+            let p = e.para(id)?;
+            // A list that comes with the style needs to be told that it does not count here.
+            let own = p.props.has("numPr");
+            e.set_prop(id, "numPr", None)?;
+            if !own || p.props.has("pStyle") {
+                e.set_prop(id, "numPr", Some(NO_LIST))?;
+            }
+            if own {
+                e.set_prop(id, "ind", None)?;
+            }
+            Ok(at)
+        })
+    }
+
+    fn in_list(&self, id: NodeId) -> bool {
+        self.layout.shown(id).is_some_and(|b| b.shaped.label > 0)
+    }
+
+    /// Ends the paragraph and begins the next.
+    pub fn enter(&mut self) -> Result<(), Error> {
+        self.spare_mark();
+        let here = self.selection.head;
+        let (first, last) = self.edges(here);
+        let lone = !self.any_selected();
+        if lone && first && last && self.in_list(here.para) {
+            return self.leave_list(here.para);
+        }
+        let next = lone.then_some(last && !first).filter(|n| *n).and_then(|_| self.next_style(here.para));
+        self.change(|e, at| {
+            let new = e.split(at)?;
+            if let Some(style) = next {
+                let sect = e.para(new.para)?.props.get("sectPr").map(str::to_string);
+                let props = Props::default().with("sectPr", sect.as_deref());
+                let name = format!("<w:pStyle w:val=\"{style}\"/>");
+                e.set_props(new.para, &props.with("pStyle", (!style.is_empty()).then_some(&name)))?;
+            }
+            Ok(new)
+        })
+    }
+
+    /// The style that follows this paragraph's, when that is another. Empty stands for the usual one.
+    fn next_style(&self, id: NodeId) -> Option<String> {
+        let snap = self.snapshot();
+        let own = snap.para(id)?.props.el("pStyle")?.val()?.to_string();
+        let next = snap.styles.get(&format!("style:{own}"))?.get("w:next")?.val()?.to_string();
+        let known = snap.styles.get(&format!("style:{next}"))?;
+        if next == own {
+            return None;
+        }
+        Some(if known.attr("w:default").is_some_and(|d| d == "1" || d == "true") { String::new() } else { next })
+    }
+
+    /// A new line in the same paragraph.
+    pub fn line_break(&mut self) -> Result<(), Error> {
+        self.spare_mark();
+        self.change(|e, at| e.insert_text(at, "\n", None))
+    }
+
+    /// A tab, or in a table a step to the next cell.
+    pub fn tab(&mut self, back: bool) -> Result<(), Error> {
+        let here = self.selection.head.para;
+        if self.cell_of(here).is_some() {
+            if let Some((a, z)) = self.next_cell(here, !back) {
+                self.doc.break_typing();
+                self.stand(a, z, false);
+            }
+            return Ok(());
+        }
+        if back { Ok(()) } else { self.input("\t") }
+    }
+
+    /// The innermost cell around a paragraph.
+    pub(crate) fn cell_of(&self, id: NodeId) -> Option<Arc<Group>> {
+        fn find(blocks: &[Block], id: NodeId, cell: Option<&Arc<Group>>) -> Option<Option<Arc<Group>>> {
+            blocks.iter().find_map(|b| match b {
+                Block::Para(p) => (p.id == id).then(|| cell.cloned()),
+                Block::Group(g) => find(&g.kids, id, if g.kind == GroupKind::Cell { Some(g) } else { cell }),
+                _ => None,
+            })
+        }
+        self.snapshot().stories.iter().find_map(|s| find(&s.blocks, id, None)).flatten()
+    }
+
+    /// All of the text in the next cell of the table, or the one before.
+    fn next_cell(&self, id: NodeId, after: bool) -> Option<(Pos, Pos)> {
+        let mine = self.cell_of(id)?;
+        let mut here = id;
+        loop {
+            let p = self.neighbour(here, after)?;
+            here = p.id;
+            let cell = self.cell_of(p.id)?;
+            if cell.id == mine.id {
+                continue;
+            }
+            let mut all = Vec::new();
+            cell.kids.iter().for_each(|k| k.each_para(&mut |p| all.push(p.clone())));
+            // A table inside the cell we are in holds cells of its own, which come before the next.
+            let (a, z) = (all.first()?, all.last()?);
+            return Some((self.snap(Pos { para: a.id, at: 0 }), self.snap(Pos { para: z.id, at: z.len() })));
+        }
+    }
+
+    /// Deletes what is selected, or else from the caret to where `motion` leads.
+    pub fn erase(&mut self, motion: Motion) -> Result<(), Error> {
+        if self.any_selected() {
+            return self.change(|_, at| Ok(at));
+        }
+        let here = self.selection.head;
+        let (first, last) = self.edges(here);
+        let back = matches!(motion, Motion::Left | Motion::WordLeft | Motion::LineStart);
+        if (back && first) || (!back && last) {
+            if back && self.in_list(here.para) {
+                return self.leave_list(here.para);
+            }
+            let Some(p) = self.neighbour(here.para, !back) else { return Ok(()) };
+            if !self.beside(here.para, p.id) {
+                // Beside a table there is nothing to join. The caret only goes there.
+                return Ok(());
+            }
+            let (a, z) = if back {
+                (Pos { para: p.id, at: p.len() }, Pos { at: 0, ..here })
+            } else {
+                (self.end_of(here.para), Pos { para: p.id, at: 0 })
+            };
+            let before = std::mem::replace(&mut self.selection, Selection { anchor: a, head: z });
+            return self.step(Step::Other, before, |_, at| Ok(at));
+        }
+        let Some((to, _)) = self.target(motion) else { return Ok(()) };
+        // Letters deleted one by one come back together.
+        let step = if matches!(motion, Motion::Left | Motion::Right) { Step::Erasing } else { Step::Other };
+        let before = std::mem::replace(&mut self.selection, Selection { anchor: here, head: to });
+        let done = self.step(step, before, |_, at| Ok(at));
+        if done.is_err() {
+            self.selection = before;
+        }
+        done
+    }
+
+    fn end_of(&self, id: NodeId) -> Pos {
+        Pos { para: id, at: self.snapshot().para(id).map_or(0, |p| p.len()) }
+    }
+
+    pub fn copy(&self) -> Option<Clip> {
+        self.doc.copy(self.selection)
+    }
+
+    pub fn cut(&mut self) -> Result<Option<Clip>, Error> {
+        let clip = self.copy();
+        if clip.is_some() {
+            self.change(|_, at| Ok(at))?;
+        }
+        Ok(clip)
+    }
+
+    pub fn paste(&mut self, clip: &Clip) -> Result<(), Error> {
+        self.change(|e, at| e.paste(at, clip))
+    }
+
+    /// Pastes plain text. Each line becomes a paragraph.
+    pub fn paste_text(&mut self, text: &str) -> Result<(), Error> {
+        let letters = self.letters();
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.change(|e, mut at| {
+            for (i, line) in text.split('\n').enumerate() {
+                if i > 0 {
+                    at = e.split(at)?;
+                }
+                at = e.insert_text(at, line, letters.as_ref())?;
+            }
+            Ok(at)
+        })
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.doc.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.doc.can_redo()
+    }
+    pub fn undo(&mut self) -> Result<(), Error> {
+        self.composed = None;
+        let s = self.doc.undo().map_err(Error::Edit)?;
+        self.show(s);
+        Ok(())
+    }
+    pub fn redo(&mut self) -> Result<(), Error> {
+        self.composed = None;
+        let s = self.doc.redo().map_err(Error::Edit)?;
+        self.show(s);
+        Ok(())
+    }
+}

@@ -427,7 +427,7 @@ fn split_objects(s: &str, marked: bool) -> Vec<(bool, &str)> {
 /// paragraph that is deleted and brought back is still the same paragraph to everyone else.
 #[derive(Default)]
 pub struct Ids {
-    places: HashMap<NodeId, (usize, TreeID)>,
+    places: IdMap<(usize, TreeID)>,
     names: HashMap<TreeID, NodeId>,
     next: u64,
 }
@@ -446,6 +446,10 @@ impl Ids {
         self.places.insert(id, (story, at));
         self.names.insert(at, id);
     }
+    /// The id of a node that has one.
+    pub fn known(&self, at: TreeID) -> Option<NodeId> {
+        self.names.get(&at).copied()
+    }
     /// The story and node behind an id.
     pub fn place(&self, id: NodeId) -> Option<(usize, TreeID)> {
         self.places.get(&id).copied()
@@ -462,20 +466,36 @@ pub fn read_block(
 ) -> Result<Block> {
     let meta = tree.get_meta(at)?;
     let id = ids.name(story, at);
-    let kind = match string(&meta, "k").as_str() {
-        "p" => return Ok(Block::Para(para(at, id)?)),
+    let kind = string(&meta, "k");
+    if kind == "p" {
+        return Ok(Block::Para(para(at, id)?));
+    }
+    if group_kind(&kind).is_none() {
+        let raw = Arc::new(Raw { id, xml: string(&meta, "s") });
+        return Ok(if kind == "sect" { Block::Section(raw) } else { Block::Raw(raw) });
+    }
+    let mut kids = Vec::new();
+    for k in tree.children(at).unwrap_or_default() {
+        kids.push(read_block(tree, story, k, ids, para)?);
+    }
+    read_group(tree, at, id, kids)
+}
+
+fn group_kind(kind: &str) -> Option<GroupKind> {
+    Some(match kind {
         "tbl" => GroupKind::Table,
         "tr" => GroupKind::Row,
         "tc" => GroupKind::Cell,
         "wrap" => GroupKind::Wrap,
         "note" => GroupKind::Note,
-        "sect" => return Ok(Block::Section(Arc::new(Raw { id, xml: string(&meta, "s") }))),
-        _ => return Ok(Block::Raw(Arc::new(Raw { id, xml: string(&meta, "s") }))),
-    };
-    let mut kids = Vec::new();
-    for k in tree.children(at).unwrap_or_default() {
-        kids.push(read_block(tree, story, k, ids, para)?);
-    }
+        _ => return None,
+    })
+}
+
+/// Reads a node that holds others, which have been read already.
+pub fn read_group(tree: &LoroTree, at: TreeID, id: NodeId, kids: Vec<Block>) -> Result<Block> {
+    let meta = tree.get_meta(at)?;
+    let kind = group_kind(&string(&meta, "k")).ok_or_else(|| Error::Edit("a table is missing".into()))?;
     Ok(Block::Group(Arc::new(Group {
         id,
         kind,

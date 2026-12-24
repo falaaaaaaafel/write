@@ -7206,6 +7206,7 @@ dependencies = [
  "loro",
  "proptest",
  "quick-xml 0.43.0",
+ "rustc-hash 2.1.5",
  "thiserror 2.0.24",
  "zip",
 ]
@@ -7216,6 +7217,7 @@ version = "0.1.0"
 dependencies = [
  "fontdb 0.24.0",
  "harfrust 0.16.2",
+ "rustc-hash 2.1.5",
  "skrifa 0.50.0",
  "unicode-bidi",
  "unicode-linebreak",
@@ -7227,7 +7229,9 @@ dependencies = [
 name = "write-session"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "thiserror 2.0.24",
+ "unicode-segmentation",
  "write-doc",
  "write-layout",
 ]

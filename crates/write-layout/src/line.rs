@@ -536,6 +536,23 @@ fn free_used(gap: f32, slack: usize) -> f32 {
 // --- Finding characters ------------------------------------------------------------------------
 
 impl ParaBox {
+    /// The same empty paragraph without any height. Word gives some no room on the page, but the
+    /// caret can still go there.
+    pub fn flat(&self) -> ParaBox {
+        let mark = &self.shaped.mark;
+        let line = |l: &Line| Line { top: 0.0, height: 0.0, base: mark.up, need: 0.0, ..l.clone() };
+        let mut format = (*self.format).clone();
+        (format.borders, format.between, format.shade) = Default::default();
+        ParaBox {
+            para: self.para.clone(),
+            shaped: self.shaped.clone(),
+            format: Arc::new(format),
+            lines: self.lines.iter().take(1).map(line).collect(),
+            width: self.width,
+            height: 0.0,
+        }
+    }
+
     /// The line that shows the caret before character `at`. At the end of a wrapped line the caret
     /// goes to the start of the next one, unless `end` asks for the line that was left.
     pub fn line_of(&self, at: u32, end: bool) -> usize {

@@ -255,6 +255,75 @@ pub fn parse_fragment(text: &str) -> Result<El> {
     Ok(parse(text)?.0)
 }
 
+/// The start of a part, with a declaration for each of our prefixes that `body` uses and `head` does
+/// not know. Content that came from elsewhere may bring them.
+pub fn declare(head: &str, body: &str) -> String {
+    let used = |p: &str| {
+        [format!("<{p}:"), format!(" {p}:")].iter().any(|n| body.contains(n.as_str())) && used_undeclared(body, p)
+    };
+    let strict = head.contains("http://purl.oclc.org/ooxml/");
+    let mut names = String::new();
+    for (i, (p, uri)) in PREFIXES.iter().enumerate() {
+        let second = i > 0 && PREFIXES[i - 1].0 == *p;
+        let next = PREFIXES.get(i + 1).filter(|n| n.0 == *p);
+        if second || *p == "xml" || head.contains(&format!("xmlns:{p}=")) || !used(p) {
+            continue;
+        }
+        let uri = next.filter(|_| strict).map_or(uri, |n| &n.1);
+        let _ = write!(names, " xmlns:{p}=\"{uri}\"");
+    }
+    // The root element is the first tag that is not a remark or an instruction.
+    let root = head.match_indices('<').find(|(i, _)| !head[i + 1..].starts_with(['?', '!'])).map_or(0, |(i, _)| i);
+    let end = head[root..].find(|c: char| c.is_ascii_whitespace() || c == '>').map_or(head.len(), |i| root + i);
+    format!("{}{names}{}", &head[..end], &head[end..])
+}
+
+/// Whether a prefix is used anywhere outside the elements that declare it themselves.
+fn used_undeclared(body: &str, prefix: &str) -> bool {
+    let declares = format!("xmlns:{prefix}");
+    let ours = |name: &str| name.strip_prefix(prefix).is_some_and(|r| r.starts_with(':'));
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().check_end_names = false;
+    // How many elements deep we are inside one that declares it.
+    let mut inside = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(_)) if inside > 0 => inside += 1,
+            Ok(Event::End(_)) if inside > 0 => inside -= 1,
+            Ok(ref event @ (Event::Start(ref tag) | Event::Empty(ref tag))) if inside == 0 => {
+                let mut uses = ours(tag.name().as_ref());
+                let mut declared = false;
+                for a in tag.attributes().with_checks(false).flatten() {
+                    uses |= ours(a.key.as_ref());
+                    declared |= a.key.as_ref() == declares;
+                }
+                if uses && !declared {
+                    return true;
+                }
+                inside = usize::from(declared && matches!(event, Event::Start(_)));
+            }
+            Ok(Event::Eof) => return false,
+            Ok(_) => {}
+            // What cannot be read gets the declaration, which does no harm.
+            Err(_) => return true,
+        }
+    }
+}
+
+/// The names that the root element declares, by prefix.
+pub fn declared(head: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, _) in head.match_indices("xmlns:") {
+        let rest = &head[i + 6..];
+        let Some((p, rest)) = rest.split_once('=') else { continue };
+        let Some(q) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
+        if let Some(uri) = rest[1..].split(q).next() {
+            out.push((p.to_string(), uri.to_string()));
+        }
+    }
+    out
+}
+
 fn collect_prefixes(e: &El, out: &mut Vec<String>) {
     let names = std::iter::once(&e.name).chain(e.attrs.iter().map(|(k, _)| k));
     for p in names.filter_map(|n| n.split_once(':').map(|(p, _)| p)) {
@@ -393,6 +462,17 @@ fn push_text(stack: &mut [El], t: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_missing_is_declared() {
+        let head = "<?xml version=\"1.0\"?><w:p xmlns:w=\"x\">";
+        let own = "<w:r><a:b xmlns:a=\"y\"><a:c a:d=\"1\"><a:e/></a:c></a:b><w:t/></w:r>";
+        assert_eq!(declare(head, own), head);
+        let new = declare(head, &format!("{own}<a:f/>"));
+        assert!(new.contains("xmlns:a=\"http"), "{new}");
+        assert_eq!(declare(head, "<w:t>as in a:b</w:t>"), head);
+        assert!(declare(head, "<w:r r:id=\"1\"/>").contains("xmlns:r="));
+    }
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 

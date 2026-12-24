@@ -1,4 +1,5 @@
 //! The document behind Write: its content, every edit to it, and lossless `.docx` files.
+mod clip;
 mod document;
 mod edit;
 pub mod format;
@@ -11,8 +12,9 @@ mod template;
 pub mod theme;
 pub mod xml;
 
-pub use document::{Document, Sheet, Snapshot};
-pub use edit::{Editor, Pos, Selection, props_of, typing_props};
+pub use clip::Clip;
+pub use document::{Document, Draft, Sheet, Snapshot};
+pub use edit::{Editor, Pos, Selection, mark_props, props_of, typing_props};
 pub use store::read_aside;
 pub use template::Paper;
 

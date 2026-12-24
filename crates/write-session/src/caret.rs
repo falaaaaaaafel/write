@@ -1,0 +1,533 @@
+//! The caret: where it can stand, and where it goes.
+use crate::Session;
+use std::{collections::HashMap, ops::Range, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
+use write_doc::{Pos, Selection, model::*};
+use write_layout::{Area, Caret, LineAt, line::ParaBox};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
+    ParaUp,
+    ParaDown,
+    Start,
+    End,
+}
+
+/// What a click takes hold of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Char,
+    Word,
+    Sentence,
+    Line,
+    Para,
+}
+
+/// A place for the caret, with the places in the text that come down to the same.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stop {
+    at: usize,
+    from: usize,
+}
+
+/// The places in a paragraph where the caret can stand: between two characters as a reader sees
+/// them, and not inside what does not show, such as the code of a field.
+struct Stops(Vec<Stop>);
+
+impl Stops {
+    fn new(p: &Para, shown: &ParaBox) -> Stops {
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        for c in shown.shaped.clusters.iter().skip(shown.shaped.label).filter(|c| c.len > 0) {
+            let (a, z) = (c.at as usize, c.at as usize + usize::from(c.len));
+            match parts.last_mut() {
+                Some(l) if l.end == a => l.end = z,
+                _ => parts.push(a..z),
+            }
+        }
+        let len = p.len();
+        // Links and fields begin and end somewhere in what does not show. Outside of them is best.
+        let mut depth = vec![0i32; len + 1];
+        for (at, r) in p.spans() {
+            let Some(o) = &r.obj else { continue };
+            depth[at + 1] = match (o.kind, o.name()) {
+                (ObjKind::Open, _) => 1,
+                (ObjKind::Close, _) => -1,
+                (_, "w:fldChar") if o.xml.contains("\"begin\"") => 1,
+                (_, "w:fldChar") if o.xml.contains("\"end\"") => -1,
+                _ => 0,
+            };
+        }
+        for i in 1..=len {
+            depth[i] += depth[i - 1];
+        }
+        let between = |from: usize, to: usize| {
+            let least = depth[from..=to].iter().min().copied().unwrap_or(0);
+            let mut ways = (from..=to).filter(|i| depth[*i] == least);
+            // What stands at the end of a paragraph, such as a comment, belongs to the text before it.
+            let at = if to == len { ways.next_back() } else { ways.next() };
+            Stop { at: at.unwrap_or(from), from }
+        };
+        let chars: Vec<char> = p.text.chars().collect();
+        let mut out = vec![between(0, parts.first().map_or(len, |r| r.start))];
+        for (i, r) in parts.iter().enumerate() {
+            let text: String = chars[r.clone()].iter().collect();
+            let mut at = r.start;
+            for g in text.graphemes(true) {
+                at += g.chars().count();
+                if at < r.end {
+                    out.push(Stop { at, from: at });
+                }
+            }
+            out.push(between(r.end, parts.get(i + 1).map_or(len, |n| n.start)));
+        }
+        Stops(out)
+    }
+    fn index(&self, at: usize) -> usize {
+        self.0.partition_point(|s| s.from <= at).saturating_sub(1)
+    }
+    /// The place for the caret that comes down to `at`.
+    fn snap(&self, at: usize) -> usize {
+        self.0[self.index(at)].at
+    }
+    fn before(&self, at: usize) -> Option<usize> {
+        self.index(at).checked_sub(1).map(|i| self.0[i].at)
+    }
+    fn after(&self, at: usize) -> Option<usize> {
+        self.0.get(self.index(at) + 1).map(|s| s.at)
+    }
+    fn first(&self) -> usize {
+        self.0[0].at
+    }
+    fn last(&self) -> usize {
+        self.0[self.0.len() - 1].at
+    }
+}
+
+/// A paragraph with what is needed to move around in it.
+struct Around {
+    para: Arc<Para>,
+    shown: Arc<ParaBox>,
+    stops: Stops,
+}
+
+impl Around {
+    fn at(&self, at: usize) -> Pos {
+        Pos { para: self.para.id, at }
+    }
+    fn first(&self) -> Pos {
+        self.at(self.stops.first())
+    }
+    fn last(&self) -> Pos {
+        self.at(self.stops.last())
+    }
+
+    /// The text that shows, and where each of its characters is.
+    fn text(&self) -> (String, Vec<usize>) {
+        let chars: Vec<char> = self.para.text.chars().collect();
+        let mut out = (String::new(), Vec::new());
+        for c in self.shown.shaped.clusters.iter().skip(self.shown.shaped.label) {
+            let from = c.at as usize;
+            for (i, c) in chars.iter().enumerate().skip(from).take(usize::from(c.len)) {
+                out.0.push(*c);
+                out.1.push(i);
+            }
+        }
+        out
+    }
+
+    /// Splits the text into words with the space around them, or into sentences.
+    fn pieces(&self, unit: Unit) -> Vec<(Range<usize>, bool)> {
+        let (text, places) = self.text();
+        let end = self.stops.last();
+        let mut out: Vec<(Range<usize>, bool)> = Vec::new();
+        let mut n = 0;
+        let mut signs = false;
+        let list: Vec<&str> = if unit == Unit::Sentence {
+            text.split_sentence_bounds().collect()
+        } else {
+            text.split_word_bounds().collect()
+        };
+        for t in list {
+            let from = self.stops.snap(places[n]);
+            n += t.chars().count();
+            let to = places.get(n).map_or(end, |p| self.stops.snap(*p));
+            let space = unit != Unit::Sentence && t.chars().all(char::is_whitespace);
+            let sign = unit != Unit::Sentence && !space && !t.chars().any(char::is_alphanumeric);
+            match out.last_mut() {
+                // Several signs in a row, such as dots, are one.
+                Some(l) if sign && signs => l.0.end = to,
+                _ => out.push((from..to, space)),
+            }
+            signs = sign;
+        }
+        out
+    }
+}
+
+/// How far beside its text a paragraph of a table still counts as being above or below a place.
+const BESIDE: f32 = 8.0;
+
+impl Session {
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+
+    /// Whether something is selected.
+    pub fn any_selected(&self) -> bool {
+        !self.selection.is_caret()
+    }
+
+    pub fn caret(&self) -> Option<Caret> {
+        let Pos { para, at } = self.selection.head;
+        self.layout.caret(para, at, self.at_end)
+    }
+
+    /// What is selected in each paragraph. One character more than there are stands for its end.
+    pub fn selected(&self) -> HashMap<NodeId, Range<u32>> {
+        let Some((from, to)) = self.snapshot().ordered(self.selection).filter(|(a, b)| a != b) else {
+            return HashMap::new();
+        };
+        let flow = self.flow(from.para);
+        let place = |id| flow.iter().position(|p| p.id == id);
+        let (Some(i), Some(j)) = (place(from.para), place(to.para)) else { return HashMap::new() };
+        let mut out = HashMap::new();
+        for (n, p) in flow.iter().enumerate().take(j + 1).skip(i) {
+            let start = if n == i { from.at } else { 0 };
+            let end = if n == j { to.at } else { p.len() + 1 };
+            if start < end {
+                out.insert(p.id, start as u32..end as u32);
+            }
+        }
+        out
+    }
+
+    /// The paragraphs that the caret can go through from here: the whole text, or one note.
+    pub(crate) fn flow(&self, id: NodeId) -> Vec<Arc<Para>> {
+        for story in &self.snapshot().stories {
+            let all = story.paras();
+            if !all.iter().any(|p| p.id == id) {
+                continue;
+            }
+            for b in &story.blocks {
+                if let Block::Group(g) = b
+                    && g.kind == GroupKind::Note
+                {
+                    let mut paras = Vec::new();
+                    b.each_para(&mut |p| paras.push(p.clone()));
+                    if paras.iter().any(|p| p.id == id) {
+                        return paras;
+                    }
+                }
+            }
+            return all.into_iter().cloned().collect();
+        }
+        Vec::new()
+    }
+
+    fn around(&self, id: NodeId) -> Option<Around> {
+        let para = self.snapshot().para(id)?.clone();
+        let shown = self.layout.shown(id)?.clone();
+        let stops = Stops::new(&para, &shown);
+        Some(Around { para, shown, stops })
+    }
+
+    /// The next paragraph that shows, or the one before.
+    pub(crate) fn neighbour(&self, id: NodeId, after: bool) -> Option<Arc<Para>> {
+        let flow = self.flow(id);
+        let i = flow.iter().position(|p| p.id == id)?;
+        let shows = |p: &&Arc<Para>| self.layout.shown(p.id).is_some();
+        if after { flow[i + 1..].iter().find(shows).cloned() } else { flow[..i].iter().rev().find(shows).cloned() }
+    }
+
+    /// The place for the caret that comes down to this one.
+    pub(crate) fn snap(&self, pos: Pos) -> Pos {
+        self.around(pos.para).map_or(pos, |a| a.at(a.stops.snap(pos.at)))
+    }
+
+    /// Whether nothing that shows comes before `pos` in its paragraph, and whether nothing comes after.
+    pub(crate) fn edges(&self, pos: Pos) -> (bool, bool) {
+        self.around(pos.para).map_or((pos.at == 0, true), |a| {
+            let at = a.stops.snap(pos.at);
+            (at == a.stops.first(), at == a.stops.last())
+        })
+    }
+
+    /// Moves the caret. With `extend` the text it passes is selected.
+    pub fn go(&mut self, motion: Motion, extend: bool) {
+        self.doc.break_typing();
+        let here = self.selection.head;
+        if !extend
+            && self.any_selected()
+            && matches!(motion, Motion::Left | Motion::Right)
+            && let Some((from, to)) = self.snapshot().ordered(self.selection)
+        {
+            let at = if motion == Motion::Left { from } else { to };
+            return self.stand(at, at, false);
+        }
+        let goal = self.goal;
+        let Some((to, at_end)) = self.target(motion) else { return };
+        self.stand(if extend { self.selection.anchor } else { to }, to, at_end);
+        if matches!(motion, Motion::Up | Motion::Down) {
+            self.goal = goal.or_else(|| self.layout.caret(here.para, here.at, false).map(|c| c.x));
+        }
+    }
+
+    /// Selects from `anchor` to `head`.
+    pub(crate) fn stand(&mut self, anchor: Pos, head: Pos, at_end: bool) {
+        self.selection = Selection { anchor, head };
+        self.at_end = at_end;
+        self.goal = None;
+    }
+
+    /// Where a motion leads from the caret, and whether it is at the end of a wrapped line there.
+    pub(crate) fn target(&self, motion: Motion) -> Option<(Pos, bool)> {
+        let here = self.selection.head;
+        let a = self.around(here.para)?;
+        let at = a.stops.snap(here.at);
+        let beside = |after: bool| {
+            let n = self.around(self.neighbour(here.para, after)?.id)?;
+            Some(if after { n.first() } else { n.last() })
+        };
+        let next = |p: Option<Pos>| p.map(|p| (p, false));
+        // In text from right to left, the key that points left goes on in the text.
+        let motion = match motion {
+            Motion::Left if a.shown.format.bidi => Motion::Right,
+            Motion::Right if a.shown.format.bidi => Motion::Left,
+            Motion::WordLeft if a.shown.format.bidi => Motion::WordRight,
+            Motion::WordRight if a.shown.format.bidi => Motion::WordLeft,
+            m => m,
+        };
+        match motion {
+            Motion::Left => next(a.stops.before(at).map(|i| a.at(i)).or_else(|| beside(false))),
+            Motion::Right => next(a.stops.after(at).map(|i| a.at(i)).or_else(|| beside(true))),
+            Motion::WordLeft => {
+                let words = a.pieces(Unit::Word);
+                let to = words.iter().rev().filter(|w| !w.1).map(|w| w.0.start).find(|s| *s < at);
+                let to = to.or((at > a.stops.first()).then(|| a.stops.first()));
+                next(to.map(|i| a.at(i)).or_else(|| beside(false)))
+            }
+            Motion::WordRight => {
+                let words = a.pieces(Unit::Word);
+                let to = words.iter().filter(|w| !w.1).map(|w| w.0.start).find(|s| *s > at);
+                let to = to.or((at < a.stops.last()).then(|| a.stops.last()));
+                next(to.map(|i| a.at(i)).or_else(|| beside(true)))
+            }
+            Motion::LineStart | Motion::LineEnd => {
+                let n = a.shown.line_of(at as u32, self.at_end);
+                Some(line_edge(&a, n, motion == Motion::LineEnd))
+            }
+            Motion::ParaUp if at > a.stops.first() => Some((a.first(), false)),
+            Motion::ParaUp => {
+                let n = self.around(self.neighbour(here.para, false)?.id)?;
+                Some((n.first(), false))
+            }
+            Motion::ParaDown => next(beside(true).or(Some(a.last()))),
+            Motion::Start | Motion::End => {
+                let flow = self.flow(here.para);
+                let shows = |p: &&Arc<Para>| self.layout.shown(p.id).is_some();
+                let p = if motion == Motion::Start { flow.iter().find(shows) } else { flow.iter().rev().find(shows) };
+                let n = self.around(p?.id)?;
+                Some((if motion == Motion::Start { n.first() } else { n.last() }, false))
+            }
+            Motion::Up | Motion::Down => self.vertical(&a, at, motion == Motion::Down),
+        }
+    }
+
+    /// The line above or below. Between paragraphs of plain text that is the next one, wherever it
+    /// went. In a table it is what lies there on the page.
+    fn vertical(&self, a: &Around, at: usize, down: bool) -> Option<(Pos, bool)> {
+        let goal = self.goal.or_else(|| self.layout.caret(a.para.id, at, self.at_end).map(|c| c.x))?;
+        let lines = self.layout.lines(a.para.id);
+        let n = a.shown.line_of(at as u32, self.at_end);
+        let i = lines.iter().position(|l| l.line == n)?;
+        let here = lines[i];
+        let within = if down { lines.get(i + 1) } else { i.checked_sub(1).map(|i| &lines[i]) };
+        if let Some(l) = within {
+            return self.on_line(a, l, &here, goal);
+        }
+        let land = |id: NodeId| {
+            let n = self.around(id)?;
+            let lines = self.layout.lines(id);
+            let l = if down { lines.first() } else { lines.last() }?;
+            self.on_line(&n, l, &here, goal)
+        };
+        let next = self.neighbour(a.para.id, down)?;
+        let (mine, other) = (self.table_with(a.para.id), self.table_with(next.id));
+        let Some(table) = mine.clone().or(other) else { return land(next.id) };
+        let mut inside: Vec<Arc<Para>> = Vec::new();
+        Block::Group(table).each_para(&mut |p| inside.push(p.clone()));
+        let mut best: Option<(LineAt, NodeId)> = None;
+        for p in &inside {
+            for l in self.layout.lines(p.id) {
+                let past = match (mine.is_some(), down) {
+                    (false, _) => true,
+                    (_, true) => (l.page, l.top) >= (here.page, here.top + here.height - 1.0),
+                    (_, false) => (l.page, l.top + l.height) <= (here.page, here.top + 1.0),
+                };
+                if !past || goal < l.x - BESIDE || goal > l.x + l.width + BESIDE {
+                    continue;
+                }
+                let nearer = best.is_none_or(|(b, _)| {
+                    if down { (l.page, l.top) < (b.page, b.top) } else { (l.page, l.top) > (b.page, b.top) }
+                });
+                if nearer {
+                    best = Some((l, p.id));
+                }
+            }
+        }
+        if let Some((l, id)) = best {
+            return self.on_line(&self.around(id)?, &l, &here, goal);
+        }
+        if mine.is_none() {
+            return land(next.id);
+        }
+        let edge = if down { inside.last() } else { inside.first() }?;
+        land(self.neighbour(edge.id, down)?.id)
+    }
+
+    fn on_line(&self, a: &Around, l: &LineAt, from: &LineAt, goal: f32) -> Option<(Pos, bool)> {
+        // In another column the caret keeps its distance from the edge of the text.
+        let same = goal >= l.x - BESIDE && goal <= l.x + l.width + BESIDE;
+        let x = if same { goal - l.x } else { goal - from.x };
+        let (at, end) = a.shown.hit(l.line, x);
+        Some(settle(a, l.line, at as usize, end))
+    }
+
+    /// The outermost table around a paragraph.
+    fn table_with(&self, id: NodeId) -> Option<Arc<Group>> {
+        fn find(blocks: &[Block], id: NodeId) -> Option<Arc<Group>> {
+            blocks.iter().find_map(|b| {
+                let Block::Group(g) = b else { return None };
+                let mut inside = false;
+                b.each_para(&mut |p| inside |= p.id == id);
+                if !inside {
+                    None
+                } else if g.kind == GroupKind::Table {
+                    Some(g.clone())
+                } else {
+                    find(&g.kids, id)
+                }
+            })
+        }
+        self.snapshot().stories.iter().find_map(|s| find(&s.blocks, id))
+    }
+
+    pub fn select_all(&mut self) {
+        self.doc.break_typing();
+        let here = self.selection.head.para;
+        let flow = self.flow(here);
+        if let (Some(a), Some(z)) = (flow.first(), flow.last()) {
+            self.stand(Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() }, false);
+        }
+    }
+
+    /// Where in the text a point on a page is.
+    fn under(&self, page: usize, x: f32, y: f32) -> Option<(Pos, bool)> {
+        let (id, at, end) = self.layout.hit(page, x, y, &[Area::Body, Area::Note])?;
+        let a = self.around(id)?;
+        let line = a.shown.line_of(at as u32, end);
+        Some(settle(&a, line, at, end))
+    }
+
+    /// The word, line or paragraph around a place.
+    fn unit(&self, pos: Pos, at_end: bool, unit: Unit) -> (Pos, Pos) {
+        let Some(a) = self.around(pos.para) else { return (pos, pos) };
+        match unit {
+            Unit::Char => (pos, pos),
+            Unit::Word | Unit::Sentence => {
+                let all = a.pieces(unit);
+                let one = all.iter().find(|w| w.0.contains(&pos.at)).or(all.last());
+                one.map_or((pos, pos), |(r, _)| (a.at(r.start), a.at(r.end)))
+            }
+            Unit::Line => {
+                let n = a.shown.line_of(pos.at as u32, at_end);
+                (line_edge(&a, n, false).0, line_edge(&a, n, true).0)
+            }
+            Unit::Para => {
+                // The end of the paragraph is part of it, except at the end of a cell or the text.
+                let start = Pos { para: pos.para, at: 0 };
+                let next = self.neighbour(pos.para, true).filter(|n| self.beside(pos.para, n.id));
+                (start, next.map_or(Pos { at: a.para.len(), ..start }, |n| Pos { para: n.id, at: 0 }))
+            }
+        }
+    }
+
+    /// Whether two paragraphs that follow each other are in the same cell, or both in the text.
+    pub(crate) fn beside(&self, a: NodeId, b: NodeId) -> bool {
+        fn holder(blocks: &[Block], id: NodeId, own: NodeId) -> Option<NodeId> {
+            blocks.iter().find_map(|k| match k {
+                Block::Para(p) => (p.id == id).then_some(own),
+                Block::Group(g) => holder(&g.kids, id, if g.kind == GroupKind::Wrap { own } else { g.id }),
+                _ => None,
+            })
+        }
+        let find = |id| self.snapshot().stories.iter().find_map(|s| holder(&s.blocks, id, NodeId::NONE));
+        find(a) == find(b)
+    }
+
+    /// A press of the mouse at a point on a page. With `extend` the selection grows to there.
+    pub fn press(&mut self, page: usize, x: f32, y: f32, unit: Unit, extend: bool) {
+        self.doc.break_typing();
+        let Some((pos, end)) = self.under(page, x, y) else { return };
+        if extend {
+            let anchor = self.selection.anchor;
+            self.grab = Some((unit, (anchor, anchor)));
+            return self.drag(page, x, y);
+        }
+        let (a, z) = self.unit(pos, end, unit);
+        self.grab = Some((unit, (a, z)));
+        self.stand(a, z, end && unit == Unit::Char);
+    }
+
+    /// The mouse moved on with its button held down.
+    pub fn drag(&mut self, page: usize, x: f32, y: f32) {
+        let (Some((unit, first)), Some((pos, end))) = (self.grab, self.under(page, x, y)) else { return };
+        let here = self.unit(pos, end, unit);
+        let after =
+            self.snapshot().ordered(Selection { anchor: first.0, head: pos }).is_some_and(|(a, _)| a == first.0);
+        let (anchor, head) = if after { (first.0, here.1) } else { (first.1, here.0) };
+        self.stand(anchor, head, end && unit == Unit::Char);
+    }
+
+    /// Whether a point on a page is on the selected text.
+    pub fn over_selection(&self, page: usize, x: f32, y: f32) -> bool {
+        self.selected().into_iter().any(|(id, r)| {
+            let places = self.layout.cover(id, r.start as usize..r.end as usize);
+            places.iter().any(|(p, r)| *p == page && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+        })
+    }
+}
+
+/// The start or end of a line.
+fn line_edge(a: &Around, n: usize, end: bool) -> (Pos, bool) {
+    let l = &a.shown.lines[n];
+    if !end {
+        return (a.at(a.stops.snap(l.chars.start as usize)), false);
+    }
+    if n + 1 == a.shown.lines.len() && l.force.is_none() {
+        return (a.last(), false);
+    }
+    settle(a, n, l.chars.end as usize, true)
+}
+
+/// A place found on a line, as one where the caret can stand and stays on that line.
+fn settle(a: &Around, n: usize, at: usize, end: bool) -> (Pos, bool) {
+    let l = &a.shown.lines[n];
+    let to = a.stops.snap(at);
+    if at < l.chars.end as usize || (n + 1 == a.shown.lines.len() && l.force.is_none()) {
+        return (a.at(to), false);
+    }
+    // After a line break is already on the next line.
+    match l.force {
+        Some(_) => (a.at(a.stops.before(at).unwrap_or(to)), false),
+        None => (a.at(to), end),
+    }
+}

@@ -11,5 +11,9 @@ workspace = true
 
 [dependencies]
 thiserror = "2"
+unicode-segmentation = "1"
 write-doc = { path = "../write-doc" }
 write-layout = { path = "../write-layout" }
+
+[dev-dependencies]
+proptest = "1"

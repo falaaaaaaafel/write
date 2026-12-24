@@ -1,6 +1,6 @@
 //! Page setup: the size of the paper, its margins and columns, and which headers it shows.
 use crate::object::Rect;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use write_doc::{
     Snapshot,
     format::{Border, Edges, Formats, VAlign},
@@ -49,7 +49,7 @@ pub struct Section {
     pub own: Vec<(bool, Which)>,
     pub first_differs: bool,
     pub number_start: Option<i32>,
-    pub number_format: String,
+    pub number_format: Arc<str>,
     /// Distance between the lines of the grid, when it is in use.
     pub grid: Option<f32>,
     pub valign: VAlign,
@@ -60,6 +60,11 @@ pub struct Section {
 }
 
 impl Section {
+    /// Whether both look the same, wherever they are in the text.
+    pub(crate) fn alike(&self, other: &Section) -> bool {
+        let blocks = self.blocks.clone();
+        *self == Section { blocks, ..other.clone() }
+    }
     /// The area between the margins, before headers push it.
     pub fn body(&self) -> Rect {
         let (w, h) = self.size;

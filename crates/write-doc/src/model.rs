@@ -3,13 +3,16 @@
 //! Formatting is kept as the original property elements, keyed by name. That way a property Write
 //! has never heard of is carried along like any other, and nothing is lost by opening a file.
 use crate::xml::{El, parse_fragment};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 /// Identifies a paragraph, table, row and so on for as long as the document lives.
 ///
 /// Undo gives a paragraph it brings back the same id as before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub(crate) u64);
+
+/// Something for each of many nodes, quick to look up.
+pub type IdMap<V> = rustc_hash::FxHashMap<NodeId, V>;
 
 impl NodeId {
     /// Stands for nothing in any document.
@@ -174,9 +177,30 @@ impl Para {
     pub fn run_at(&self, at: usize) -> Option<&Run> {
         self.spans().find(|(s, r)| (*s..s + r.len).contains(&at)).map(|(_, r)| r)
     }
-    /// The text a reader sees, without objects.
+    /// The text a reader sees, without objects and without what a tracked change took out.
     pub fn plain(&self) -> String {
-        self.text.chars().filter(|c| *c != OBJECT).collect()
+        self.plain_in(0..usize::MAX)
+    }
+    /// The same for a part of the paragraph.
+    pub fn plain_in(&self, range: Range<usize>) -> String {
+        let mut out = String::new();
+        let mut wraps: Vec<bool> = Vec::new();
+        let mut chars = self.text.chars();
+        for (at, r) in self.spans() {
+            let part = chars.by_ref().take(r.len);
+            match &r.obj {
+                Some(o) if o.kind == ObjKind::Open => wraps.push(matches!(o.name(), "w:del" | "w:moveFrom")),
+                Some(o) if o.kind == ObjKind::Close => drop(wraps.pop()),
+                Some(o) if o.name() == "w:noBreakHyphen" && range.contains(&at) => out.push('-'),
+                None if !wraps.contains(&true) => {
+                    out.extend(part.enumerate().filter(|(i, _)| range.contains(&(at + i))).map(|(_, c)| c));
+                    continue;
+                }
+                _ => {}
+            }
+            part.for_each(drop);
+        }
+        out
     }
 }
 
@@ -275,6 +299,12 @@ pub struct Story {
 }
 
 impl Story {
+    /// Whether nothing in it changed. Cheap, because what did not change is the same allocation.
+    pub fn same(&self, other: &Story) -> bool {
+        std::ptr::eq(self, other)
+            || (self.blocks.len() == other.blocks.len()
+                && self.blocks.iter().zip(&other.blocks).all(|(a, b)| a.same(b) || a == b))
+    }
     pub fn paras(&self) -> Vec<&Arc<Para>> {
         let mut out = Vec::new();
         self.blocks.iter().for_each(|b| b.each_para(&mut |p| out.push(p)));

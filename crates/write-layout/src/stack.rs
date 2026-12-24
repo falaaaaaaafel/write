@@ -91,12 +91,14 @@ pub fn frame_space(b: Option<Border>) -> f32 {
     b.map_or(0.0, |b| b.space + b.width)
 }
 
+/// Whether something is drawn around or behind a paragraph.
+pub fn framed(f: &ParaFormat) -> bool {
+    let Edges { top, left, bottom, right } = f.borders;
+    top.or(left).or(bottom).or(right).is_some() || f.shade.is_some()
+}
+
 /// Whether two paragraphs are drawn as one block with one frame (SP-12).
 pub fn joined(a: &ParaFormat, b: &ParaFormat) -> bool {
-    let framed = |f: &ParaFormat| {
-        let Edges { top, left, bottom, right } = f.borders;
-        top.or(left).or(bottom).or(right).is_some() || f.shade.is_some()
-    };
     framed(a)
         && a.borders == b.borders
         && a.between == b.between
@@ -162,6 +164,12 @@ impl Engine {
                     // The empty paragraph that must follow a table inside a cell takes no room.
                     let after_table = i > 0 && matches!(&blocks[i - 1], Block::Group(g) if g.kind == GroupKind::Table);
                     if after_table && i + 1 == blocks.len() && p.is_empty() && at.cell.is_some() {
+                        let flat = Arc::new(para.flat());
+                        if !flat.lines.is_empty() {
+                            let part = s.parts.len();
+                            s.atoms.push(Atom { part, line: 0, top: *y, bottom: *y, free: false, notes: vec![] });
+                            s.parts.push(Part::Para(ParaPart { para: flat, y: *y, above: None, below: false }));
+                        }
                         continue;
                     }
                     let f = para.format.clone();

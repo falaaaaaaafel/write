@@ -5,10 +5,10 @@ use crate::{
     object::{Art, Rect},
     section::{Section, Which},
 };
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 use write_doc::{
     format::{Border, Formats, Rgb},
-    model::NodeId,
+    model::{IdMap, NodeId},
 };
 
 pub struct Layout {
@@ -20,7 +20,7 @@ pub struct Layout {
     /// Blocks that could not be placed. Always zero, unless there is a mistake in the layout.
     pub stuck: usize,
     /// Where each paragraph of the text is: page and item.
-    pub(crate) index: HashMap<NodeId, Vec<(usize, usize)>>,
+    pub(crate) index: IdMap<Vec<(usize, usize)>>,
 }
 
 #[derive(Debug)]
@@ -95,6 +95,18 @@ pub struct Caret {
     pub height: f32,
 }
 
+/// A line of text on a page.
+#[derive(Clone, Copy, Debug)]
+pub struct LineAt {
+    pub page: usize,
+    pub line: usize,
+    /// The left edge and width of the paragraph, which the line may not fill.
+    pub x: f32,
+    pub width: f32,
+    pub top: f32,
+    pub height: f32,
+}
+
 impl Layout {
     pub(crate) fn new(
         pages: Vec<Arc<Page>>,
@@ -103,7 +115,7 @@ impl Layout {
         faces: Vec<Arc<Face>>,
         stuck: usize,
     ) -> Self {
-        let mut index: HashMap<NodeId, Vec<(usize, usize)>> = HashMap::new();
+        let mut index: IdMap<Vec<(usize, usize)>> = IdMap::default();
         for (n, p) in pages.iter().enumerate() {
             for (i, item) in p.items.iter().enumerate() {
                 if let What::Text { para, .. } = &item.what {
@@ -124,6 +136,25 @@ impl Layout {
     /// The first page that shows the paragraph.
     pub fn page_of(&self, id: NodeId) -> Option<usize> {
         self.index.get(&id).and_then(|v| v.first()).map(|(p, _)| *p)
+    }
+
+    /// A paragraph as it is laid out, unless it does not show.
+    pub fn shown(&self, id: NodeId) -> Option<&Arc<ParaBox>> {
+        self.index.get(&id)?.first().map(|p| self.text(*p).0)
+    }
+
+    /// The lines of a paragraph in order. One that shows more than once, such as a table heading,
+    /// counts where it shows first.
+    pub fn lines(&self, id: NodeId) -> Vec<LineAt> {
+        let mut out: Vec<LineAt> = Vec::new();
+        for place in self.index.get(&id).into_iter().flatten() {
+            let (para, lines, x, y) = self.text(*place);
+            for line in lines.clone().filter(|n| out.last().is_none_or(|l| l.line < *n)).collect::<Vec<_>>() {
+                let l = &para.lines[line];
+                out.push(LineAt { page: place.0, line, x, width: para.width, top: y + l.top, height: l.height });
+            }
+        }
+        out
     }
 
     /// Where the caret before character `at` is. `end` keeps it at the end of a wrapped line.

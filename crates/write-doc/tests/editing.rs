@@ -215,6 +215,7 @@ enum Op {
     Delete(usize, usize, usize, usize),
     Format(usize, usize, usize, bool),
     Align(usize, bool),
+    Paste(usize, usize, usize, usize, usize, usize),
     Undo,
     Redo,
 }
@@ -226,14 +227,21 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (n.clone(), n.clone()).prop_map(|(p, a)| Op::Split(p, a)),
         3 => (n.clone(), n.clone(), n.clone(), n.clone()).prop_map(|(p, a, q, b)| Op::Delete(p, a, q, b)),
         2 => (n.clone(), n.clone(), n.clone(), any::<bool>()).prop_map(|(p, a, b, on)| Op::Format(p, a, b, on)),
-        1 => (n, any::<bool>()).prop_map(|(p, on)| Op::Align(p, on)),
+        1 => (n.clone(), any::<bool>()).prop_map(|(p, on)| Op::Align(p, on)),
+        2 => (n.clone(), n.clone(), n.clone(), n.clone(), n.clone(), n).prop_map(|(p, a, q, b, r, c)| Op::Paste(p, a, q, b, r, c)),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
 }
 
+/// `CASES=5000` looks harder than there is time for on every run.
+fn config() -> ProptestConfig {
+    let cases = std::env::var("CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(400);
+    ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(config())]
 
     /// Whatever is done, the file that is saved says the same as the open document, undo leads
     /// back to the start, and redo to where we were.
@@ -260,15 +268,26 @@ proptest! {
                     d.edit(None, |e| e.format(x.para, x.at.min(y.at)..x.at.max(y.at), "b", on.then_some("<w:b/>")).map(|_| None)).unwrap();
                 }
                 Op::Align(p, on) => { let at = pos(&d, p, 0); d.edit(None, |e| e.set_prop(at.para, "jc", on.then_some("<w:jc w:val=\"right\"/>")).map(|_| None)).unwrap(); }
+                Op::Paste(p, a, q, b, r, c) => {
+                    let s = Selection { anchor: pos(&d, p, a), head: pos(&d, q, b) };
+                    if let Some(clip) = d.copy(s) {
+                        let at = pos(&d, r, c);
+                        let after = d.edit(None, |e| e.paste(at, &clip).map(Selection::caret).map(Some)).unwrap().unwrap();
+                        let p = d.snapshot().para(after.head.para).unwrap();
+                        prop_assert!(after.head.at <= p.len());
+                    }
+                }
                 Op::Undo => drop(d.undo().unwrap()),
                 Op::Redo => drop(d.redo().unwrap()),
             }
+            prop_assert!(d.is_current(), "the snapshot misses a change");
         }
         let (now, now_ids) = (say(&d), ids(&d));
         let again = Document::open(&d.save().unwrap()).unwrap();
         prop_assert_eq!(&now, &say(&again));
         let mut steps = 0;
         while d.can_undo() { d.undo().unwrap(); steps += 1; }
+        prop_assert!(d.is_current());
         prop_assert_eq!(&start, &(say(&d), ids(&d)));
         for _ in 0..steps { d.redo().unwrap(); }
         prop_assert_eq!((&now, &now_ids), (&say(&d), &ids(&d)));

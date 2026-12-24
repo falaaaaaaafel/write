@@ -1,0 +1,53 @@
+//! Measures how long writing in a document takes: `speed <file.docx>…`
+use std::{path::Path, time::Instant};
+use write_layout::fonts::Fonts;
+use write_session::{Motion, Session};
+
+fn main() {
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+    for file in std::env::args().skip(1) {
+        let t = Instant::now();
+        let mut s = match Session::open(Path::new(&file), Fonts::new(&fonts, true)) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{e}");
+                continue;
+            }
+        };
+        let paras = s.snapshot().body().paras().len();
+        println!("{} pages, {paras} paragraphs, open {:.0?}  {file}", s.layout().pages.len(), t.elapsed());
+        let show = |what: &str, mut all: Vec<f64>| {
+            all.sort_by(f64::total_cmp);
+            let at = |p: usize| all[(all.len() - 1) * p / 100];
+            println!("  {what:<22} middle {:6.1} ms   95% {:6.1} ms   worst {:6.1} ms", at(50), at(95), at(100));
+        };
+        let time = |s: &mut Session, what: &str, n: usize, f: &mut dyn FnMut(&mut Session, usize)| {
+            let run = |i: usize| {
+                let t = Instant::now();
+                f(s, i);
+                t.elapsed().as_secs_f64() * 1000.0
+            };
+            show(what, (0..n).map(run).collect());
+        };
+        let key = |s: &mut Session, i: usize| {
+            let c = if i % 6 == 5 { ' ' } else { 'e' };
+            s.input(&c.to_string()).expect("typing works");
+        };
+        time(&mut s, "type at the start", 60, &mut |s, i| key(s, i));
+        for _ in 0..paras / 2 {
+            if s.layout().page_of(s.selection().head.para).is_some_and(|p| p * 2 > s.layout().pages.len()) {
+                break;
+            }
+            (0..(paras / 100).max(1)).for_each(|_| s.go(Motion::ParaDown, false));
+        }
+        time(&mut s, "type in the middle", 60, &mut |s, i| key(s, i));
+        time(&mut s, "enter", 12, &mut |s, _| s.enter().expect("enter works"));
+        time(&mut s, "backspace", 24, &mut |s, _| s.erase(Motion::Left).expect("erasing works"));
+        time(&mut s, "arrow down", 60, &mut |s, _| s.go(Motion::Down, false));
+        time(&mut s, "arrow right", 60, &mut |s, _| s.go(Motion::Right, false));
+        time(&mut s, "undo", 5, &mut |s, _| s.undo().expect("undo works"));
+        time(&mut s, "is it modified", 20, &mut |s, _| assert!(s.modified()));
+        time(&mut s, "prepare to save", 5, &mut |s, _| drop(s.draft()));
+        time(&mut s, "write the file", 3, &mut |s, _| drop(s.draft().save().expect("saving works")));
+    }
+}

@@ -43,7 +43,7 @@ fn engine() -> Engine {
 }
 
 fn lay(d: &Document) -> Layout {
-    let l = engine().layout(d.snapshot(), None);
+    let l = engine().layout(d.snapshot());
     assert_eq!(l.stuck, 0);
     l
 }
@@ -449,15 +449,36 @@ fn typing_only_shapes_what_changed_and_ends_up_the_same() {
     let rows: Vec<_> = (0..30).map(|n| ("", vec![p("", &format!("row {n}")), p("", "x")])).collect();
     let mut d = open(&format!("{text}{}{text}", table("", &rows)));
     let mut e = engine();
-    let mut l = e.layout(d.snapshot(), None);
+    let mut l = e.layout(d.snapshot());
     assert!(l.pages.len() > 10);
     for (n, para) in [(5, 5), (100, 100), (310, 310)] {
         let id = d.snapshot().body().paras()[para].id;
         d.edit(None, |e| e.insert_text(Pos { para: id, at: 1 }, "some more words ", None).map(|_| None)).unwrap();
-        l = e.layout(d.snapshot(), Some(&l));
+        l = e.layout(d.snapshot());
         assert!(e.shaped <= 2, "{} paragraphs shaped again for {n}", e.shaped);
         assert_eq!(lines(&l), lines(&lay(&d)));
     }
+}
+
+#[test]
+fn pages_after_a_change_are_taken_over_when_they_begin_as_before() {
+    let chapter = |n: usize| p("<w:pageBreakBefore/>", &format!("{n}")) + &p("", LONG).repeat(30);
+    let mut d = open(&(0..12).map(chapter).collect::<String>());
+    let mut e = engine();
+    let before = e.layout(d.snapshot());
+    assert_eq!(before.pages.len(), 24);
+    let kept = |a: &Layout, b: &Layout| -> Vec<bool> {
+        let new = |p| b.pages.iter().any(|q| std::sync::Arc::ptr_eq(p, q));
+        a.pages.iter().map(new).collect()
+    };
+    let id = d.snapshot().body().paras()[31 * 5 + 2].id;
+    d.edit(None, |e| e.insert_text(Pos { para: id, at: 0 }, LONG, None).map(|_| None)).unwrap();
+    let after = e.layout(d.snapshot());
+    let same = kept(&before, &after);
+    assert_eq!(same.iter().filter(|s| !**s).count(), 2, "only one chapter is new: {same:?}");
+    assert_eq!(lines(&after), lines(&lay(&d)));
+    // Nothing is left to do when nothing changed.
+    assert!(kept(&after, &e.layout(d.snapshot())).iter().all(|s| *s));
 }
 
 #[test]
@@ -476,4 +497,46 @@ fn dr_shapes_of_strict_files_are_shapes_too() {
     assert_ne!(usual, strict);
     assert!(art(&usual).unwrap().starts_with("Shape"));
     assert_eq!(art(&strict), art(&usual));
+}
+
+#[test]
+fn paragraphs_without_room_still_have_a_caret() {
+    let nested =
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    let table = nested.replace("<w:p/>", &format!("{nested}<w:p/>"));
+    let end = "<w:sectPr><w:type w:val=\"continuous\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>";
+    let (one, two, three) = (p("", "one"), p("", "two"), p("", "three"));
+    let d = open(&format!("{one}<w:p><w:pPr>{end}</w:pPr></w:p>{two}{table}{three}{end}"));
+    let l = lay(&d);
+    let paras = d.snapshot().body().paras();
+    let y = |n: usize| l.caret(paras[n].id, 0, false).unwrap_or_else(|| panic!("no caret in {n}")).top;
+    // 0 one, 1 the end of the section, 2 two, 3 in the inner table, 4 after it, 5 three
+    assert!((y(1) - y(2)).abs() < 2.0, "it takes no room: {} {}", y(1), y(2));
+    assert!(y(4) > y(3) && y(4) <= y(5), "{:?}", [y(2), y(3), y(4), y(5)]);
+    let c = l.caret(paras[2].id, 0, false).unwrap();
+    let (id, ..) = l.hit(c.page, c.x, c.top + 5.0, &[Area::Body]).unwrap();
+    assert_eq!(id, paras[2].id, "and a click there goes to what does show");
+}
+
+#[test]
+fn text_boxes_in_footers_know_the_number_of_pages() {
+    let field = "<w:p><w:fldSimple w:instr=\"NUMPAGES\"><w:r><w:t>7</w:t></w:r></w:fldSimple></w:p>";
+    let shape = float("<wp:wrapNone/>", 0, 0, 100, 40);
+    let shape = shape
+        .replace("</wps:spPr>", &format!("</wps:spPr><wps:txbx><w:txbxContent>{field}</w:txbxContent></wps:txbx>"));
+    assert!(shape.contains("NUMPAGES"));
+    let footer = ("f.xml", "footer", format!("<w:ftr><w:p>{shape}</w:p></w:ftr>"));
+    let sect = "<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdT0\"/></w:sectPr>";
+    let text = p("", "x") + &p("<w:pageBreakBefore/>", "x").repeat(11);
+    let l = lay(&open_with(&[footer], &format!("{text}{sect}")));
+    assert_eq!(l.pages.len(), 12);
+    // The file says 7. What is shown takes the place of that one character.
+    let digits = |p: &write_layout::Page| {
+        let shown = p.items.iter().filter_map(|i| match &i.what {
+            What::Text { para, .. } if i.area != Area::Body => Some(para.shaped.clusters.len()),
+            _ => None,
+        });
+        shown.sum::<usize>()
+    };
+    assert!(l.pages.iter().all(|p| digits(p) == 2), "{:?}", l.pages.iter().map(|p| digits(p)).collect::<Vec<_>>());
 }

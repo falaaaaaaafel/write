@@ -9,7 +9,7 @@ use write_layout::{Engine, What, fonts::Fonts, shape::Kind};
 fn report(bytes: &[u8], fonts: &std::path::Path) -> Option<String> {
     let d = Document::open(bytes).ok()?;
     let mut e = Engine::new(Fonts::new(fonts, false));
-    let l = e.layout(d.snapshot(), None);
+    let l = e.layout(d.snapshot());
     let mut out = String::new();
     if l.stuck > 0 {
         out.push_str("stuck\n");
