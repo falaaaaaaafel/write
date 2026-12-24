@@ -8,7 +8,8 @@ ribbon people already know, and shows the parts of a document that are usually h
 > **Status: planning.** The image above is a mockup. There is no application yet.
 
 - Decisions so far: [docs/keputusan.md](docs/keputusan.md) (Indonesian)
-- Word feature inventory: [docs/riset/01-inventaris-fitur-word.md](docs/riset/01-inventaris-fitur-word.md) (Indonesian)
+- First milestone: [docs/gelombang-1.md](docs/gelombang-1.md) (Indonesian)
+- Research: [docs/riset](docs/riset) (Indonesian)
 
 ## Licence
 

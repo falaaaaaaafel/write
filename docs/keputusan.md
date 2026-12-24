@@ -22,8 +22,19 @@ yang mematahkannya, dan catat alasannya di sini.
 | Kolaborasi | Semua perubahan dicatat sebagai operasi yang bisa digabung sejak awal. Sunting bersamaan di gelombang akhir |
 | Makro | VBA disimpan tetapi tidak dijalankan. Skrip sendiri dengan akses terbatas di gelombang akhir |
 | Ukuran kecocokan dengan Word | Tanpa Word asli: aturan resmi format, file uji berlisensi terbuka, dan jejak tata letak yang ditulis Word di dalam `.docx` |
+| Toolkit tampilan | GPUI, dikunci di versi 0.3.0 dengan Rust 1.100.0 |
+| Mesin tata letak | Ditulis sendiri. F-Office dan WordCraft tidak dipakai dan tidak dijalankan |
+| Gelombang 1 | Editor inti. Rinciannya di [gelombang-1.md](gelombang-1.md) |
+| Cara kerja | Tangkapan layar aplikasi sungguhan dikirim di setiap tahap yang terlihat. Berhenti hanya jika butuh keputusan |
 
-## Belum diputuskan
+## Ditetapkan tanpa ditanyakan
 
-- Toolkit tampilan (menunggu riset teknologi Rust)
-- Isi gelombang pertama
+Pilihan wajar yang diambil selama perencanaan. Semuanya mudah diubah.
+
+- Pintasan keyboard sama dengan Word.
+- Ikon dan warna milik sendiri atau berlisensi bebas. Tidak ada logo, ikon, atau font Microsoft.
+- Aplikasi tidak menghubungi internet dan tidak mengirim data pemakaian.
+- Ukuran kertas dokumen baru mengikuti wilayah komputer: A4 atau Letter.
+- Salinan pemulihan disimpan otomatis di komputer.
+- Font pengganti yang sama lebar disertakan. Nama font di dalam file tidak pernah diganti.
+- Mode gelap menyusul di gelombang 2.
