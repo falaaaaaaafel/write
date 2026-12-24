@@ -12,6 +12,7 @@ use gpui::{
 use std::{ops::Range, sync::Arc};
 use write_doc::model::IdMap;
 use write_layout::Layout;
+use write_session::Marked;
 
 pub const WIDTH: f32 = 236.0;
 /// The room for pages inside a card.
@@ -238,7 +239,7 @@ impl Nav {
         let picture = canvas(
             |_, _, _| (),
             move |b, (), w, cx| {
-                let (none, nothing) = (IdMap::default(), IdMap::default());
+                let (none, nothing) = (Marked::default(), IdMap::default());
                 let clip = b.intersect(&w.content_mask().bounds);
                 let v = View {
                     layout: &layout,

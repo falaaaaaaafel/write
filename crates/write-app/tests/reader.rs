@@ -24,6 +24,12 @@ impl Heard {
         let names = n["children"].as_array().cloned().unwrap_or_default();
         names.iter().map(|c| self.node(c.as_str().unwrap()).clone()).collect()
     }
+    fn runs(&self, n: &Value) -> Vec<Value> {
+        if n["aria"]["role"] == "TextRun" {
+            return vec![n.clone()];
+        }
+        self.inside(n).iter().flat_map(|n| self.runs(n)).collect()
+    }
     /// All of the text in one.
     fn text(&self) -> String {
         self.lines.iter().map(|l| &*l.1).collect()
@@ -44,6 +50,25 @@ impl Heard {
     }
 }
 
+/// The tables among these nodes, with their rows, their cells and what is in them.
+fn outline(h: &Heard, nodes: &[Value]) -> String {
+    let one = |n: &Value| {
+        let aria = &n["aria"];
+        let at = |key: &str| aria[key].as_u64().map_or_else(String::new, |v| format!(" {v}"));
+        let inside = || outline(h, &h.inside(n));
+        let chosen = if aria["selected"] == true { " selected" } else { "" };
+        match aria["role"].as_str().unwrap() {
+            "Table" => format!("table{} by{} [{}]", at("row_count"), at("column_count"), inside()),
+            "Row" => format!("row{} [{}]", at("row_index"), inside()),
+            "Cell" => format!("cell{}{}{chosen} [{}]", at("row_index"), at("column_index"), inside()),
+            "ColumnHeader" => format!("head{}{}{chosen} [{}]", at("row_index"), at("column_index"), inside()),
+            "TextRun" => aria["value"].as_str().unwrap().trim_end().to_string(),
+            _ => inside(),
+        }
+    };
+    nodes.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
 fn heard(app: &mut App) -> Heard {
     app.cx.simulate_accessibility_activation();
     app.cx.run_until_parked();
@@ -53,9 +78,9 @@ fn heard(app: &mut App) -> Heard {
         w.debug_a11y_tree_json().unwrap()
     });
     let mut out = Heard { tree: serde_json::from_str(&tree).unwrap(), lines: vec![] };
-    let paras = out.inside(out.pages());
-    let runs = paras.iter().flat_map(|p| out.inside(p)).filter(|r| r["aria"]["role"] == "TextRun");
-    out.lines = runs
+    out.lines = out
+        .runs(out.pages())
+        .into_iter()
         .map(|r| {
             let id = r["accesskit_id"].as_str().unwrap().parse().unwrap();
             (id, r["aria"]["value"].as_str().unwrap().to_string())
@@ -264,6 +289,27 @@ fn a_long_document_is_told_around_the_caret(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn less_is_told_around_pages_full_of_cells(cx: &mut TestAppContext) {
+    let mut app = start(None, cx);
+    app.typed("The end");
+    app.keys("ctrl-home");
+    // It ends on the third page.
+    app.run(Act::InsertTable(1, 120));
+    app.typed("Here");
+    assert_eq!(app.session(|s| s.layout().pages.len()), 3);
+    let h = heard(&mut app);
+    assert!(h.text().starts_with("Here") && h.text().ends_with("The end\n"));
+    // Every key would have to tell more than a thousand cells.
+    app.keys("ctrl-z ctrl-z");
+    app.run(Act::InsertTable(10, 120));
+    app.typed("Here");
+    assert_eq!(app.session(|s| s.layout().pages.len()), 3);
+    let h = heard(&mut app);
+    assert!(h.text().starts_with("Here") && !h.text().contains("The end"), "{}", h.text());
+    assert_eq!(caret(&mut app), said("Here", "\n", ""));
+}
+
+#[gpui::test]
 fn a_header_is_told_while_it_is_written(cx: &mut TestAppContext) {
     let mut app = start(None, cx);
     app.typed("Ebb");
@@ -275,4 +321,66 @@ fn a_header_is_told_while_it_is_written(cx: &mut TestAppContext) {
     assert_eq!(caret(&mut app).1, "\n");
     app.keys("escape");
     assert_eq!(heard(&mut app).text(), "Ebb\n");
+}
+
+#[gpui::test]
+fn tables_are_told_by_row_and_cell(cx: &mut TestAppContext) {
+    let mut app = start(None, cx);
+    app.typed("Tides");
+    app.keys("enter");
+    app.run(Act::InsertTable(2, 2));
+    app.typed("Place");
+    app.keys("tab");
+    app.typed("High");
+    app.keys("tab");
+    app.typed("Bay");
+    app.keys("enter");
+    app.typed("and cape");
+    app.run(Act::SelectCells(write_session::Unit::Row));
+    let h = heard(&mut app);
+    let rows = "row 0 [cell 0 0 [Place], cell 0 1 [High]], \
+        row 1 [cell 1 0 selected [Bay, and cape], cell 1 1 selected []]";
+    assert_eq!(outline(&h, &h.inside(h.pages())), format!("Tides, table 2 by 2 [{rows}], "));
+    // The text is still one text, with the selection in it.
+    assert_eq!(caret(&mut app).2, "Bay\nand cape\n");
+    app.keys("ctrl-home down");
+    app.tap("Table Layout tab");
+    app.tap("Repeat Header Rows");
+    let h = heard(&mut app);
+    let all = outline(&h, &h.inside(h.pages()));
+    assert!(all.contains("row 0 [head 0 0 [Place], head 0 1 [High]], row 1 [cell 1 0"), "{all}");
+}
+
+/// What the control of this kind with this name says about itself.
+fn said_by(h: &Heard, role: &str, name: &str) -> Value {
+    let mut nodes = h.tree["nodes"].as_object().unwrap().values().map(|n| &n["aria"]);
+    let one = nodes.find(|a| a["label"] == name && a["role"] == role);
+    one.unwrap_or_else(|| panic!("there is no {role} “{name}”")).clone()
+}
+
+#[gpui::test]
+fn controls_and_lists_say_what_they_hold(cx: &mut TestAppContext) {
+    let mut app = start(None, cx);
+    app.run(Act::InsertTable(2, 2));
+    app.run(Act::PenStyle(Some(write_doc::format::LineStyle::Dashed)));
+    app.run(Act::PenWidth(2.25));
+    let h = heard(&mut app);
+    assert_eq!(said_by(&h, "Button", "Line Style")["value"], "Dashed");
+    assert_eq!(said_by(&h, "Button", "Line Width")["value"], "2¼ pt");
+    assert_eq!(said_by(&h, "Button", "Line Color")["value"], "Automatic");
+    assert_eq!(said_by(&h, "Button", "Table Grid")["toggled"], "True");
+    assert_eq!(said_by(&h, "Button", "Table Grid Light")["toggled"], "False");
+    app.tap("Line Color");
+    app.tap("Red");
+    let h = heard(&mut app);
+    assert_eq!(said_by(&h, "Button", "Line Color")["value"], "Red");
+    app.tap("All Table Styles");
+    let h = heard(&mut app);
+    said_by(&h, "Menu", "All Table Styles");
+    said_by(&h, "Group", "Grid Tables");
+    app.keys("escape");
+    app.tap("Insert tab");
+    app.tap("Table");
+    let h = heard(&mut app);
+    said_by(&h, "MenuItemRadio", "3 columns, 1 row");
 }

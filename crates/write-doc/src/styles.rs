@@ -71,7 +71,14 @@ impl StyleDraft {
     /// A style by name that every document can use, when this one does not have it yet.
     pub fn usual(f: &Formats, name: &str) -> Option<StyleDraft> {
         let named = |e: &El| e.get("w:name").and_then(El::val) == Some(name);
-        Self::usual_ones(f, named).pop().map(|s| s.0)
+        Self::usual_ones(f, named).pop().map(|s| s.0).or_else(|| Self::for_table(f, name))
+    }
+
+    fn for_table(f: &Formats, name: &str) -> Option<StyleDraft> {
+        let all = crate::table::styles::usual(f.theme());
+        let e = all.into_iter().map(|(_, e)| e).find(|e| e.get("w:name").and_then(El::val) == Some(name))?;
+        let base = f.named("Normal Table").map(|s| s.id.clone());
+        Some(StyleDraft { based_on: base, ..Self::read(e, false)? })
     }
 
     fn usual_ones(f: &Formats, wanted: impl Fn(&El) -> bool) -> Vec<(StyleDraft, u32)> {
@@ -147,15 +154,19 @@ impl StyleDraft {
 }
 
 /// An id that no style has yet. Like those of Word, ids are the plain letters and digits of the name.
-fn free_id(snap: &Snapshot, name: &str) -> String {
+fn free_id(snap: &Snapshot, d: &StyleDraft) -> String {
     let word = |w: &str| {
         let mut letters = w.chars().filter(char::is_ascii_alphanumeric);
         letters.next().into_iter().map(|c| c.to_ascii_uppercase()).chain(letters).collect::<String>()
     };
-    let base: String = name.split_whitespace().map(word).collect();
+    let base: String = d.name.split_whitespace().map(word).collect();
     let base = if base.is_empty() { "Style".to_string() } else { base };
     let taken =
         |id: &str| snap.styles.keys().filter_map(|k| k.strip_prefix("style:")).any(|k| k.eq_ignore_ascii_case(id));
+    // One that every document can use has an id already.
+    if let Some(id) = d.source.attr("w:styleId").filter(|id| !taken(id)) {
+        return id.to_string();
+    }
     (1..)
         .map(|n| if n == 1 { base.clone() } else { format!("{base}{n}") })
         .find(|id| !taken(id))
@@ -163,13 +174,22 @@ fn free_id(snap: &Snapshot, name: &str) -> String {
 }
 
 impl Editor<'_> {
+    /// The id of a style by name that every document can use, which this one gets when it is new.
+    pub(crate) fn usual_style(&mut self, name: &str) -> Result<Option<Arc<str>>> {
+        let f = Formats::new(self.snapshot());
+        if let Some(s) = f.named(name) {
+            return Ok(Some(s.id.clone()));
+        }
+        StyleDraft::usual(&f, name).map(|d| self.keep_style(&d)).transpose()
+    }
+
     /// Puts a style into the document, new or in place of what it was, and returns its id.
     pub fn keep_style(&mut self, d: &StyleDraft) -> Result<Arc<str>> {
         let snap = self.snapshot().clone();
         let known = |id: &Arc<str>| snap.styles.get(&format!("style:{id}")).is_some();
         let id = match &d.id {
             Some(id) => id.clone(),
-            None => free_id(&snap, &d.name).into(),
+            None => free_id(&snap, d).into(),
         };
         let mut e = d.source.clone();
         e.set("w:styleId", &id);

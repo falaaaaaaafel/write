@@ -11,14 +11,18 @@ use write_doc::{
         Align, Border, CellFormat, Edges, LineStyle, Merge, Rgb, RowFormat, RowHeight, TableFormat, VAlign, Width,
         rows_of,
     },
-    model::{Block, Group, GroupKind},
+    model::{Block, Group, GroupKind, NodeId},
+    table::columns_of,
 };
 
 #[derive(Debug)]
 pub struct TableBox {
+    pub id: NodeId,
     pub format: TableFormat,
     /// Left edge, from the left of the space the table was given.
     pub x: f32,
+    /// The width of the space the table was given.
+    pub room: f32,
     /// Edges of the grid columns, from `x`. One more than there are columns.
     pub grid: Vec<f32>,
     pub rows: Vec<RowBox>,
@@ -26,7 +30,10 @@ pub struct TableBox {
 
 #[derive(Debug)]
 pub struct RowBox {
+    pub id: NodeId,
     pub height: f32,
+    /// The height that its text takes, without the line above.
+    pub least: f32,
     /// Thickness of the line above, which is part of the height.
     pub line: f32,
     pub exact: bool,
@@ -38,6 +45,7 @@ pub struct RowBox {
 
 #[derive(Debug)]
 pub struct CellBox {
+    pub id: NodeId,
     /// Grid columns it covers.
     pub columns: std::ops::Range<usize>,
     pub stack: Stack,
@@ -50,9 +58,27 @@ pub struct CellBox {
     pub rows: usize,
 }
 
+impl RowBox {
+    /// The height as files count it: without the line above, and without the room below the text when
+    /// the height is fixed.
+    pub fn counted(&self) -> f32 {
+        let more = if self.exact { bottom_pad(&self.cells) } else { self.line };
+        self.height - more
+    }
+}
+
+/// The largest room below the text of some cells.
+fn bottom_pad(cells: &[CellBox]) -> f32 {
+    cells.iter().map(|c| c.pad.bottom).fold(0.0, f32::max)
+}
+
 impl TableBox {
     pub fn width(&self) -> f32 {
         self.grid.last().copied().unwrap_or(0.0)
+    }
+    /// The width of each column of the grid.
+    pub fn widths(&self) -> impl Iterator<Item = f32> {
+        self.grid.windows(2).map(|e| e[1] - e[0])
     }
     pub fn height(&self) -> f32 {
         self.rows.iter().map(|r| r.height).sum::<f32>() + self.bottom_line()
@@ -125,28 +151,24 @@ impl Engine {
         let source = rows_of(t);
         let mut rows: Vec<(&Arc<Group>, RowFormat, Vec<Cell>)> = Vec::new();
         let mut columns = format.grid.len();
+        let mut kept: Vec<&Vec<&Arc<Group>>> = Vec::new();
         for (r, cells) in &source {
             let f = formats.row(t, r);
             if f.deleted {
                 continue;
             }
             // Spans decide the column count, so conditions are worked out once it is known.
-            let spans: usize = cells
-                .iter()
-                .map(|c| {
-                    c.props.el("gridSpan").and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000)
-                })
-                .sum();
+            let spans: usize = cells.iter().map(|c| columns_of(&c.props)).sum();
             columns = columns.max(f.grid_before + spans + f.grid_after);
             rows.push((r, f, vec![]));
+            kept.push(cells);
         }
         let count = rows.len();
-        let kept: Vec<&Vec<&Arc<Group>>> =
-            source.iter().filter(|(r, _)| !formats.row(t, r).deleted).map(|(_, c)| c).collect();
+        let mut looks = formats.cells(t, &format, (count, columns));
         for (n, cells) in kept.iter().enumerate() {
             let mut col = rows[n].1.grid_before;
             for c in *cells {
-                let f = formats.cell(t, &format, c, (n, col), (count, columns));
+                let f = looks.of(c, (n, col));
                 let end = col + f.span;
                 rows[n].2.push(Cell { group: c, format: f, columns: col..end });
                 col = end;
@@ -167,7 +189,7 @@ impl Engine {
         };
 
         let mut out: Vec<RowBox> = Vec::with_capacity(rows.len());
-        for (n, (_, f, cells)) in rows.iter().enumerate() {
+        for (n, (group, f, cells)) in rows.iter().enumerate() {
             let mut boxes = Vec::with_capacity(cells.len());
             for c in cells {
                 let w = grid[c.columns.end.min(grid.len() - 1)] - grid[c.columns.start.min(grid.len() - 1)];
@@ -179,24 +201,20 @@ impl Engine {
                 } else {
                     self.stack(&c.group.kids, inner, &place)
                 };
-                let b = &c.format.borders;
-                let (first, last) = (n == 0, n + 1 == rows.len());
-                let (left, right) = (c.columns.start == f.grid_before, c.columns.end + f.grid_after >= columns);
-                let pick = |own: Option<Option<Border>>, outer: bool, edge: Option<Border>, inside: Option<Border>| {
-                    own.unwrap_or(if outer { edge } else { inside })
+                let outer = Edges {
+                    top: n == 0,
+                    bottom: n + 1 == rows.len(),
+                    left: c.columns.start == f.grid_before,
+                    right: c.columns.end + f.grid_after >= columns,
                 };
                 boxes.push(CellBox {
+                    id: c.group.id,
                     columns: c.columns.clone(),
                     stack,
                     pad: m,
                     valign: c.format.valign,
                     shade: c.format.shade,
-                    borders: Edges {
-                        top: pick(b.top, first, format.borders.top, format.inside_h),
-                        bottom: pick(b.bottom, last, format.borders.bottom, format.inside_h),
-                        left: pick(b.left, left, format.borders.left, format.inside_v),
-                        right: pick(b.right, right, format.borders.right, format.inside_v),
-                    },
+                    borders: format.lines(&c.format, outer),
                     merge: c.format.merge,
                     rows: 1,
                 });
@@ -206,7 +224,9 @@ impl Engine {
                 .and_then(|c| first_para(&c.group.kids))
                 .is_some_and(|p| formats.para(&p.props, Some(&cells[0].format.text)).keep_next);
             out.push(RowBox {
+                id: group.id,
                 height: 0.0,
+                least: 0.0,
                 line: 0.0,
                 exact: matches!(f.height, RowHeight::Exact(_)),
                 header: f.header,
@@ -218,7 +238,7 @@ impl Engine {
         self.depth -= 1;
         merge_rows(&mut out);
         heights(&mut out, &rows);
-        let table = Arc::new(TableBox { format, x, grid, rows: out });
+        let table = Arc::new(TableBox { id: t.id, room: width, format, x, grid, rows: out });
         self.keep_table(t, width, at, &table);
         table
     }
@@ -427,6 +447,13 @@ fn merge_rows(rows: &mut [RowBox]) {
 }
 
 fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) {
+    // The merged cells that end in each row: the row they begin in and which of its cells it is.
+    let mut ends: Vec<Vec<(usize, usize)>> = vec![vec![]; rows.len()];
+    for (r, row) in rows.iter().enumerate() {
+        for (n, c) in row.cells.iter().enumerate().filter(|(_, c)| c.rows > 1) {
+            ends[r + c.rows - 1].push((r, n));
+        }
+    }
     for r in 0..rows.len() {
         let above = if r > 0 { Some(&rows[r - 1]) } else { None };
         let line = rows[r]
@@ -451,8 +478,9 @@ fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) 
             .filter(|c| c.rows == 1 && c.merge != Merge::Continue)
             .map(|c| c.pad.top + c.stack.height + c.pad.bottom)
             .fold(0.0, f32::max);
-        let bottom = rows[r].cells.iter().map(|c| c.pad.bottom).fold(0.0, f32::max);
+        let bottom = bottom_pad(&rows[r].cells);
         rows[r].line = line;
+        rows[r].least = content;
         rows[r].height = match source[r].1.height {
             // TL-14
             RowHeight::Exact(h) => h + bottom,
@@ -460,18 +488,12 @@ fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) 
             RowHeight::Auto => line + content,
         };
         // A merged cell that needs more than its rows have makes the last of them higher.
-        for s in 0..=r {
-            for c in 0..rows[s].cells.len() {
-                let (span, need) = {
-                    let c = &rows[s].cells[c];
-                    (c.rows, c.pad.top + c.stack.height + c.pad.bottom)
-                };
-                if span > 1 && s + span == r + 1 && !rows[r].exact {
-                    let have: f32 = rows[s..=r].iter().map(|r| r.height).sum::<f32>() - rows[s].line;
-                    if need > have {
-                        rows[r].height += need - have;
-                    }
-                }
+        for (s, c) in &ends[r] {
+            let c = &rows[*s].cells[*c];
+            let need = c.pad.top + c.stack.height + c.pad.bottom;
+            let have: f32 = rows[*s..=r].iter().map(|r| r.height).sum::<f32>() - rows[*s].line;
+            if need > have && !rows[r].exact {
+                rows[r].height += need - have;
             }
         }
     }

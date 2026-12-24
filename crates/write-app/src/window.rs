@@ -8,7 +8,10 @@ use crate::{
     finder::Finder,
     home::{Home, style_name},
     keytips::{Controls, Does, KeyTips, Part, listing, part, tab_key},
-    kit::{FONT, Hushed, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped, zoom_slider},
+    kit::{
+        FONT, Hushed, Strip, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped,
+        zoom_slider,
+    },
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
     page_form::{NumberForm, PageForm},
@@ -16,15 +19,17 @@ use crate::{
     picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
     spread::{LEAST, MOST},
+    table_tab::{CountForm, Making, table_menu},
     theme::{between, ground, theme},
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity,
     FocusHandle, Focusable, HitboxBehavior, Hsla, ModifiersChangedEvent, MouseButton, Pixels, Point, Render,
-    ResizeEdge, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
+    ResizeEdge, Role, SharedString, Size, Stateful, Subscription, Task, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use std::path::PathBuf;
+use write_doc::table::TableChange;
 use write_session::{Session, recent::Recent};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -36,17 +41,29 @@ pub enum Tab {
     View,
     /// Headers and footers. It is there while one is being written.
     Margin,
-    /// The same for a picture, while one is selected.
+    /// The same for a table while the caret is in it: how it looks, and what it is made of.
+    TableDesign,
+    TableLayout,
+    /// And for a picture, while one is selected.
     Picture,
 }
 
-const TABS: [(Tab, &str); 7] = [
+impl Tab {
+    /// Whether it is there only while what it is about is being worked on.
+    fn comes_and_goes(self) -> bool {
+        matches!(self, Tab::Margin | Tab::TableDesign | Tab::TableLayout | Tab::Picture)
+    }
+}
+
+pub(crate) const TABS: [(Tab, &str); 9] = [
     (Tab::File, "File"),
     (Tab::Home, "Home"),
     (Tab::Insert, "Insert"),
     (Tab::Layout, "Layout"),
     (Tab::View, "View"),
     (Tab::Margin, "Header & Footer"),
+    (Tab::TableDesign, "Table Design"),
+    (Tab::TableLayout, "Table Layout"),
     (Tab::Picture, "Picture Format"),
 ];
 
@@ -56,13 +73,15 @@ pub struct Shell {
     pub(crate) tabs: [FocusHandle; TABS.len()],
     /// The last of the tabs that are always there, to go back to when another one goes.
     back: Tab,
-    /// Whether a header is being written, and whether a picture is selected.
+    /// Whether a header is being written, whether the caret is in a table, and whether a picture is
+    /// selected.
     in_margin: bool,
+    in_table: bool,
     on_picture: bool,
     pub(crate) show_nav: bool,
-    /// How far the ribbon is scrolled, and whether there is more of it to the left and to the right.
-    pub(crate) strip: ScrollHandle,
-    pub(crate) more: [bool; 2],
+    /// The ribbon and the row of its tabs, which may be wider than the window.
+    pub(crate) strip: Strip,
+    tab_strip: Strip,
     pub(crate) desk: Option<(Entity<Desk>, Entity<Nav>)>,
     /// The name of the file that is being opened.
     pub(crate) opening: Option<SharedString>,
@@ -137,10 +156,11 @@ impl Shell {
             tabs: [(); TABS.len()].map(|()| cx.focus_handle()),
             back: Tab::Home,
             in_margin: false,
+            in_table: false,
             on_picture: false,
             show_nav: true,
-            strip: ScrollHandle::new(),
-            more: [false; 2],
+            strip: Strip::default(),
+            tab_strip: Strip::default(),
             desk: None,
             opening: None,
             work: None,
@@ -329,7 +349,9 @@ impl Shell {
             Act::ToggleNav => self.show_nav = !self.show_nav,
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
             Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
-            Act::PageSetup(_) | Act::PageNumbers | Act::AltText => self.ask(act, w, cx),
+            Act::PageSetup(_) | Act::PageNumbers | Act::AltText | Act::TableSize | Act::SplitCells => {
+                self.ask(act, w, cx)
+            }
             Act::InsertPicture => self.ask_for_pictures(false, w, cx),
             Act::ChangePicture => self.ask_for_pictures(true, w, cx),
             // It has closed something else.
@@ -374,23 +396,11 @@ impl Shell {
     /// Scrolls the ribbon to the control that has the focus.
     pub(crate) fn follow_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = place_of_focus(w, cx) else { return };
-        let view = self.strip.bounds();
+        let view = self.strip.at.bounds();
         if view.top() <= at.top() && at.bottom() <= view.bottom() {
-            self.scroll_to(at, cx);
+            self.strip.bring(at);
+            cx.notify();
         }
-    }
-
-    /// Scrolls the ribbon so far that a place on it is in sight, with some room beside it.
-    pub(crate) fn scroll_to(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let (view, room) = (self.strip.bounds(), px(40.0));
-        let by = (view.right() - room - at.right()).min(px(0.0)) + (view.left() + room - at.left()).max(px(0.0));
-        self.scroll_ribbon(by, cx);
-    }
-
-    pub(crate) fn scroll_ribbon(&mut self, by: Pixels, cx: &mut Context<Self>) {
-        let to = (self.strip.offset().x + by).clamp(-self.strip.max_offset().x, px(0.0));
-        self.strip.set_offset(point(to, px(0.0)));
-        cx.notify();
     }
 
     /// Opens the dialog for this.
@@ -415,6 +425,16 @@ impl Shell {
                 let form = cx.new(|cx| AltForm::new(&session.borrow(), w, cx));
                 Dialog::of("Alt Text", form, 0, desk, w, cx)
             }
+            Act::TableSize => {
+                let insert: Making = Session::insert_table;
+                let form = cx.new(|cx| CountForm::new((5, 2), insert, w, cx));
+                Dialog::of("Insert Table", form, 0, desk, w, cx)
+            }
+            Act::SplitCells => {
+                let split: Making = |s, columns, rows| s.change_table(&TableChange::Split { columns, rows });
+                let form = cx.new(|cx| CountForm::new((2, 1), split, w, cx));
+                Dialog::of("Split Cells", form, 0, desk, w, cx)
+            }
             Act::NewStyle | Act::ModifyStyle(_) => {
                 let (draft, title) = {
                     let s = desk.read(cx).session().borrow();
@@ -427,9 +447,13 @@ impl Shell {
             }
             _ => Dialog::paragraph(desk, measure, w, cx),
         });
-        let watch = cx.subscribe_in(&dialog, w, |me, _, Closed, w, cx| {
+        let new_table = *act == Act::TableSize;
+        let watch = cx.subscribe_in(&dialog, w, move |me, _, Closed { done }, w, cx| {
             me.dialog = None;
             me.leave(w, cx);
+            if new_table && *done {
+                me.turn_to(Tab::TableDesign, cx);
+            }
         });
         self.dialog = Some((dialog, watch));
     }
@@ -450,18 +474,13 @@ impl Shell {
     pub(crate) fn on_desk(&mut self, _: &Entity<Desk>, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
             Event::Problem(text) => self.problem = Some(text.clone()),
-            Event::Picture => {
-                self.follow_caret(cx);
-                if self.offers(Tab::Picture) {
-                    self.tab = Tab::Picture;
-                }
-            }
+            Event::Tab(tab) => self.turn_to(*tab, cx),
             Event::Menu(at) => {
                 let t = theme();
                 let Some((desk, _)) = &self.desk else { return };
-                let (some, numbers, picture) = {
+                let (some, numbers, picture, table) = {
                     let s = desk.read(cx).session().borrow();
-                    (s.any_selected(), s.numbers(), picture_menu(&s))
+                    (s.any_selected(), s.numbers(), picture_menu(&s), table_menu(&s))
                 };
                 let mut items = vec![
                     Item::act("scissors", t.blue, "Cut", Act::Cut, some),
@@ -475,6 +494,7 @@ impl Shell {
                     self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
                     return cx.notify();
                 }
+                items.extend(table);
                 items.extend([Item::act("selection-all", t.violet, "Select All", Act::SelectAll, true), Item::Line]);
                 if let Some(n) = numbers {
                     let act = |image, name, act, on| Item::act(image, t.green, name, act, on);
@@ -495,23 +515,34 @@ impl Shell {
     fn offers(&self, tab: Tab) -> bool {
         match tab {
             Tab::Margin => self.in_margin,
+            Tab::TableDesign | Tab::TableLayout => self.in_table,
             Tab::Picture => self.on_picture,
             _ => true,
         }
     }
 
+    /// Opens a tab, if it is there by now.
+    fn turn_to(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.follow_caret(cx);
+        if self.offers(tab) {
+            self.tab = tab;
+        }
+        cx.notify();
+    }
+
     /// Turns to the tab for headers when the caret comes into one. When what a tab is about goes, the
     /// one before it is back.
     pub(crate) fn follow_caret(&mut self, cx: &App) {
-        let now = |s: &mut Session| (s.margin().is_some(), s.picture().is_some_and(|p| p.changeable));
-        let (margin, picture) = self.session(cx, now).unwrap_or_default();
-        if !matches!(self.tab, Tab::Margin | Tab::Picture) {
+        let now =
+            |s: &mut Session| (s.margin().is_some(), s.cells().is_some(), s.picture().is_some_and(|p| p.changeable));
+        let (margin, table, picture) = self.session(cx, now).unwrap_or_default();
+        if !self.tab.comes_and_goes() {
             self.back = self.tab;
         }
         if margin && !self.in_margin {
             self.tab = Tab::Margin;
         }
-        (self.in_margin, self.on_picture) = (margin, picture);
+        (self.in_margin, self.in_table, self.on_picture) = (margin, table, picture);
         if !self.offers(self.tab) {
             self.tab = if margin { Tab::Margin } else { self.back };
         }
@@ -587,7 +618,14 @@ impl Shell {
         let there: Vec<_> = TABS.into_iter().filter(|(t, _)| self.offers(*t)).collect();
         let on = there.iter().position(|(t, _)| *t == self.tab);
         let parts = there.into_iter().map(|(t, name)| tab(t, name, cx)).collect();
-        let tabs = segments("tabs", on, parts, w, cx).role(Role::TabList).key_context("Tabs");
+        let tabs = segments("tabs", on, parts, w, cx)
+            .role(Role::TabList)
+            .key_context("Tabs")
+            .debug_selector(|| "tabs".into())
+            .flex_shrink_1()
+            .min_w_0();
+        // Before the parts there is the thumb.
+        let tabs = self.tab_strip.show(tabs, ["Tabs to the Left", "Tabs to the Right"], (0.0, 0.0), on.map(|i| i + 1));
         div()
             .id("title-bar")
             .relative()
@@ -607,24 +645,32 @@ impl Shell {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .child(tile("file-text", t.blue, 34.0).rounded_full())
                     .child(island(18.0).child(bare("floppy-disk", t.blue, "Save", save, self.desk.is_some()))),
             )
-            .child(tabs)
+            .child(tabs.flex().flex_shrink_1().min_w_0())
             .child(part(None))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // Only the tabs give way in a narrow window.
+                    .min_w(px(120.0))
                     .flex()
                     .justify_end()
                     .items_baseline()
                     .gap(px(8.0))
-                    .child(tipped(strong(div()).id("name").min_w_0().truncate().child(name), path))
+                    .child(tipped(
+                        strong(div())
+                            .id("name")
+                            .debug_selector(|| "Document name".into())
+                            .min_w_0()
+                            .truncate()
+                            .child(name),
+                        path,
+                    ))
                     .children(state.map(|s| div().flex_none().text_size(px(12.0)).text_color(t.quiet).child(s))),
             )
             .when(own, |d| {
@@ -898,7 +944,7 @@ impl Render for Shell {
             .child(self.ribbon(window, cx))
             .children(self.banners(cx))
             .child(work)
-            .children(self.tips.as_ref().map(|t| t.show(self.strip.clone())))
+            .children(self.tips.as_ref().map(|t| t.show(self.tab_strip.at.clone(), self.strip.at.clone())))
             .children(menu)
             .children(dialog)
             .children(self.question.as_ref().map(|q| q.show(rounded(div().id("veil"), window))));

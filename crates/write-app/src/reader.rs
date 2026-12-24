@@ -2,19 +2,26 @@
 //! the caret is; and they can put the caret somewhere else. This is only made while one is listening.
 use crate::desk::Desk;
 use gpui::{
-    A11ySubtreeBuilder, AnyElement, Context, Pixels, Point, Role, Window,
+    A11ySubtreeBuilder, AnyElement, Bounds, Context, Div, ElementId, Pixels, Point, Role, Stateful, Window,
     accesskit::{self, Node, TextDirection, TextPosition, TextSelection},
     div,
     prelude::*,
     px,
 };
-use std::{cell::RefCell, hash::Hash, ops::Range, rc::Rc};
-use write_doc::{Pos, Selection, model::NodeId};
+use std::{cell::RefCell, hash::Hash, ops::Range, rc::Rc, sync::Arc};
+use write_doc::{
+    Pos, Selection,
+    model::{IdMap, NodeId},
+};
+use write_layout::{Page, What};
 use write_session::{Line, Session, Step, Told};
 
 /// How many pages before and after the one with the caret are told. All of a long document would be
 /// too much for every key that is pressed.
 const NEAR: usize = 6;
+
+/// No more of them are told once they have this many paragraphs, as pages with a table can have hundreds.
+const MANY: usize = 600;
 
 /// How many characters readers can count to in one piece.
 const PIECE: usize = 255;
@@ -45,7 +52,8 @@ impl Telling {
 
     /// The pages to tell. They stay the same while the caret moves among them, as a screen reader takes
     /// everything that comes or goes for a change of the text.
-    fn around(&mut self, page: usize, count: usize) -> Range<usize> {
+    fn around(&mut self, page: usize, all: &[Arc<Page>]) -> Range<usize> {
+        let count = all.len();
         let edge = |at: usize| at == 0 || at == count;
         let now = &self.pages;
         let inside = now.contains(&page)
@@ -53,7 +61,10 @@ impl Telling {
             && (page + 1 < now.end || edge(now.end))
             && now.end <= count;
         if !inside {
-            self.pages = page.saturating_sub(NEAR)..(page + NEAR + 1).min(count);
+            let near = |n: usize| page.saturating_sub(n)..(page + n + 1).min(count);
+            let paras = |p: &Arc<Page>| p.items.iter().filter(|i| matches!(i.what, What::Text { .. })).count();
+            let few = |n: &usize| all[near(*n)].iter().map(paras).sum::<usize>() <= MANY;
+            self.pages = near((1..=NEAR).take_while(few).last().unwrap_or(0));
         }
         self.pages.clone()
     }
@@ -151,6 +162,24 @@ fn shorten(t: &mut Told) {
     }
 }
 
+/// What is alike and comes one after the other, together.
+fn together<T, K: PartialEq>(all: Vec<T>, key: impl Fn(&T) -> K) -> Vec<Vec<T>> {
+    let mut out: Vec<Vec<T>> = Vec::new();
+    for t in all {
+        match out.last_mut().filter(|l| key(&l[0]) == key(&t)) {
+            Some(l) => l.push(t),
+            None => out.push(vec![t]),
+        }
+    }
+    out
+}
+
+/// Something that does not show has a place all the same.
+fn placed(d: Stateful<Div>, area: Bounds<Pixels>) -> Stateful<Div> {
+    let least = |v: Pixels| v.max(px(1.0));
+    d.absolute().left(area.left()).top(area.top()).w(least(area.size.width)).h(least(area.size.height))
+}
+
 impl Desk {
     pub fn telling(&self) -> std::cell::Ref<'_, Telling> {
         self.telling.borrow()
@@ -164,20 +193,67 @@ impl Desk {
         let session = self.session().borrow();
         let count = session.layout().pages.len();
         let page = session.caret().map_or(0, |c| c.page);
-        let near = self.telling.borrow_mut().around(page, count);
+        let near = self.telling.borrow_mut().around(page, &session.layout().pages);
         let seen = self.seen();
         let pages = (0..count).filter(move |p| near.contains(p) || seen.contains(p));
-        let told = session.told(pages);
+        let (told, chosen) = (session.told(pages), session.marked().cells);
         self.telling.borrow_mut().runs.clear();
         let (origin, pixels) = (self.origin(), w.scale_factor());
-        told.into_iter().map(|t| self.paragraph(t, origin, pixels)).collect()
+        self.nested(told, 0, Point::default(), &chosen, &|t, base| self.paragraph(t, base, origin, pixels))
     }
 
-    fn paragraph(&self, mut t: Told, desk: Point<Pixels>, pixels: f32) -> AnyElement {
+    /// Where all of this is on the desk.
+    fn area(&self, told: &[Told]) -> Bounds<Pixels> {
+        let lines = told.iter().flat_map(|t| &t.lines).map(|l| self.on_desk(l.page, l.rect));
+        lines.reduce(|a, b| a.union(&b)).unwrap_or_default()
+    }
+
+    /// Paragraphs, and tables with their rows and cells and what is in those, inside of something that
+    /// begins at `base`.
+    fn nested(
+        &self,
+        told: Vec<Told>,
+        depth: usize,
+        base: Point<Pixels>,
+        chosen: &IdMap<()>,
+        one: &dyn Fn(Told, Point<Pixels>) -> AnyElement,
+    ) -> Vec<AnyElement> {
+        let cell = |t: &Told| t.cells.get(depth).cloned();
+        let part = |name: &'static str, id: u64, role: Role, told: &[Told], base: Point<Pixels>| {
+            let area = self.area(told);
+            (placed(div().id(ElementId::NamedInteger(name.into(), id)).role(role), area - base), area.origin)
+        };
+        let mut out = Vec::new();
+        for table in together(told, |t| cell(t).map(|c| c.table)) {
+            let Some(c) = cell(&table[0]) else {
+                out.extend(table.into_iter().map(|t| one(t, base)));
+                continue;
+            };
+            let (whole, base) = part("table", hash(&c.table), Role::Table, &table, base);
+            let rows = together(table, |t| cell(t).map(|c| c.rows.start)).into_iter().map(|row| {
+                let nth = row[0].cells[depth].rows.start;
+                let (whole, base) = part("row", nth as u64, Role::Row, &row, base);
+                let cells = together(row, |t| cell(t).map(|c| c.id)).into_iter().map(|inside| {
+                    let c = inside[0].cells[depth].clone();
+                    let role = if c.header { Role::ColumnHeader } else { Role::Cell };
+                    let (whole, base) = part("cell", hash(&c.id), role, &inside, base);
+                    let whole = whole.aria_row_index(c.rows.start).aria_column_index(c.columns.start);
+                    let whole = whole.aria_selected(chosen.contains_key(&c.id));
+                    whole.children(self.nested(inside, depth + 1, base, chosen, one))
+                });
+                whole.aria_row_index(nth).children(cells)
+            });
+            let whole = whole.aria_row_count(c.size.0).aria_column_count(c.size.1);
+            out.push(whole.children(rows).into_any_element());
+        }
+        out
+    }
+
+    fn paragraph(&self, mut t: Told, base: Point<Pixels>, desk: Point<Pixels>, pixels: f32) -> AnyElement {
         shorten(&mut t);
         let zoom = self.factor();
         let at = |page: usize, r: write_layout::Rect| self.on_desk(page, r);
-        let whole = t.lines.iter().map(|l| at(l.page, l.rect)).reduce(|a, b| a.union(&b)).unwrap_or_default();
+        let whole = self.area(std::slice::from_ref(&t)) - base;
         let (telling, para) = (self.telling.clone(), t.para);
         let heading = t.heading.map(|level| {
             let name: String = t.lines.iter().flat_map(|l| &l.steps).map(|s| &*s.text).collect();
@@ -187,15 +263,9 @@ impl Desk {
         let place = |(n, l): (usize, Line)| (desk + at(l.page, l.rect).origin, n, l);
         let lines = t.lines.into_iter().flat_map(|l| pieces(l).into_iter().enumerate());
         let lines: Vec<(Point<Pixels>, usize, Line)> = lines.map(place).collect();
-        div()
-            .id(gpui::ElementId::NamedInteger("para".into(), hash(&para)))
+        placed(div().id(ElementId::NamedInteger("para".into(), hash(&para))), whole)
             .role(if heading.is_some() { Role::Heading } else { Role::Paragraph })
             .when_some(heading, |d, (level, name)| d.aria_level(level).aria_label(name))
-            .absolute()
-            .left(whole.origin.x)
-            .top(whole.origin.y)
-            .w(whole.size.width.max(px(1.0)))
-            .h(whole.size.height.max(px(1.0)))
             .a11y_synthetic_children(move |b: &mut A11ySubtreeBuilder| {
                 let mut telling = telling.borrow_mut();
                 for (i, (origin, n, line)) in lines.iter().enumerate() {

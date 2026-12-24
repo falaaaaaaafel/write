@@ -4,10 +4,12 @@ use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::PathBuf;
 use write_doc::{
     CharChange, PageChange, ParaChange, Wrapping,
-    format::{Align, LineHeight, VAlign},
+    format::{Align, LineHeight, LineStyle, VAlign},
     lists::ListKind,
+    table::TableChange,
+    theme::Paint,
 };
-use write_session::{Layer, Motion, Toggle};
+use write_session::{Layer, Motion, Toggle, Unit};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,48 @@ pub enum Drop {
     Size,
     Position,
     Wrap,
+    Table,
+    SelectCells,
+    DeleteCells,
+    AutoFit,
+    TableStyles,
+    Shading,
+    PenStyle,
+    PenWidth,
+    PenColor,
+    Borders,
+}
+
+impl Drop {
+    /// What the list is called, and the button that opens it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Drop::Underline => "Kinds of Underline",
+            Drop::Highlight => "Highlight Colors",
+            Drop::Color => "Font Colors",
+            Drop::Bullets => "Kinds of Bullets",
+            Drop::Numbers => "Kinds of Numbers",
+            Drop::Levels => "Kinds of Multilevel Lists",
+            Drop::Spacing => "Line and Paragraph Spacing",
+            Drop::Styles => "All Styles",
+            Drop::PageNumber => "Page Number",
+            Drop::Margins => "Margins",
+            Drop::Orientation => "Orientation",
+            Drop::Size => "Size",
+            Drop::Position => "Position",
+            Drop::Wrap => "Wrap Text",
+            Drop::Table => "Table",
+            Drop::SelectCells => "Select",
+            Drop::DeleteCells => "Delete",
+            Drop::AutoFit => "AutoFit",
+            Drop::TableStyles => "All Table Styles",
+            Drop::Shading => "Shading",
+            Drop::PenStyle => "Line Style",
+            Drop::PenWidth => "Line Width",
+            Drop::PenColor => "Line Color",
+            Drop::Borders => "Borders",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +184,22 @@ pub enum Act {
     /// The width or the height of the selected picture.
     PictureWidth(f32),
     PictureHeight(f32),
+
+    /// Puts in a table with so many columns and rows, or asks for how many.
+    InsertTable(usize, usize),
+    TableSize,
+    /// Changes the selected cells, or their rows, columns or table.
+    Table(TableChange),
+    /// The dialog for how many cells to make of the selected ones.
+    SplitCells,
+    SelectCells(Unit),
+    /// Puts the text of the selected cells in one of nine places in them.
+    AlignCells(Align, VAlign),
+    /// What the lines are to look like that are put on cells from now on. Without a style they are
+    /// taken away.
+    PenStyle(Option<LineStyle>),
+    PenWidth(f32),
+    PenColor(Option<Paint>),
 
     Find,
     Replace,

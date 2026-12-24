@@ -33,6 +33,12 @@ fn kind(e: &Error) -> String {
 /// How long after a change a copy is kept.
 const KEEP_AFTER: Duration = Duration::from_secs(20);
 
+/// While this is set, only the fonts that come with Write are used, so that a window looks the same on
+/// every computer. Tests ask for it.
+pub struct OwnFonts;
+
+impl Global for OwnFonts {}
+
 /// Where Write keeps its own notes, such as the list of recent files. Tests choose another place.
 pub struct State(pub PathBuf);
 
@@ -170,7 +176,8 @@ impl Shell {
         self.problem = None;
         // What is typed now is not for the document that is about to go.
         window.focus(&self.focus, cx);
-        let work = cx.background_spawn(async move { f(Fonts::new(&font_folder(), true)) });
+        let installed = !cx.has_global::<OwnFonts>();
+        let work = cx.background_spawn(async move { f(Fonts::new(&font_folder(), installed)) });
         self.work = Some(cx.spawn_in(window, async move |me, cx| {
             let result = work.await;
             let _ = me.update_in(cx, |me, w, cx| me.finish(result, from, w, cx));

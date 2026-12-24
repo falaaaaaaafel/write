@@ -21,6 +21,16 @@ fn open(file: PathBuf, state: &str, cx: &mut TestAppContext) -> (VisualTestConte
     (cx, pages)
 }
 
+/// A row whose cells are `width` wide.
+fn row(width: usize, cells: impl Iterator<Item = String>) -> String {
+    let cell = |t| {
+        format!(
+            "<w:tc><w:tcPr><w:tcW w:w=\"{width}\" w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>"
+        )
+    };
+    format!("<w:tr>{}</w:tr>", cells.map(cell).collect::<String>())
+}
+
 /// A long report: chapters with text in several looks, lists, tables, and page numbers below.
 fn report() -> Vec<u8> {
     let words = "the slow tide carries sand along a coast that nobody has measured since winter came early";
@@ -39,13 +49,7 @@ fn report() -> Vec<u8> {
             .unwrap();
         }
         if n % 40 == 7 {
-            let cell = |i| {
-                let t = text(n + i, 6);
-                format!(
-                    "<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>"
-                )
-            };
-            let row = format!("<w:tr>{}{}{}</w:tr>", cell(1), cell(2), cell(3));
+            let row = row(3000, (1..4).map(|i| text(n + i, 6)));
             let grid = "<w:gridCol w:w=\"3000\"/>".repeat(3);
             write!(body, "<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{}</w:tbl>", row.repeat(8)).unwrap();
         }
@@ -54,6 +58,10 @@ fn report() -> Vec<u8> {
         write!(body, "<w:p><w:r><w:t xml:space=\"preserve\">{a} </w:t></w:r><w:r>{look}<w:t>{b}</w:t></w:r></w:p>")
             .unwrap();
     }
+    file(&body)
+}
+
+fn file(body: &str) -> Vec<u8> {
     let mut p = Package::read(&Document::new(Paper::A4).save().unwrap()).unwrap();
     let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
     let at = xml.find("<w:body>").unwrap() + 8;
@@ -61,16 +69,15 @@ fn report() -> Vec<u8> {
     p.write().unwrap()
 }
 
-/// What `docs/gelombang-1.md` promises about writing in a long document.
-#[gpui::test]
-fn a_key_in_two_hundred_pages_takes_less_than_fifty_milliseconds(cx: &mut TestAppContext) {
-    let folder = std::env::temp_dir().join(format!("write-long-{}", std::process::id()));
+/// Opens a document, goes to its middle and types. A key takes less than fifty milliseconds, also while
+/// a screen reader listens, which gets the text around the caret with every key.
+fn keys_are_quick(what: &str, bytes: Vec<u8>, least: usize, cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("write-{what}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("report.docx"), report()).unwrap();
-    let (mut cx, pages) = open(folder.join("report.docx"), folder.join("state").to_str().unwrap(), cx);
-    assert!(pages >= 200, "only {pages} pages");
+    std::fs::write(folder.join("long.docx"), bytes).unwrap();
+    let (mut cx, pages) = open(folder.join("long.docx"), folder.join("state").to_str().unwrap(), cx);
+    assert!(pages >= least, "only {pages} pages");
     cx.simulate_keystrokes(&"pagedown ".repeat(pages / 2));
-    // The same while a screen reader listens, which gets the text around the caret with every key.
     for listening in [false, true] {
         if listening {
             cx.simulate_accessibility_activation();
@@ -85,11 +92,28 @@ fn a_key_in_two_hundred_pages_takes_less_than_fifty_milliseconds(cx: &mut TestAp
             .collect();
         all.sort_by(f64::total_cmp);
         // One slow key can be the fault of the computer.
-        let middle = all[all.len() / 2];
-        println!("{pages} pages, {middle:.1} ms, {:.1} ms at worst, listening: {listening}", all[all.len() - 1]);
-        assert!(middle < 50.0, "{middle:.1} ms on {pages} pages, listening: {listening}");
+        let (middle, worst) = (all[all.len() / 2], all[all.len() - 1]);
+        println!("{what}, {pages} pages: {middle:.1} ms, {worst:.1} ms at worst, listening: {listening}");
+        assert!(middle < 50.0, "{middle:.1} ms in a {what} on {pages} pages, listening: {listening}");
     }
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// What `docs/gelombang-1.md` promises about writing in a long document.
+#[gpui::test]
+fn a_key_in_two_hundred_pages_takes_less_than_fifty_milliseconds(cx: &mut TestAppContext) {
+    keys_are_quick("report", report(), 200, cx);
+}
+
+#[gpui::test]
+fn a_key_in_a_long_table_is_quick_too(cx: &mut TestAppContext) {
+    // Without a font to draw with, a test draws every letter as a shape, which takes longer than all the
+    // rest. So there are few of them.
+    let rows: String = (0..400).map(|n| row(1800, (0..5).map(|_| format!("{n}")))).collect();
+    let grid = "<w:gridCol w:w=\"1800\"/>".repeat(5);
+    let style = "<w:tblStyle w:val=\"TableGrid\"/>";
+    let table = format!("<w:tbl><w:tblPr>{style}</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>");
+    keys_are_quick("table", file(&table), 8, cx);
 }
 
 #[gpui::test]

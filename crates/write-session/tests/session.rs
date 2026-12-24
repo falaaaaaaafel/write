@@ -2,7 +2,12 @@
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 use write_doc::{
-    CharChange, Document, PageChange, ParaChange, Pos, Wrapping, format::*, lists::ListKind, model::*, theme::Paint,
+    CharChange, Document, PageChange, ParaChange, Pos, Wrapping,
+    format::*,
+    lists::ListKind,
+    model::*,
+    table::{AutoFit, Edge, Grid, Line, Parts, TableChange},
+    theme::Paint,
 };
 use write_layout::{Engine, Layout, Rect, What};
 use write_session::{Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Session, Unit, with_extension};
@@ -528,6 +533,11 @@ enum Op {
     Insert(bool),
     Take(usize),
     Picture(Change),
+    NewTable(usize, usize),
+    /// Selects from one cell of a table to another.
+    Cells(usize, usize),
+    Table(TableChange),
+    AlignCells(Align, VAlign),
 }
 
 /// What is done with a picture.
@@ -606,7 +616,40 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Change::Replace),
         1 => Just(Change::Reset),
     ];
+    let line = |on: bool| on.then_some(Line { style: LineStyle::Single, width: 1.5, color: None });
+    let edge = prop::sample::select(vec![Edge::All, Edge::Outside, Edge::Inside, Edge::Top, Edge::Right]);
+    let table = prop_oneof![
+        3 => on().prop_map(|after| TableChange::InsertRows { after }),
+        3 => on().prop_map(|after| TableChange::InsertColumns { after }),
+        2 => Just(TableChange::DeleteRows),
+        2 => Just(TableChange::DeleteColumns),
+        1 => Just(TableChange::DeleteTable),
+        5 => Just(TableChange::Merge),
+        4 => (1..4usize, 1..4usize).prop_map(|(columns, rows)| TableChange::Split { columns, rows }),
+        2 => Just(TableChange::SplitTable),
+        1 => (0.0f32..300.0).prop_map(TableChange::ColumnWidth),
+        2 => (0..5usize, -200.0f32..200.0).prop_map(|(line, by)| TableChange::MoveLine { line, by }),
+        1 => (0.0f32..90.0).prop_map(|h| TableChange::RowHeight(RowHeight::AtLeast(h))),
+        1 => (0.0f32..90.0).prop_map(|h| TableChange::RowHeight(RowHeight::Exact(h))),
+        1 => Just(TableChange::ShareColumns),
+        1 => Just(TableChange::ShareRows),
+        2 => prop::sample::select(vec![AutoFit::Contents, AutoFit::Window, AutoFit::Fixed]).prop_map(TableChange::Fit),
+        1 => on().prop_map(TableChange::Header),
+        2 => (edge, on()).prop_map(move |(e, o)| TableChange::Lines(e, line(o))),
+        1 => on().prop_map(|b| TableChange::Shade(b.then(|| Paint::plain(Rgb(200, 200, 0))))),
+        1 => side.clone().prop_map(TableChange::Place),
+        2 => prop::sample::select(vec!["Table Grid", "Plain Table 3", "Grid Table 4 Accent 1", "List Table 7 Colorful"])
+            .prop_map(|n| TableChange::Style(n.into())),
+        1 => (on(), on(), on(), on(), on(), on()).prop_map(|(header, total, rows, first, last, columns)| {
+            TableChange::Parts(Parts { header, total, rows, first, last, columns })
+        }),
+    ];
+    let down = prop::sample::select(vec![VAlign::Top, VAlign::Center, VAlign::Bottom]);
     prop_oneof![
+        2 => (1..4usize, 1..4usize).prop_map(|(r, c)| Op::NewTable(r, c)),
+        8 => (any::<usize>(), any::<usize>()).prop_map(|(a, z)| Op::Cells(a, z)),
+        10 => table.prop_map(Op::Table),
+        1 => (side.clone(), down).prop_map(|(a, d)| Op::AlignCells(a, d)),
         2 => on().prop_map(Op::Insert),
         2 => any::<usize>().prop_map(Op::Take),
         5 => picture.prop_map(Op::Picture),
@@ -695,6 +738,47 @@ fn page_numbers_in_tables() {
     assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
 }
 
+/// All tables in the text, those inside others too.
+fn tables(s: &write_doc::Snapshot) -> Vec<std::sync::Arc<Group>> {
+    fn walk(blocks: &[Block], out: &mut Vec<std::sync::Arc<Group>>) {
+        for b in blocks {
+            if let Block::Group(g) = b {
+                out.extend((g.kind == GroupKind::Table).then(|| g.clone()));
+                walk(&g.kids, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&s.body().blocks, &mut out);
+    out
+}
+
+/// What would make another program refuse a table, or show it in another way.
+fn unsound(t: &Group) -> Option<String> {
+    let grid = Grid::of(t);
+    let shell = t.shell.matches("<w:gridCol ").count();
+    if shell != grid.columns {
+        return Some(format!("{} columns of which {shell} have a width", grid.columns));
+    }
+    for (r, row) in grid.rows.iter().enumerate() {
+        let end = row.cells.last().map(|c| c.columns.end);
+        if end.is_none_or(|e| e > grid.columns) || row.cells.first().is_some_and(|c| c.columns.start > 0) {
+            return Some(format!("row {r} ends at {end:?} of {}", grid.columns));
+        }
+        for c in &row.cells {
+            if !matches!(c.group.kids.last(), Some(Block::Para(_))) {
+                return Some(format!("a cell in row {r} does not end with a paragraph"));
+            }
+            let above = r.checked_sub(1).map(|r| &grid.rows[r]);
+            let same = above.and_then(|a| a.cells.iter().find(|a| a.columns == c.columns));
+            if c.merge == Merge::Continue && same.is_none_or(|a| a.merge == Merge::None) {
+                return Some(format!("a cell in row {r} goes on from nothing"));
+            }
+        }
+    }
+    None
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -703,7 +787,7 @@ proptest! {
     #[test]
     fn nothing_breaks_it(ops in proptest::collection::vec(op(), 1..40)) {
         let mut s = open(&mixed());
-        let start = see(&s).replace('|', "");
+        let (start, first) = (see(&s).replace('|', ""), s.snapshot().clone());
         for op in ops {
             let what = format!("{op:?}");
             match op {
@@ -813,6 +897,31 @@ proptest! {
                     }
                     prop_assert_eq!(was.is_some(), s.picture().is_some(), "{} keeps it: {}", what, see(&s));
                 }
+                Op::NewTable(rows, columns) => {
+                    s.insert_table(columns, rows).unwrap();
+                    let look = s.table_look().expect("the caret is in the new table");
+                    prop_assert_eq!((look.rows, look.columns), (rows, columns));
+                }
+                Op::Cells(from, to) => {
+                    let tables: Vec<_> = tables(s.snapshot());
+                    if !tables.is_empty() {
+                        // What a merged cell goes on with does not show.
+                        let grid = Grid::of(&tables[from % tables.len()]);
+                        let cells = grid.rows.iter().flat_map(|r| &r.cells).filter(|c| c.merge != Merge::Continue);
+                        let all = cells.flat_map(|c| c.group.paras());
+                        let paras: Vec<_> = all.filter(|p| s.layout().shown(p.id).is_some()).collect();
+                        let at = |n: usize| paras[n % paras.len()];
+                        let (a, z) = (at(from / 7), at(to));
+                        s.select(Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() });
+                    }
+                }
+                Op::Table(c) => s.change_table(&c).unwrap(),
+                Op::AlignCells(across, down) => {
+                    s.align_cells(across, down).unwrap();
+                    if let Some(look) = s.table_look() {
+                        prop_assert_eq!(look.align, Some((across, down)));
+                    }
+                }
                 Op::Replace(text, with) => {
                     let q = Query { text, case: true, whole: false };
                     let hits = s.find(&q);
@@ -840,6 +949,9 @@ proptest! {
                 }
             }
             prop_assert!(s.caret().is_some(), "no caret after {}: {}", what, see(&s));
+            for t in tables(s.snapshot()) {
+                prop_assert_eq!(unsound(&t), None, "after {}", what);
+            }
             let count: usize = s.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum();
             prop_assert_eq!(s.words(), count);
         }
@@ -866,10 +978,20 @@ proptest! {
             all.map(|s| s.paras().iter().map(para).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect::<Vec<_>>()
         };
         prop_assert_eq!(say(again.snapshot()), say(s.snapshot()));
+        let cells = |d: &write_doc::Snapshot| -> Vec<String> {
+            let row = |t: &Group, r: &write_doc::table::GridRow| {
+                let cell = |c: &write_doc::table::GridCell| format!("{:?} {:?} {:?}", c.columns, c.merge, c.group.props);
+                format!("{} {:?} {:?}", t.shell, r.group.props, r.cells.iter().map(cell).collect::<Vec<_>>())
+            };
+            let all = tables(d);
+            all.iter().flat_map(|t| Grid::of(t).rows.iter().map(|r| row(t, r)).collect::<Vec<_>>()).collect()
+        };
+        prop_assert_eq!(cells(again.snapshot()), cells(s.snapshot()));
         while s.can_undo() {
             s.undo().unwrap();
         }
         prop_assert_eq!(start, see(&s).replace(['|', '<', '>'], ""));
+        prop_assert!(first.same(s.snapshot()), "undo brings back all of it");
         prop_assert!(!s.modified());
     }
 

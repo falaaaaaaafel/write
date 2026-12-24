@@ -122,3 +122,19 @@ fn pages_after_the_last_number_there_is() {
     let sect = "<w:sectPr><w:pgNumType w:start=\"2147483647\"/></w:sectPr>";
     survives("page numbers", file("", "", &format!("{page}{sect}")), 5);
 }
+
+#[test]
+fn a_table_with_very_many_rows() {
+    let cell = |merge: &str, text: usize| {
+        format!("<w:tc><w:tcPr>{merge}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>")
+    };
+    let row = |n: usize| {
+        let merge = if n.is_multiple_of(3) { "<w:vMerge w:val=\"restart\"/>" } else { "<w:vMerge/>" };
+        format!("<w:tr>{}{}</w:tr>", cell(merge, n), cell("", n))
+    };
+    let rows: String = (0..12_000).map(row).collect();
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>{rows}</w:tbl><w:p/>"
+    );
+    survives("many rows", file("", "", &table), 15);
+}

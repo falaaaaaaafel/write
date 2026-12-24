@@ -1,7 +1,7 @@
 //! What the keyboard does to the text.
 use crate::{Error, Motion, Session, look::shows};
 use std::sync::Arc;
-use write_doc::{Clip, Editor, ParaChange, Pos, Selection, model::*};
+use write_doc::{Clip, Editor, ParaChange, Pos, Selection, model::*, table::Reach};
 
 /// What a change is for undo. Steps of one kind that follow each other can be taken back together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,16 +28,13 @@ impl Session {
         before: Selection,
         f: impl FnOnce(&mut Editor, Pos) -> write_doc::Result<Pos>,
     ) -> Result<(), Error> {
-        let (range, caret) = (self.snapshot().ordered(self.selection), self.selection.head);
+        let selection = self.selection;
         if step != self.last {
             self.doc.break_typing();
         }
         self.last = step;
         let run = |e: &mut Editor| -> write_doc::Result<Option<Selection>> {
-            let at = match range {
-                Some((from, to)) if from != to => e.delete(from, to)?,
-                _ => caret,
-            };
+            let at = e.delete_chosen(selection)?;
             f(e, at).map(|p| Some(Selection::caret(p)))
         };
         let after = match step {
@@ -86,8 +83,10 @@ impl Session {
     /// paragraph of its own.
     fn spare_mark(&mut self) {
         let Some((from, to)) = self.snapshot().ordered(self.selection) else { return };
+        // Where cells or rows are selected, an end in an empty cell takes that cell too.
         if from.para != to.para
             && to.at == 0
+            && self.snapshot().reach(self.selection) == Some(Reach::Text(from, to))
             && let Some(p) = self.neighbour(to.para, false)
         {
             self.stand(from, Pos { para: p.id, at: p.len() }, false);
@@ -211,11 +210,7 @@ impl Session {
     pub fn tab(&mut self, back: bool) -> Result<(), Error> {
         let here = self.selection.head.para;
         if self.cell_of(here).is_some() {
-            if let Some((a, z)) = self.next_cell(here, !back) {
-                self.doc.break_typing();
-                self.stand(a, z, false);
-            }
-            return Ok(());
+            return self.next_cell(!back);
         }
         let item = self.edges(self.selection.head).0 && !self.any_selected() && self.in_list(here);
         if item || self.selected().len() > 1 {
@@ -236,29 +231,10 @@ impl Session {
         self.snapshot().stories.iter().find_map(|s| find(&s.blocks, id, None)).flatten()
     }
 
-    /// All of the text in the next cell of the table, or the one before.
-    fn next_cell(&self, id: NodeId, after: bool) -> Option<(Pos, Pos)> {
-        let mine = self.cell_of(id)?;
-        let mut here = id;
-        loop {
-            let p = self.neighbour(here, after)?;
-            here = p.id;
-            let cell = self.cell_of(p.id)?;
-            if cell.id == mine.id {
-                continue;
-            }
-            let mut all = Vec::new();
-            cell.kids.iter().for_each(|k| k.each_para(&mut |p| all.push(p.clone())));
-            // A table inside the cell we are in holds cells of its own, which come before the next.
-            let (a, z) = (all.first()?, all.last()?);
-            return Some((self.snap(Pos { para: a.id, at: 0 }), self.snap(Pos { para: z.id, at: z.len() })));
-        }
-    }
-
     /// Deletes what is selected, or else from the caret to where `motion` leads.
     pub fn erase(&mut self, motion: Motion) -> Result<(), Error> {
         if self.any_selected() {
-            return self.change(|_, at| Ok(at));
+            return if motion == Motion::Left { self.take_away() } else { self.change(|_, at| Ok(at)) };
         }
         let here = self.selection.head;
         let (first, last) = self.edges(here);
@@ -305,16 +281,29 @@ impl Session {
         self.doc.copy(self.selection)
     }
 
+    /// Deletes what is selected. Whole rows and columns go with what is in them.
+    fn take_away(&mut self) -> Result<(), Error> {
+        match self.whole_parts() {
+            Some(change) => self.change_table(&change),
+            None => self.change(|_, at| Ok(at)),
+        }
+    }
+
     pub fn cut(&mut self) -> Result<Option<Clip>, Error> {
         let clip = self.copy();
         if clip.is_some() {
-            self.change(|_, at| Ok(at))?;
+            self.take_away()?;
         }
         Ok(clip)
     }
 
     pub fn paste(&mut self, clip: &Clip) -> Result<(), Error> {
         self.let_go();
+        if clip.table().is_some()
+            && let Some(range) = self.cells()
+        {
+            return self.paste_cells(&range, clip);
+        }
         self.change(|e, at| e.paste(at, clip))
     }
 

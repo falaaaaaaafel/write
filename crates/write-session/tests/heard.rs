@@ -240,3 +240,54 @@ fn pictures_of_a_header_are_told_once() {
     s.leave_margin().unwrap();
     assert!(told(&s).iter().all(|t| t.drawings.is_empty()));
 }
+
+/// Where each paragraph is among cells: the row and column of each cell around it, from outside.
+fn cells(s: &Session) -> Vec<(String, Vec<String>)> {
+    let place = |c: &write_session::InCell| {
+        let head = if c.header { "head " } else { "" };
+        format!("{head}{:?} {:?} of {:?}", c.rows, c.columns, c.size)
+    };
+    told(s).iter().map(|t| (words(t).concat().concat(), t.cells.iter().map(place).collect())).collect()
+}
+
+#[test]
+fn cells_are_told_with_their_place() {
+    let cell = |more: &str, inside: &str| format!("<w:tc><w:tcPr>{more}</w:tcPr>{inside}</w:tc>");
+    let grid = "<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>";
+    let table = |rows: &str| format!("<w:tbl><w:tblPr/>{grid}{rows}</w:tbl>");
+    let row = |more: &str, cells: String| format!("<w:tr><w:trPr>{more}</w:trPr>{cells}</w:tr>");
+    let inner = table(&row("", cell("", &p("in")) + &cell("", &p("side"))));
+    let rows = [
+        row("<w:tblHeader/>", cell("<w:gridSpan w:val=\"2\"/>", &(p("Tides") + &p("and winds")))),
+        row("", cell("<w:vMerge w:val=\"restart\"/>", &p("Ebb")) + &cell("", &(inner + &p("after")))),
+        row("", cell("<w:vMerge/>", &p("hidden")) + &cell("", &p("Flow"))),
+    ];
+    let s = open(&(p("Before") + &table(&rows.concat()) + &p("After")));
+    let want: [(&str, &[&str]); 9] = [
+        ("Before\n", &[]),
+        ("Tides\n", &["head 0..1 0..2 of (3, 2)"]),
+        ("and winds\n", &["head 0..1 0..2 of (3, 2)"]),
+        ("Ebb\n", &["1..3 0..1 of (3, 2)"]),
+        ("in\n", &["1..2 1..2 of (3, 2)", "0..1 0..1 of (1, 2)"]),
+        ("side\n", &["1..2 1..2 of (3, 2)", "0..1 1..2 of (1, 2)"]),
+        ("after\n", &["1..2 1..2 of (3, 2)"]),
+        ("Flow\n", &["2..3 1..2 of (3, 2)"]),
+        ("After\n", &[]),
+    ];
+    let got = cells(&s);
+    let got: Vec<(&str, Vec<&str>)> = got.iter().map(|(t, c)| (&**t, c.iter().map(|c| &**c).collect())).collect();
+    assert_eq!(got, want.map(|(t, c)| (t, c.to_vec())));
+}
+
+/// A row that goes on over the page is read cell by cell, not page by page.
+#[test]
+fn cells_on_two_pages_are_told_in_one() {
+    let many = |name: &str| (0..60).map(|n| p(&format!("{name}{n}"))).collect::<String>();
+    let grid = "<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>";
+    let row = format!("<w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>", many("a"), many("b"));
+    let s = open(&(format!("<w:tbl><w:tblPr/>{grid}{row}</w:tbl>") + &p("After")));
+    assert!(s.layout().pages.len() > 1);
+    let all: Vec<String> = cells(&s).into_iter().map(|c| c.0).collect();
+    let want = ["a", "b"].iter().flat_map(|name| (0..60).map(move |n| format!("{name}{n}\n")));
+    assert_eq!(all, want.chain(["After\n".to_string()]).collect::<Vec<_>>());
+}

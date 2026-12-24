@@ -70,7 +70,8 @@ pub struct Theme {
     pub rose: Hsla,
     pub violet: Hsla,
     pub shade: Hsla,
-    pub select: Hsla,
+    /// Over what is selected: the first of these that shows on what is below.
+    pub select: [Hsla; 3],
     /// Behind text that was looked for, and behind the place that is gone to.
     pub found: Hsla,
     pub found_now: Hsla,
@@ -109,7 +110,7 @@ pub fn theme() -> &'static Theme {
         rose: oklch(0.59, 0.21, 16.0),
         violet: oklch(0.565, 0.21, 304.0),
         shade: oklch(0.3, 0.04, 262.0),
-        select: oklch(0.603, 0.218, 257.0).opacity(0.26),
+        select: [oklch(0.603, 0.218, 257.0), oklch(0.324, 0.152, 262.0), oklch(1.0, 0.0, 0.0)].map(|c| c.opacity(0.26)),
         found: oklch(0.86, 0.16, 88.0).opacity(0.5),
         found_now: oklch(0.8, 0.17, 68.0),
         danger: oklch(0.52, 0.195, 28.0),
@@ -194,6 +195,22 @@ pub fn floating() -> Vec<BoxShadow> {
     ]
 }
 
+/// How well two colours can be told apart, from 1 for the same ones to 21 for black and white.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let light = |c: Hsla| {
+        let c: Rgba = c.into();
+        let l = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * l(c.r) + 0.7152 * l(c.g) + 0.0722 * l(c.b)
+    };
+    let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// What one sees of a colour that lets some of the one below it through.
+pub fn on(top: Hsla, below: Hsla) -> Hsla {
+    between(below, Hsla { a: 1.0, ..top }, top.a)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,21 +223,6 @@ mod tests {
         for (a, b) in bytes.iter().zip([33, 82, 206]) {
             assert!((a - b).abs() <= 3, "{bytes:?}");
         }
-    }
-
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let light = |c: Hsla| {
-            let c: Rgba = c.into();
-            let l = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-            0.2126 * l(c.r) + 0.7152 * l(c.g) + 0.0722 * l(c.b)
-        };
-        let (a, b) = (light(a) + 0.05, light(b) + 0.05);
-        a.max(b) / a.min(b)
-    }
-
-    /// A colour that lets some of the one below it through.
-    fn on(top: Hsla, below: Hsla) -> Hsla {
-        between(below, top.opacity(1.0), top.a)
     }
 
     /// Text must keep a contrast of 4.5 to 1 with what is behind it, and signs one of 3 to 1.

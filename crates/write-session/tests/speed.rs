@@ -66,3 +66,40 @@ fn long_document() {
     s.keep_style(&style, false).unwrap();
     println!("{:28} {:8.1} ms", "change a style", start.elapsed().as_secs_f64() * 1000.0);
 }
+
+#[test]
+#[ignore = "shows times"]
+fn large_tables() {
+    use write_doc::{
+        Paper,
+        format::LineStyle,
+        table::{Edge, Line, TableChange},
+    };
+    use write_session::Unit;
+    for (rows, columns) in [(999, 8), (999, 63)] {
+        let mut s = Session::blank(Paper::A4, fonts());
+        let mut time = |name: &str, f: &mut dyn FnMut(&mut Session)| {
+            let start = Instant::now();
+            f(&mut s);
+            println!("{rows}×{columns} {name:20} {:8.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+        };
+        time("insert", &mut |s| s.insert_table(columns, rows).unwrap());
+        for _ in 0..3 {
+            time("type", &mut |s| s.input("a").unwrap());
+        }
+        time("look", &mut |s| drop(s.table_look()));
+        time("select column", &mut |s| s.select_cells(Unit::Column));
+        time("shade column", &mut |s| s.change_table(&TableChange::Shade(None)).unwrap());
+        time("select table", &mut |s| s.select_cells(Unit::Table));
+        time("look", &mut |s| drop(s.table_look()));
+        time("marked", &mut |s| drop(s.marked()));
+        let line = Line { style: LineStyle::Single, width: 1.0, color: None };
+        time("lines", &mut |s| s.change_table(&TableChange::Lines(Edge::All, Some(line))).unwrap());
+        time("undo", &mut |s| s.undo().unwrap());
+        time("style", &mut |s| s.change_table(&TableChange::Style("Grid Table 4 Accent 1".into())).unwrap());
+        time("row below", &mut |s| s.change_table(&TableChange::InsertRows { after: true }).unwrap());
+        time("column to the right", &mut |s| s.change_table(&TableChange::InsertColumns { after: true }).unwrap());
+        time("delete", &mut |s| s.change_table(&TableChange::DeleteTable).unwrap());
+        time("undo", &mut |s| s.undo().unwrap());
+    }
+}

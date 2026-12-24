@@ -16,9 +16,11 @@ fn walk(f: &Formats, blocks: &[Block], n: &mut usize) {
             }
             Block::Group(t) if t.kind == GroupKind::Table => {
                 let (format, rows) = (f.table(t), rows_of(t));
+                let columns = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
+                let mut formats = f.cells(t, &format, (rows.len(), columns));
                 for (r, (_, cells)) in rows.iter().enumerate() {
                     for (c, cell) in cells.iter().enumerate() {
-                        f.cell(t, &format, cell, (r, c), (rows.len(), cells.len()));
+                        formats.of(cell, (r, c));
                         walk(f, &cell.kids, n);
                     }
                 }

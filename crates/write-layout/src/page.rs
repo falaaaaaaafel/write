@@ -4,6 +4,7 @@ use crate::{
     line::ParaBox,
     object::{Art, Rect},
     section::{Section, Which},
+    table::{CellBox, TableBox},
 };
 use std::{ops::Range, sync::Arc};
 use write_doc::{
@@ -21,6 +22,8 @@ pub struct Layout {
     pub stuck: usize,
     /// Where each paragraph of the text is: page and item.
     pub(crate) index: IdMap<Vec<(usize, usize)>>,
+    /// The tables that show, those inside others too.
+    tables: IdMap<Arc<TableBox>>,
 }
 
 #[derive(Debug)]
@@ -56,6 +59,8 @@ pub enum Area {
 #[derive(Clone, Debug)]
 pub struct Placed {
     pub area: Area,
+    /// The innermost cell that it is in, or [`NodeId::NONE`] outside of tables.
+    pub cell: NodeId,
     pub what: What,
 }
 
@@ -85,6 +90,43 @@ pub enum What {
         owner: (NodeId, u32),
         anchored: bool,
     },
+    /// The place of a cell. There is nothing to draw, and what is in it follows on its own.
+    Cell(CellAt),
+}
+
+/// A cell on a page, or the part of it that is there.
+#[derive(Clone)]
+pub struct CellAt {
+    pub of: Arc<TableBox>,
+    /// The row and the cell in it. Of cells that are merged one below the other, the first counts.
+    pub row: usize,
+    pub cell: usize,
+    pub rect: Rect,
+}
+
+impl CellAt {
+    pub fn boxed(&self) -> &CellBox {
+        &self.of.rows[self.row].cells[self.cell]
+    }
+    pub fn id(&self) -> NodeId {
+        self.boxed().id
+    }
+}
+
+impl std::fmt::Debug for CellAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:?} of {:?} at {:?}", self.id(), self.of.id, self.rect)
+    }
+}
+
+impl Page {
+    /// The cells in these parts of the page. Those of a table inside a cell come after that cell.
+    pub fn cells(&self, areas: &[Area]) -> impl DoubleEndedIterator<Item = &CellAt> {
+        self.items.iter().filter(|i| areas.contains(&i.area)).filter_map(|i| match &i.what {
+            What::Cell(c) => Some(c),
+            _ => None,
+        })
+    }
 }
 
 /// Where the caret is drawn.
@@ -128,6 +170,15 @@ pub struct Origin {
     pub width: f32,
 }
 
+/// The text closest to a point.
+struct Near {
+    place: (NodeId, usize, bool),
+    cell: NodeId,
+    left: f32,
+    right: f32,
+    above_or_below: bool,
+}
+
 /// How far beside a thin drawing, such as a line, a point still counts as being on it.
 const SLACK: f32 = 3.0;
 
@@ -140,14 +191,17 @@ impl Layout {
         stuck: usize,
     ) -> Self {
         let mut index: IdMap<Vec<(usize, usize)>> = IdMap::default();
+        let mut tables = IdMap::default();
         for (n, p) in pages.iter().enumerate() {
             for (i, item) in p.items.iter().enumerate() {
-                if let What::Text { para, .. } = &item.what {
-                    index.entry(para.para.id).or_default().push((n, i));
+                match &item.what {
+                    What::Text { para, .. } => index.entry(para.para.id).or_default().push((n, i)),
+                    What::Cell(c) => drop(tables.entry(c.of.id).or_insert_with(|| c.of.clone())),
+                    _ => {}
                 }
             }
         }
-        Layout { pages, sections, formats, faces, stuck, index }
+        Layout { pages, sections, formats, faces, stuck, index, tables }
     }
 
     fn text(&self, (page, item): (usize, usize)) -> (&Arc<ParaBox>, &Range<usize>, f32, f32) {
@@ -155,6 +209,11 @@ impl Layout {
             What::Text { para, lines, x, y } => (para, lines, *x, *y),
             _ => unreachable!("the index only holds text"),
         }
+    }
+
+    /// A table as it is laid out, unless it does not show.
+    pub fn table(&self, id: NodeId) -> Option<&Arc<TableBox>> {
+        self.tables.get(&id)
     }
 
     /// The part with the header or footer of a page, when it has one.
@@ -252,15 +311,35 @@ impl Layout {
         Some(Caret { page, x: x + para.caret_x(line, at), top: base - look.up, height: look.up + look.down })
     }
 
-    /// The place in the text closest to a point on a page. Text of the same area as the point is
-    /// preferred: `areas` lists the ones to consider.
+    /// The place in the text closest to a point on a page: in the cell that the point is in or beside,
+    /// or else in what is nearest. `areas` lists the parts of the page to consider.
     pub fn hit(&self, page: usize, x: f32, y: f32, areas: &[Area]) -> Option<(NodeId, usize, bool)> {
-        let mut best: Option<(f32, NodeId, usize, bool)> = None;
-        for item in &self.pages.get(page)?.items {
+        let on = self.pages.get(page)?;
+        let cells = || on.cells(areas);
+        if let Some(c) = cells().rfind(|c| c.rect.contains(x, y)) {
+            let place = self.nearest(on, x, y, |i| i.cell == c.id());
+            // Its own text can be on another page than a table in it.
+            let inside = |o: &Rect| c.rect.contains(o.middle().0, o.middle().1);
+            let inner = |i: &Placed| cells().any(|o| o.id() == i.cell && inside(&o.rect));
+            let place = place.map(|n| n.place).or_else(|| self.end_before(page, c.id()));
+            return place.or_else(|| Some(self.nearest(on, x, y, inner)?.place));
+        }
+        let all = self.nearest(on, x, y, |i| areas.contains(&i.area))?;
+        // Beside a row, the text above and below the table is closer but not what is meant.
+        let aside = |c: &CellAt| (c.rect.x - x).max(x - c.rect.right());
+        let row = cells()
+            .filter(|c| y >= c.rect.y && y < c.rect.bottom() && c.rect.x < all.right && c.rect.right() > all.left);
+        let beside =
+            row.min_by(|a, b| aside(a).total_cmp(&aside(b))).filter(|_| all.cell == NodeId::NONE && all.above_or_below);
+        let place = beside.and_then(|c| self.nearest(on, x, y, |i| i.cell == c.id()));
+        Some(place.unwrap_or(all).place)
+    }
+
+    /// The place closest to a point in the text that `of` allows.
+    fn nearest(&self, on: &Page, x: f32, y: f32, of: impl Fn(&Placed) -> bool) -> Option<Near> {
+        let mut best: Option<(f32, Near)> = None;
+        for item in on.items.iter().filter(|i| of(i)) {
             let What::Text { para, lines, x: px, y: py } = &item.what else { continue };
-            if !areas.contains(&item.area) {
-                continue;
-            }
             for n in lines.clone() {
                 let l = &para.lines[n];
                 let (top, bottom) = (py + l.top, py + l.top + l.height);
@@ -269,13 +348,24 @@ impl Layout {
                 let dx = if x < left { left - x } else { (x - right).max(0.0) };
                 // Side by side columns: being in the right one matters more than the right height.
                 let d = dy + dx * 4.0;
-                if best.is_none_or(|(b, ..)| d < b) {
+                if best.as_ref().is_none_or(|(b, _)| d < *b) {
                     let (at, end) = para.hit(n, x - px);
-                    best = Some((d, para.para.id, at as usize, end));
+                    let place = (para.para.id, at as usize, end);
+                    best = Some((d, Near { place, cell: item.cell, left, right, above_or_below: dy > 0.0 }));
                 }
             }
         }
-        best.map(|(_, id, at, end)| (id, at, end))
+        best.map(|b| b.1)
+    }
+
+    /// The end of the text that a cell had when it went on without any on a page.
+    fn end_before(&self, page: usize, cell: NodeId) -> Option<(NodeId, usize, bool)> {
+        self.pages[..page].iter().rev().find_map(|p| {
+            p.items.iter().rev().filter(|i| i.cell == cell).find_map(|i| match &i.what {
+                What::Text { para, .. } => Some((para.para.id, para.para.len(), false)),
+                _ => None,
+            })
+        })
     }
 
     /// Where a paragraph begins. One that shows more than once counts where it is on the page `near`.

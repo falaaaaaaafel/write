@@ -197,12 +197,11 @@ fn st07_st09_st10_table_styles() {
         let (f, snap) = (Formats::new(d.snapshot()), d.snapshot().clone());
         let Block::Group(t) = &snap.body().blocks[0] else { panic!("a table") };
         let fmt = f.table(t);
+        let mut formats = f.cells(t, &fmt, (3, 2));
         let cells: Vec<Vec<CellFormat>> = rows_of(t)
             .iter()
             .enumerate()
-            .map(|(r, (_, cells))| {
-                cells.iter().enumerate().map(|(c, cell)| f.cell(t, &fmt, cell, (r, c), (3, 2))).collect()
-            })
+            .map(|(r, (_, cells))| cells.iter().enumerate().map(|(c, cell)| formats.of(cell, (r, c))).collect())
             .collect();
         let text = f.run("P", Some(&cells[1][0].text), &Props::default());
         (cells, text)

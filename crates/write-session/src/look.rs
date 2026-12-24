@@ -116,22 +116,13 @@ impl Session {
 
     /// The paragraphs that are selected, in order. With only a caret that is the one it is in.
     pub(crate) fn parts(&self) -> Vec<Part> {
-        let mut out = Vec::new();
         let head = self.selection.head;
         if !self.any_selected() {
             let p = self.snapshot().para(head.para);
             return p.map(|p| self.part(p, head.at..head.at)).into_iter().collect();
         }
-        let mut selected = self.selected();
-        for s in &self.snapshot().stories {
-            s.find_para(|p| {
-                if let Some(r) = selected.remove(&p.id) {
-                    out.push(self.part(p, r.start as usize..r.end as usize));
-                }
-                selected.is_empty().then_some(())
-            });
-        }
-        out
+        let chosen = self.snapshot().chosen(self.selection);
+        chosen.paras.into_iter().map(|(p, r)| self.part(&p, r)).collect()
     }
 
     /// The properties that text typed at the caret gets.

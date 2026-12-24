@@ -10,6 +10,9 @@ use crate::{
 };
 use std::sync::Arc;
 
+/// What ends a page in the middle of a section.
+pub const PAGE_BREAK: &str = "<w:br w:type=\"page\"/>";
+
 /// Which pages of a section show a header or footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Which {
@@ -324,7 +327,7 @@ impl Editor<'_> {
 
     /// Ends the page at `pos` and returns the start of what follows on the next one.
     pub fn break_page(&mut self, pos: Pos) -> Result<Pos> {
-        let at = self.insert_object(pos, ObjKind::InRun, "<w:br w:type=\"page\"/>")?;
+        let at = self.insert_object(pos, ObjKind::InRun, PAGE_BREAK)?;
         self.split(at)
     }
 }

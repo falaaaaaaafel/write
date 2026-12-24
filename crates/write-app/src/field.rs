@@ -300,7 +300,7 @@ impl Field {
             let chosen = self.chosen();
             if focused && !chosen.is_empty() {
                 let (from, to) = (x(chosen.start), x(chosen.end));
-                w.paint_quad(fill(Bounds::new(point(from, b.top()), size(to - from, b.size.height)), t.select));
+                w.paint_quad(fill(Bounds::new(point(from, b.top()), size(to - from, b.size.height)), t.select[0]));
             }
             let _ = line.paint(point(b.left() - self.shift, b.top()), b.size.height, TextAlign::Left, None, w, cx);
             if focused && self.blink.lit && chosen.is_empty() {

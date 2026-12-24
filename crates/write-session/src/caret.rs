@@ -29,6 +29,11 @@ pub enum Unit {
     Sentence,
     Line,
     Para,
+    /// Parts of a table.
+    Cell,
+    Row,
+    Column,
+    Table,
 }
 
 /// A place for the caret, with the places in the text that come down to the same.
@@ -179,6 +184,19 @@ impl Around {
 /// How far beside its text a paragraph of a table still counts as being above or below a place.
 const BESIDE: f32 = 8.0;
 
+/// What is selected, for a picture of the pages.
+#[derive(Clone, Debug, Default)]
+pub struct Marked {
+    /// Characters by paragraph, as in [`Session::selected`], but without what is in the cells below.
+    pub text: IdMap<Range<u32>>,
+    /// The cells that are selected as a whole.
+    pub cells: IdMap<()>,
+}
+
+fn ranges(paras: Vec<(Arc<Para>, Range<usize>)>) -> IdMap<Range<u32>> {
+    paras.into_iter().map(|(p, r)| (p.id, r.start as u32..r.end as u32)).collect()
+}
+
 impl Session {
     pub fn selection(&self) -> Selection {
         self.selection
@@ -202,26 +220,17 @@ impl Session {
 
     /// What is selected in each paragraph. One character more than there are stands for its end.
     pub fn selected(&self) -> IdMap<Range<u32>> {
-        let mut out = IdMap::default();
-        let Some((from, to)) = self.snapshot().ordered(self.selection).filter(|(a, b)| a != b) else { return out };
-        let mut inside = false;
-        let ended = self.snapshot().stories.iter().any(|story| {
-            let end = story.find_para(|p| {
-                inside |= p.id == from.para;
-                let last = p.id == to.para;
-                let start = if p.id == from.para { from.at } else { 0 };
-                let end = if last { to.at } else { p.len() + 1 };
-                if inside && start < end {
-                    out.insert(p.id, start as u32..end as u32);
-                }
-                (inside && last).then_some(())
-            });
-            end.is_some()
-        });
-        if !ended {
-            out.clear();
+        ranges(self.snapshot().chosen(self.selection).paras)
+    }
+
+    /// What is selected, the way it shows.
+    pub fn marked(&self) -> Marked {
+        let all = self.snapshot().chosen(self.selection);
+        let mut text = ranges(all.paras);
+        for p in all.cells.iter().flat_map(|c| c.paras()) {
+            text.remove(&p.id);
         }
-        out
+        Marked { text, cells: all.cells.iter().map(|c| (c.id, ())).collect() }
     }
 
     /// The paragraphs that the caret can go through from here: the whole text, or one note.
@@ -467,13 +476,19 @@ impl Session {
         }
     }
 
+    /// The parts of a page that are being written on.
+    pub(crate) fn areas(&self) -> &'static [Area] {
+        match self.margin() {
+            Some(m) if m.footer => &[Area::Footer],
+            Some(_) => &[Area::Header],
+            None => &[Area::Body, Area::Note],
+        }
+    }
+
     /// Where in the text a point on a page is, or in the header or footer that is being written.
     pub(crate) fn under(&self, page: usize, x: f32, y: f32) -> Option<(Pos, bool)> {
-        let (page, areas): (usize, &[Area]) = match self.margin() {
-            Some(m) => (m.page, if m.footer { &[Area::Footer] } else { &[Area::Header] }),
-            None => (page, &[Area::Body, Area::Note]),
-        };
-        let (id, at, end) = self.layout.hit(page, x, y, areas)?;
+        let page = self.margin().map_or(page, |m| m.page);
+        let (id, at, end) = self.layout.hit(page, x, y, self.areas())?;
         let a = self.around(id)?;
         let line = a.shown.line_of(at as u32, end);
         Some(settle(&a, line, at, end))
@@ -488,6 +503,9 @@ impl Session {
                 let all = a.pieces(unit);
                 let one = all.iter().find(|w| w.0.contains(&pos.at)).or(all.last());
                 one.map_or((pos, pos), |(r, _)| (a.at(r.start), a.at(r.end)))
+            }
+            Unit::Cell | Unit::Row | Unit::Column | Unit::Table => {
+                self.cells_around(Selection::caret(pos), unit).unwrap_or_else(|| self.unit(pos, at_end, Unit::Line))
             }
             Unit::Line => {
                 let n = a.shown.line_of(pos.at as u32, at_end);
@@ -554,7 +572,11 @@ impl Session {
             (Some(_), None) => return Ok(()),
             _ => {}
         }
-        let Some((pos, end)) = self.under(page, x, y) else { return Ok(()) };
+        // A column is taken from above the table.
+        let column = self.table_spot(page, x, y, 0.0).filter(|_| unit == Unit::Column);
+        let Some((pos, end)) = self.under(page, x, column.map_or(y, |c| y.max(c.rect.y + 1.0))) else {
+            return Ok(());
+        };
         self.near = page;
         if extend {
             let anchor = self.selection.anchor;
@@ -576,7 +598,10 @@ impl Session {
 
     /// The mouse moved on with its button held down.
     pub fn drag(&mut self, page: usize, x: f32, y: f32) {
-        let (Some((unit, first)), Some((pos, end))) = (self.grab, self.under(page, x, y)) else { return };
+        let Some((unit, first)) = self.grab else { return };
+        // Columns stay among themselves, however far from the table the mouse is.
+        let (x, y) = if unit == Unit::Column { self.nearest_inside(first.0, page, x, y) } else { (x, y) };
+        let Some((pos, end)) = self.under(page, x, y) else { return };
         let here = self.unit(pos, end, unit);
         let after =
             self.snapshot().ordered(Selection { anchor: first.0, head: pos }).is_some_and(|(a, _)| a == first.0);
@@ -586,10 +611,13 @@ impl Session {
 
     /// Whether a point on a page is on the selected text.
     pub fn over_selection(&self, page: usize, x: f32, y: f32) -> bool {
-        self.selected().into_iter().any(|(id, r)| {
-            let places = self.layout.cover(id, r.start as usize..r.end as usize);
-            places.iter().any(|(p, r)| *p == page && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
-        })
+        let marked = self.marked();
+        let mut cells = self.layout.pages.get(page).into_iter().flat_map(|p| p.cells(self.areas()));
+        cells.any(|c| c.rect.contains(x, y) && marked.cells.contains_key(&c.id()))
+            || marked.text.into_iter().any(|(id, r)| {
+                let places = self.layout.cover(id, r.start as usize..r.end as usize);
+                places.iter().any(|(p, r)| *p == page && r.contains(x, y))
+            })
     }
 }
 

@@ -15,8 +15,11 @@ use std::rc::Rc;
 use write_doc::StyleDraft;
 use write_session::{Error, Session};
 
-/// The form is done with, whether something came of it or not.
-pub struct Closed;
+/// The form is done with.
+pub struct Closed {
+    /// Whether something came of it.
+    pub done: bool,
+}
 
 /// What a dialog does to the document in the end.
 pub type Deed = Box<dyn FnOnce(&mut Session) -> Result<(), Error>>;
@@ -183,7 +186,7 @@ impl Dialog {
     /// Does what the form says and closes it, or tells what is wrong.
     fn done(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.apply(cx) {
-            Ok(()) => cx.emit(Closed),
+            Ok(()) => cx.emit(Closed { done: true }),
             Err(wrong) => self.wrong = Some(wrong),
         }
         cx.notify();
@@ -296,7 +299,7 @@ impl Render for Dialog {
             Page::Of(_) => div().children(form.map(|f| f.view())),
         };
         let side = || div().flex_1().flex();
-        let cancel = button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
+        let cancel = button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed { done: false })));
         let done = button("Done", true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()

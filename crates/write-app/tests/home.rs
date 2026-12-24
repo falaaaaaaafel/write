@@ -87,11 +87,14 @@ fn lists_of_colours_and_lines(cx: &mut TestAppContext) {
     app.keys("ctrl-space");
     app.tap("Font Color");
     assert_eq!(app.xml(), format!("<p>{}</p>", run("<color val=\"7030A0\"/>", "Tide")));
-    // The keyboard goes through the rows of colours, and others are given by their code.
+    // The keyboard begins at the colour that there is now and goes through the rows from there.
     app.tap("Font Colors");
-    app.keys("down down right right right right");
+    app.keys("down");
+    assert!(app.shows("“Purple”"));
+    app.keys("up up up up up up left left left left left");
     app.press("enter");
     assert!(app.xml().contains("<color val=\"1F3FA8\"/>"), "{}", app.xml());
+    // Others are given by their code.
     app.tap("Font Colors");
     app.tap("Color code");
     app.keys("ctrl-a");

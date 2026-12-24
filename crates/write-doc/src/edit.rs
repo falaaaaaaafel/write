@@ -308,6 +308,15 @@ impl Editor<'_> {
         Ok(tree.get_meta(at)?)
     }
 
+    /// The paragraphs in a cell as they are right now.
+    pub(crate) fn paras_in(&mut self, id: NodeId) -> Result<Vec<NodeId>> {
+        let mut out = Vec::new();
+        for kid in self.kids_of(id)? {
+            if self.text(kid).is_ok() { out.push(kid) } else { out.extend(self.paras_in(kid)?) }
+        }
+        Ok(out)
+    }
+
     /// The paragraph as it is right now, including changes made earlier in this edit.
     pub fn para(&self, id: NodeId) -> Result<Para> {
         let (tree, at) = self.doc.node(id)?;
@@ -359,7 +368,7 @@ impl Editor<'_> {
 
     /// Deletes a part of a paragraph and returns where it was. That can be further ahead than it began,
     /// when a link that lost its last letter goes too.
-    fn delete_in(&mut self, id: NodeId, range: Range<usize>) -> Result<usize> {
+    pub(crate) fn delete_in(&mut self, id: NodeId, range: Range<usize>) -> Result<usize> {
         let p = self.para(id)?;
         let text = self.text(id)?;
         let mut end = range.end.min(p.len());
@@ -424,14 +433,7 @@ impl Editor<'_> {
         let snap = self.snapshot().clone();
         let story = snap.stories.iter().find(|s| s.para(from.para).is_some()).cloned();
         let story = story.ok_or_else(|| Error::Edit("the selection is outside the document".into()))?;
-        let mut state = Sweep { from: from.para, to: to.para, inside: false, remove: vec![], clear: vec![] };
-        state.walk(&story.blocks);
-        for id in state.clear {
-            self.delete_in(id, 0..usize::MAX)?;
-        }
-        for id in state.remove {
-            self.remove(id)?;
-        }
+        self.sweep(&story.blocks, from.para, to.para)?;
         let from = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
         self.delete_in(to.para, 0..to.at)?;
         let ((tree, a), (_, b)) = (self.doc.node(from.para)?, self.doc.node(to.para)?);
@@ -439,6 +441,19 @@ impl Editor<'_> {
             self.join(from.para, to.para)?;
         }
         Ok(from)
+    }
+
+    /// Takes away everything between two paragraphs, but not those themselves.
+    pub(crate) fn sweep(&mut self, blocks: &[Block], from: NodeId, to: NodeId) -> Result<()> {
+        let mut state = Sweep { from, to, inside: false, remove: vec![], clear: vec![] };
+        state.walk(blocks);
+        for id in state.clear {
+            self.delete_in(id, 0..usize::MAX)?;
+        }
+        for id in state.remove {
+            self.remove(id)?;
+        }
+        Ok(())
     }
 
     /// Appends paragraph `b` to `a` and removes `b`.
@@ -597,6 +612,19 @@ impl Editor<'_> {
     pub fn remove(&mut self, id: NodeId) -> Result<()> {
         let (tree, at) = self.doc.node(id)?;
         Ok(tree.delete(at)?)
+    }
+
+    /// What a node holds, as it is right now.
+    pub(crate) fn kids_of(&mut self, id: NodeId) -> Result<Vec<NodeId>> {
+        let (tree, at) = self.doc.node(id)?;
+        let kids = tree.children(TreeParentId::Node(at)).unwrap_or_default();
+        Ok(kids.into_iter().map(|k| self.doc.name_beside(id, k)).collect())
+    }
+
+    /// Moves a node to the end of what another holds.
+    pub(crate) fn move_into(&mut self, id: NodeId, to: NodeId) -> Result<()> {
+        let ((tree, at), (_, to)) = (self.doc.node(id)?, self.doc.node(to)?);
+        Ok(tree.mov(at, TreeParentId::Node(to))?)
     }
 
     /// Inserts blocks given as XML next to `beside`, and returns the new nodes.

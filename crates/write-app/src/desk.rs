@@ -6,12 +6,14 @@ use crate::{
     files::paper as paper_size,
     grips::{self, Grab, Outcome},
     kit::{Blink, icon, press, scroll_bar},
+    lines::{self, Pull},
     pages::margin_name,
     paint::{Painter, View, stroke},
     pictures::Pictures,
     reader::Telling,
     spread::{FOOT, LEAST, MOST, Spread, Zoom},
     theme::{paper, theme},
+    window::Tab,
 };
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Context, Corners, CursorStyle, DragMoveEvent, ElementInputHandler,
@@ -27,7 +29,7 @@ use write_doc::{
     model::IdMap,
 };
 use write_layout::{Caret, Layout, Rect};
-use write_session::{BadPicture, Error, Motion, NewPicture, Query, Session, Unit};
+use write_session::{BadPicture, Error, Hold, Marked, Motion, NewPicture, Query, Session, TableSpot, Unit};
 
 /// How close to the edge of the desk the caret may come.
 const EDGE: (f32, f32) = (36.0, 28.0);
@@ -37,8 +39,8 @@ pub enum Event {
     Problem(SharedString),
     /// The menu is asked for at a place in the window.
     Menu(Point<Pixels>),
-    /// There is a new picture, or one was pressed twice: what can be done with it is wanted.
-    Picture,
+    /// There is something new, or something was pressed twice: the tab for it is wanted.
+    Tab(Tab),
 }
 
 /// Where new pictures come from.
@@ -78,7 +80,7 @@ impl Source {
 }
 
 /// A place on a page that must stay where it is in the window while the scale changes.
-struct Hold {
+struct Fixed {
     page: usize,
     part: (f32, f32),
     at: (f32, f32),
@@ -98,7 +100,7 @@ pub struct Desk {
     scroll: (f32, f32),
     /// Where the desk begins in the window.
     origin: Point<Pixels>,
-    hold: Option<Hold>,
+    hold: Option<Fixed>,
     /// The page to go to once the pages have their place.
     go: Option<usize>,
     fresh: bool,
@@ -108,10 +110,14 @@ pub struct Desk {
     held: Option<Point<Pixels>>,
     /// The picture that the mouse has hold of instead.
     grab: Option<Grab>,
+    /// Or the line of a table.
+    line: Option<Pull>,
+    /// What of a table is below the mouse, and on which page.
+    spot: Option<(usize, TableSpot)>,
     /// Files that are held over the text, and where they would go.
     landing: Option<(Caret, Vec<PathBuf>)>,
     /// Scrolls on while the mouse is held above or below the desk.
-    pull: Option<Task<()>>,
+    rolling: Option<Task<()>>,
     /// How far from the left the caret stays while it goes by whole screens.
     column: Option<f32>,
     cursor: CursorStyle,
@@ -161,8 +167,10 @@ impl Desk {
             blink: Blink::default(),
             held: None,
             grab: None,
+            line: None,
+            spot: None,
             landing: None,
-            pull: None,
+            rolling: None,
             column: None,
             cursor: CursorStyle::IBeam,
             query: None,
@@ -182,6 +190,11 @@ impl Desk {
     }
     pub(crate) fn origin(&self) -> Point<Pixels> {
         self.origin
+    }
+    /// Where a place on a page is in the window.
+    pub fn in_window(&self, page: usize, x: f32, y: f32) -> Point<Pixels> {
+        let (r, k) = (self.spread.pages[page], self.spread.factor());
+        self.origin + point(px(r.x + x * k - self.scroll.0), px(r.y + y * k - self.scroll.1))
     }
     /// Points on a page to pixels in the window.
     pub(crate) fn factor(&self) -> f32 {
@@ -223,11 +236,11 @@ impl Desk {
     }
 
     /// The place on a page that a place on the desk is at.
-    fn place(&self, at: (f32, f32)) -> Option<Hold> {
+    fn place(&self, at: (f32, f32)) -> Option<Fixed> {
         let (x, y) = (self.scroll.0 + at.0, self.scroll.1 + at.1);
         let page = self.spread.nearest(x, y)?;
         let r = self.spread.pages[page];
-        Some(Hold { page, part: ((x - r.x) / r.w, (y - r.y) / r.h), at })
+        Some(Fixed { page, part: ((x - r.x) / r.w, (y - r.y) / r.h), at })
     }
 
     /// Changes the scale. `at` is what stays in place. Without it that is the caret when it shows,
@@ -297,7 +310,7 @@ impl Desk {
         // A desk that gets wider or narrower keeps showing the same text.
         if !first && self.room != room && self.hold.is_none() && self.go.is_none() {
             let middle = (self.room.0 / 2.0, 0.0);
-            self.hold = self.place(middle).map(|h| Hold { at: (room.0 / 2.0, 0.0), ..h });
+            self.hold = self.place(middle).map(|h| Fixed { at: (room.0 / 2.0, 0.0), ..h });
         }
         let sizes: Vec<(f32, f32)> = self.session.borrow().layout().pages.iter().map(|p| p.size).collect();
         let at = self.go.unwrap_or_else(|| self.current());
@@ -376,6 +389,7 @@ impl Desk {
         if self.room != (0.0, 0.0) {
             if changed {
                 self.arrange(self.room);
+                self.spot = None;
             }
             if follow {
                 self.follow();
@@ -551,8 +565,8 @@ impl Desk {
                     self.edit(cx, |s| s.enter_margin(page, footer));
                 }
             }
-            Act::Escape if self.grab.take().is_some() => {
-                self.pull = None;
+            Act::Escape if self.grab.take().is_some() || self.line.take().is_some() => {
+                self.rolling = None;
                 cx.notify();
             }
             Act::Escape if self.session.borrow().picture().is_some() => self.show(false, cx, Session::leave_picture),
@@ -571,6 +585,14 @@ impl Desk {
             Act::Layer(to) => drop(self.edit(cx, |s| s.layer_picture(*to))),
             Act::PictureWidth(v) => drop(self.edit(cx, |s| s.size_picture(Some(*v), None))),
             Act::PictureHeight(v) => drop(self.edit(cx, |s| s.size_picture(None, Some(*v)))),
+            Act::InsertTable(columns, rows) => {
+                if self.edit(cx, |s| s.insert_table(*columns, *rows)).is_some() {
+                    cx.emit(Event::Tab(Tab::TableDesign));
+                }
+            }
+            Act::Table(change) => drop(self.edit(cx, |s| s.change_table(change))),
+            Act::SelectCells(unit) => self.show(false, cx, |s| s.select_cells(*unit)),
+            Act::AlignCells(across, down) => drop(self.edit(cx, |s| s.align_cells(*across, *down))),
             Act::Copy => {
                 if let Some(clip) = self.session.borrow().copy() {
                     clipboard::put(clip, cx);
@@ -623,7 +645,7 @@ impl Desk {
                 }
                 if let Some(first) = new.first() {
                     d.edit(cx, |s| if replace { s.replace_picture(first) } else { s.insert_pictures(&new) });
-                    cx.emit(Event::Picture);
+                    cx.emit(Event::Tab(Tab::Picture));
                 }
                 if let Some(wrong) = wrong {
                     cx.emit(Event::Problem(wrong));
@@ -644,7 +666,7 @@ impl Desk {
             self.tell(cx, |s| s.press(page, x, y, Unit::Char, false));
             picture = self.session.borrow().picture();
             if e.click_count == 2 {
-                cx.emit(Event::Picture);
+                cx.emit(Event::Tab(Tab::Picture));
             }
         }
         // What older versions of Word made has a place on the page that cannot be changed.
@@ -734,6 +756,46 @@ impl Desk {
         self.bring(Source::Files(files), false, cx);
     }
 
+    // --- Tables ---------------------------------------------------------------------------------
+
+    fn table_spot(&self, (page, x, y): (usize, f32, f32)) -> Option<TableSpot> {
+        self.session.borrow().table_spot(page, x, y, lines::NEAR / self.spread.factor())
+    }
+
+    /// Takes hold of a line of a table, or selects the cells that the mouse is at the edge of. Tells
+    /// whether there is something like that.
+    fn take_table(&mut self, e: &MouseDownEvent, at: (usize, f32, f32), cx: &mut Context<Self>) -> bool {
+        let (Some(spot), (page, x, y)) = (self.table_spot(at), at) else { return false };
+        if let Hold::Select(unit) = spot.hold {
+            self.held = Some(e.position);
+            self.tell(cx, |s| s.press(page, x, y, unit, e.modifiers.shift));
+        } else {
+            self.line = Some(Pull { page, spot, from: (x, y), now: (x, y) });
+        }
+        self.spot = Some((page, spot));
+        true
+    }
+
+    /// How far the line goes that the mouse has hold of, and how wide or high that makes what is
+    /// before it.
+    fn pulled(&self) -> Option<(&Pull, f32, f32)> {
+        let line = self.line.as_ref()?;
+        let by = line.by(self.spread.factor()).unwrap_or(0.0);
+        let (by, long) = self.session.borrow().pulled(&line.spot.hold, by)?;
+        Some((line, by, long))
+    }
+
+    /// Lets go of a line, which stays where it is now.
+    fn drop_line(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.line.take() else { return };
+        self.spot = None;
+        match line.by(self.spread.factor()) {
+            Some(by) => drop(self.edit(cx, |s| s.pull(&line.spot.hold, by))),
+            // It was only a click, which is for the text there.
+            None => self.tell(cx, |s| s.press(line.page, line.from.0, line.from.1, Unit::Char, false)),
+        }
+    }
+
     // --- The mouse ------------------------------------------------------------------------------
 
     /// A place on the desk before scrolling as a page and a place on it, in points.
@@ -760,6 +822,7 @@ impl Desk {
         let Some((page, x, y)) = self.under(e.position) else { return };
         match e.button {
             MouseButton::Left if !e.modifiers.shift && self.take_hold(e, (page, x, y), cx) => {}
+            MouseButton::Left if self.take_table(e, (page, x, y), cx) => {}
             MouseButton::Left => {
                 let unit = match (self.beside(page, x), e.click_count) {
                     (true, 1) if e.modifiers.control => return self.show(false, cx, Session::select_all),
@@ -794,9 +857,16 @@ impl Desk {
     }
 
     fn on_move(&mut self, e: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
-        if self.held.is_some() || self.grab.is_some() {
+        if self.held.is_some() || self.grab.is_some() || self.line.is_some() {
             if e.pressed_button != Some(MouseButton::Left) {
                 return self.on_up(cx);
+            }
+            if let Some(page) = self.line.as_ref().map(|l| l.page) {
+                let now = self.over(page, e.position);
+                if let (Some(l), Some(now)) = (&mut self.line, now) {
+                    l.now = now;
+                }
+                return cx.notify();
             }
             if let Some(g) = &mut self.grab {
                 g.now = e.position;
@@ -808,34 +878,37 @@ impl Desk {
                 self.held = Some(e.position);
             }
             self.drag(cx);
-            if self.beyond() != 0.0 && self.pull.is_none() {
-                self.pull = Some(cx.spawn(async move |me, cx| {
-                    while me.update(cx, Self::pull_on).unwrap_or(false) {
+            if self.beyond() != 0.0 && self.rolling.is_none() {
+                self.rolling = Some(cx.spawn(async move |me, cx| {
+                    while me.update(cx, Self::roll_on).unwrap_or(false) {
                         cx.background_executor().timer(Duration::from_millis(16)).await;
                     }
                 }));
             }
-        } else if over {
-            let cursor = self.cursor_at(e.position);
-            if self.cursor != cursor {
-                self.cursor = cursor;
+        } else {
+            let (cursor, spot) = if over { self.look_at(e.position) } else { (self.cursor, None) };
+            if (self.cursor, self.spot) != (cursor, spot) {
+                (self.cursor, self.spot) = (cursor, spot);
                 cx.notify();
             }
         }
     }
 
-    /// How the mouse looks at a place.
-    fn cursor_at(&self, at: Point<Pixels>) -> CursorStyle {
+    /// How the mouse looks at a place, and what of a table is there.
+    fn look_at(&self, at: Point<Pixels>) -> (CursorStyle, Option<(usize, TableSpot)>) {
         let session = self.session.borrow();
         if let (Some(p), Some(side)) = (session.picture(), self.handle_under(at)) {
-            return grips::cursor(&p, side);
+            return (grips::cursor(&p, side), None);
         }
-        let Some((page, x, y)) = self.under(at) else { return CursorStyle::Arrow };
+        let Some((page, x, y)) = self.under(at) else { return (CursorStyle::Arrow, None) };
         if session.picture_under(page, x, y).is_some() {
-            return CursorStyle::OpenHand;
+            return (CursorStyle::OpenHand, None);
+        }
+        if let Some(spot) = self.table_spot((page, x, y)) {
+            return (lines::cursor(&spot.hold), Some((page, spot)));
         }
         let writable = session.margin().is_none() || session.margin_at(page, y).is_some();
-        if writable && !self.beside(page, x) { CursorStyle::IBeam } else { CursorStyle::Arrow }
+        (if writable && !self.beside(page, x) { CursorStyle::IBeam } else { CursorStyle::Arrow }, None)
     }
 
     fn drag(&mut self, cx: &mut Context<Self>) {
@@ -857,10 +930,10 @@ impl Desk {
     }
 
     /// Scrolls a little further towards the mouse. Tells whether it must go on.
-    fn pull_on(&mut self, cx: &mut Context<Self>) -> bool {
+    fn roll_on(&mut self, cx: &mut Context<Self>) -> bool {
         let beyond = self.beyond();
         if beyond == 0.0 {
-            self.pull = None;
+            self.rolling = None;
             return false;
         }
         self.scroll_by(0.0, (beyond * 0.35).clamp(-90.0, 90.0), cx);
@@ -869,8 +942,9 @@ impl Desk {
     }
 
     fn on_up(&mut self, cx: &mut Context<Self>) {
-        self.pull = None;
+        self.rolling = None;
         self.let_go(cx);
+        self.drop_line(cx);
         if self.held.take().is_none() {
             return;
         }
@@ -937,14 +1011,26 @@ impl Desk {
         [false, true].into_iter().filter_map(chip).collect()
     }
 
-    /// The size that a picture would get, below it while its handle is pulled.
+    /// The size that something would get while it is pulled: below a picture, or next to the mouse for
+    /// what a line of a table ends.
     fn size_chip(&self, cx: &App) -> Option<AnyElement> {
-        self.grab.as_ref()?.side?;
-        let (o, t) = (self.outcome()?, theme());
-        let (r, k) = (self.spread.pages.get(o.page)?, self.spread.factor());
-        let b = grips::extent(o.rect, self.grab.as_ref()?.picture.turn);
-        let (x, y) = (r.x + b.middle().0 * k - self.scroll.0, r.y + b.bottom() * k - self.scroll.1 + 12.0);
-        let measure = Measure::with(paper_size(cx));
+        let (t, k, measure) = (theme(), self.spread.factor(), Measure::with(paper_size(cx)));
+        let (page, (x, y), text) = if let Some((line, by, long)) = self.pulled() {
+            let (r, mouse) = (line.spot.rect, line.now);
+            let (at, what) = match line.spot.hold {
+                Hold::Foot { .. } => ((mouse.0, r.y + by), "Height"),
+                _ => ((r.x + by, mouse.1 + 8.0), "Width"),
+            };
+            (line.page, at, format!("{what} {}", measure.write(long)))
+        } else {
+            self.grab.as_ref()?.side?;
+            let o = self.outcome()?;
+            let b = grips::extent(o.rect, self.grab.as_ref()?.picture.turn);
+            let text = format!("{} × {}", measure.write(o.rect.w), measure.write(o.rect.h));
+            (o.page, (b.middle().0, b.bottom()), text)
+        };
+        let r = self.spread.pages.get(page)?;
+        let (x, y) = (r.x + x * k - self.scroll.0, r.y + y * k - self.scroll.1 + 12.0);
         const WIDE: f32 = 200.0;
         let chip = div()
             .debug_selector(|| "size".into())
@@ -956,7 +1042,7 @@ impl Desk {
             .text_size(px(12.0))
             .line_height(px(16.0))
             .whitespace_nowrap()
-            .child(format!("{} × {}", measure.write(o.rect.w), measure.write(o.rect.h)));
+            .child(text);
         let place = div().absolute().left(px(x - WIDE / 2.0)).top(px(y.min(self.room.1 - 34.0))).w(px(WIDE));
         Some(place.flex().justify_center().child(chip).into_any_element())
     }
@@ -971,9 +1057,9 @@ impl Desk {
         let session = self.session.borrow();
         let layout: &Arc<Layout> = session.layout();
         let mut painter = self.painter.borrow_mut();
-        let (nothing, margin, picture) = (IdMap::default(), session.margin(), session.picture());
+        let (nothing, margin, picture) = (Marked::default(), session.margin(), session.picture());
         // A picture has a frame instead.
-        let selected = if picture.is_some() { IdMap::default() } else { session.selected() };
+        let selected = if picture.is_some() { Marked::default() } else { session.marked() };
         let round = Corners::all(px(5.0));
         let place = |n: usize| {
             let r = self.spread.pages[n];
@@ -1022,7 +1108,7 @@ impl Desk {
                 }
             });
         }
-        let outcome = self.outcome();
+        let (outcome, by) = (self.outcome(), self.pulled().map_or(0.0, |p| p.1));
         window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
             let view = |n: usize| {
                 let (origin, sheet) = place(n);
@@ -1036,6 +1122,9 @@ impl Desk {
             }
             for c in outcome.iter().filter_map(|o| o.landing.as_ref()).chain(self.landing.iter().map(|l| &l.0)) {
                 grips::landing(&view(c.page), c, w);
+            }
+            if let Some((page, spot)) = self.spot.filter(|s| s.0 < self.spread.pages.len()) {
+                lines::show(&view(page), &spot, by, w);
             }
         });
         drop((session, painter));

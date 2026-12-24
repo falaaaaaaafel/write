@@ -9,7 +9,7 @@ use write_app::{
     act::{self, Act, Do},
     assets,
     desk::Desk,
-    files::State,
+    files::{OwnFonts, State},
     window::{Shell, open_window},
 };
 use write_doc::package::Package;
@@ -60,6 +60,7 @@ pub fn start_in(folder: Folder, file: Option<PathBuf>, cx: &mut TestAppContext) 
         // Everything is at its place at once, as for people who asked for less movement.
         cx.set_reduce_motion(true);
         cx.set_global(State(folder.at("state")));
+        cx.set_global(OwnFonts);
     });
     let window = cx.update(|cx| open_window(file, cx));
     let shell = cx.foreground_executor().block_test(window).unwrap();

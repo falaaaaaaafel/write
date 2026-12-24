@@ -9,9 +9,9 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, BoxShadow, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    Role, ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, deferred, div, prelude::*, px,
+    Role, ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, canvas, deferred, div, prelude::*, px,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 /// The controls of a popup, in rows. The focus goes around among them and does not leave.
 pub struct Ring {
@@ -158,10 +158,16 @@ pub enum Item {
     /// A line, below which everything stays in sight while the rest scrolls.
     Foot,
     Head(&'static str),
+    /// At the top, and always in sight: the name of the choice next to others that has the focus, or
+    /// else of the list. For choices that only have a picture.
+    Title,
     /// One choice in each row, with a mark at the one there is now.
     Row(Pick),
     /// Choices next to each other: how many in a row, how large, and with or without space between.
     Grid(usize, (f32, f32), f32, Vec<Pick>),
+    /// Squares of which so many across and down are taken at once, up to the one with the focus. Above
+    /// them stands the name of what that gives, or this text.
+    Squares(&'static str, (usize, usize), fn(usize, usize) -> (SharedString, Act)),
     /// A box to type in, with something in front of it.
     Field(&'static str, Entity<Field>),
 }
@@ -172,13 +178,54 @@ impl Item {
     }
 }
 
+/// What a list is about at this moment.
+fn heading(name: SharedString) -> impl IntoElement {
+    strong(div()).px(px(4.0)).py(px(6.0)).debug_selector(|| format!("“{name}”")).child(name)
+}
+
+/// The side of a square.
+const SQUARE: f32 = 22.0;
+
 pub struct Menu {
     at: Point<Pixels>,
     items: Vec<Item>,
     ring: Ring,
     scroll: ScrollHandle,
+    name: &'static str,
+    /// What is to be in sight at first, until everything has its place.
+    begin: Rc<Cell<Option<Spot>>>,
+    /// Where the mouse was when the list came or moved below it. Until it moves, it means nothing.
+    still: Rc<Cell<Point<Pixels>>>,
     /// The button that it belongs to.
     pub of: Option<Drop>,
+}
+
+/// Where a control is among the items of a menu.
+struct Spot {
+    item: usize,
+    /// Its row in the item, by where it begins and how high it is. Without one, it is all of the item.
+    row: Option<(Pixels, Pixels)>,
+}
+
+impl Spot {
+    fn of(items: &[Item], part: usize) -> Option<Spot> {
+        let (first, of) = Menu::parts(items).into_iter().rev().find(|p| p.0 <= part)?;
+        let row = match of {
+            // Choices next to each other can take more room than there is.
+            Item::Grid(n, (_, high), gap, _) => Some((px(((part - first) / n) as f32 * (high + gap)), px(high + gap))),
+            _ => None,
+        };
+        Some(Spot { item: items.iter().position(|i| std::ptr::eq(i, of))?, row })
+    }
+
+    /// Scrolls until it is in sight.
+    fn bring(&self, scroll: &ScrollHandle) {
+        let Some(all) = scroll.bounds_for_item(self.item) else { return };
+        let (from, high) = self.row.unwrap_or((px(0.0), all.size.height));
+        let (view, mut to, top) = (scroll.bounds(), scroll.offset(), all.top() + from);
+        to.y = to.y.min(view.bottom() - top - high).max(view.top() - top);
+        scroll.set_offset(to);
+    }
 }
 
 impl Menu {
@@ -189,6 +236,7 @@ impl Menu {
             match item {
                 Item::Act(.., true) | Item::Row(_) | Item::Field(..) => rows.push(next),
                 Item::Grid(n, _, _, picks) => rows.extend((0..picks.len()).map(|i| next + i / n)),
+                Item::Squares(_, (across, down), _) => rows.extend((0..across * down).map(|i| next + i / across)),
                 _ => {}
             }
         }
@@ -200,7 +248,10 @@ impl Menu {
             }
         }
         ring.whole.focus(w, cx);
-        Menu { at, items, ring, scroll: ScrollHandle::new(), of }
+        let begin = Menu::now(&items).and_then(|part| Spot::of(&items, part));
+        let name = of.map_or("Commands", Drop::name);
+        let still = Rc::new(Cell::new(w.mouse_position()));
+        Menu { at, items, ring, scroll: ScrollHandle::new(), name, begin: Rc::new(Cell::new(begin)), still, of }
     }
 
     /// The items that take the focus, each with the number of its first control.
@@ -211,6 +262,7 @@ impl Menu {
             let n = match item {
                 Item::Act(.., true) | Item::Row(_) | Item::Field(..) => 1,
                 Item::Grid(.., picks) => picks.len(),
+                Item::Squares(_, (across, down), _) => across * down,
                 _ => continue,
             };
             out.push((at, item));
@@ -219,20 +271,41 @@ impl Menu {
         out
     }
 
+    /// The control for what there is now.
+    fn now(items: &[Item]) -> Option<usize> {
+        Menu::parts(items).into_iter().find_map(|(first, item)| match item {
+            Item::Row(p) if p.on => Some(first),
+            Item::Grid(.., picks) => picks.iter().position(|p| p.on).map(|i| first + i),
+            _ => None,
+        })
+    }
+
     pub fn step(&self, to: Turn, w: &mut Window, cx: &mut App) {
-        let Some(part) = self.ring.step(to, w, cx) else { return };
-        // The item with that control comes into view.
-        let holds = |i: &Item| {
-            Menu::parts(&self.items).iter().rev().find(|p| p.0 <= part).is_some_and(|p| std::ptr::eq(p.1, i))
-        };
-        if let Some(i) = self.items.iter().position(holds) {
-            self.scroll.scroll_to_item(i);
+        self.still.set(w.mouse_position());
+        // The first press leads to what there is now.
+        let now = Menu::now(&self.items).filter(|_| !self.ring.parts.iter().any(|p| p.0.is_focused(w)));
+        if let Some(i) = now {
+            self.ring.part(i).focus(w, cx);
+        }
+        if let Some(at) = now.or_else(|| self.ring.step(to, w, cx)).and_then(|part| Spot::of(&self.items, part)) {
+            at.bring(&self.scroll);
         }
     }
 
     /// The menu. `close` is called when the mouse is pressed outside it.
     pub fn show(&self, w: &Window, close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let t = theme();
+        // The mouse and the keys lead to the same choice, but not away from a box one types in.
+        let typing = |(i, item): &(usize, &Item)| matches!(item, Item::Field(..)) && self.ring.part(*i).is_focused(w);
+        let typing = Menu::parts(&self.items).iter().any(typing);
+        let leads = |f: &FocusHandle| {
+            let (f, still) = (f.clone(), self.still.clone());
+            move |on: &bool, w: &mut Window, cx: &mut App| {
+                if *on && !typing && w.mouse_position() != still.get() {
+                    f.focus(w, cx);
+                }
+            }
+        };
         let mut at = 0;
         let mut focus = || {
             at += 1;
@@ -264,10 +337,13 @@ impl Menu {
         let mut rows: Vec<AnyElement> = self
             .items
             .iter()
-            .map(|item| match item {
+            .enumerate()
+            .map(|(i, item)| match item {
                 Item::Line | Item::Foot => {
                     div().h(px(1.0)).flex_none().my(px(5.0)).mx(px(8.0)).bg(t.line).into_any_element()
                 }
+                // It stands above these.
+                Item::Title => div().into_any_element(),
                 Item::Head(name) => div()
                     .px(px(10.0))
                     .pt(px(6.0))
@@ -328,8 +404,14 @@ impl Menu {
                     .child((p.face)())
                     .into_any_element(),
                 Item::Grid(n, (wide, high), gap, picks) => {
+                    let head = self.items[..i].iter().rev().find_map(|i| match i {
+                        Item::Head(name) => Some(*name),
+                        _ => None,
+                    });
                     let cells = picks.iter().map(|p| {
-                        choice(p, focus())
+                        let f = focus();
+                        choice(p, f)
+                            .on_hover(leads(f))
                             .w(px(*wide))
                             .h(px(*high))
                             .rounded(px(if *high > 40.0 { 13.0 } else { 8.0 }))
@@ -345,6 +427,9 @@ impl Menu {
                             .child((p.face)())
                     });
                     div()
+                        .id(("grid", i))
+                        .role(Role::Group)
+                        .aria_label(head.unwrap_or(self.name))
                         .flex()
                         .flex_none()
                         .flex_wrap()
@@ -353,6 +438,40 @@ impl Menu {
                         .mx(px(6.0))
                         .my(px(4.0))
                         .children(cells)
+                        .into_any_element()
+                }
+                Item::Squares(head, (across, down), give) => {
+                    let parts: Vec<_> = (0..across * down).map(|i| (i % across, i / across, focus())).collect();
+                    let to = parts.iter().find(|p| p.2.is_focused(w)).map(|p| (p.0, p.1));
+                    let head = to.map_or((*head).into(), |(x, y)| give(x + 1, y + 1).0);
+                    let many = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+                    let squares = parts.into_iter().map(|(x, y, f)| {
+                        let (name, act) = give(x + 1, y + 1);
+                        let pick =
+                            Pick { name, face: Rc::new(|| div().into_any_element()), act, more: None, on: false };
+                        let lit = to.is_some_and(|t| x <= t.0 && y <= t.1);
+                        choice(&pick, f)
+                            .aria_label(format!("{}, {}", many(x + 1, "column"), many(y + 1, "row")))
+                            .on_hover(leads(f))
+                            .size(px(SQUARE))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if lit { t.chosen_edge } else { t.box_edge })
+                            .bg(if lit { t.chosen } else { t.surface })
+                    });
+                    div()
+                        .flex_none()
+                        .mx(px(6.0))
+                        .mb(px(6.0))
+                        .child(heading(head))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .w(px((SQUARE + 4.0) * *across as f32 - 4.0))
+                                .children(squares),
+                        )
                         .into_any_element()
                 }
                 Item::Field(before, f) => div()
@@ -367,11 +486,37 @@ impl Menu {
                     .into_any_element(),
             })
             .collect();
+        // What the choices are called that have the focus, or that there are now.
+        let title = self.items.iter().any(|i| matches!(i, Item::Title)).then(|| {
+            let parts = Menu::parts(&self.items);
+            let mut grids = parts.iter().filter_map(|(first, item)| match item {
+                Item::Grid(.., picks) => Some((first, picks)),
+                _ => None,
+            });
+            let named = grids.find_map(|(first, picks)| {
+                picks
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| self.ring.part(first + i).is_focused(w))
+                    .map(|p| p.1.name.clone())
+            });
+            div().flex_none().mx(px(6.0)).child(heading(named.unwrap_or(self.name.into())))
+        });
+        let (begin, scroll) = (self.begin.clone(), self.scroll.clone());
+        let first = move |_, w: &mut Window, cx: &mut App| {
+            if let Some(spot) = begin.take() {
+                spot.bring(&scroll);
+                w.defer(cx, |w, _| w.refresh());
+            }
+        };
+        let first = canvas(first, |_, _, _, _| ()).absolute().size_0();
         let foot = self.items.iter().position(|i| matches!(i, Item::Foot)).unwrap_or(rows.len());
         let foot = rows.split_off(foot);
         let list = div()
             .id("menu")
             .role(Role::Menu)
+            .aria_label(self.name)
+            .debug_selector(|| "menu".into())
             .track_focus(&self.ring.whole)
             .key_context("List")
             .occlude()
@@ -385,6 +530,7 @@ impl Menu {
             .shadow(floating())
             .on_mouse_down_out(close)
             .child(part(Some(Part::Menu)))
+            .children(title)
             .child(
                 div()
                     .id("rows")
@@ -395,6 +541,7 @@ impl Menu {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
+            .child(first)
             .children(foot)
             .child(part(None));
         let place = anchored().position(self.at).snap_to_window_with_margin(px(8.0));

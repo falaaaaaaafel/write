@@ -78,22 +78,42 @@ enum Mix {
     Black(u8),
 }
 
+impl Mix {
+    fn of(self, base: Rgb) -> Rgb {
+        let part = |n: u8| f32::from(n) / 255.0;
+        match self {
+            Mix::White(n) => with_lightness(base, |l| l * part(n) + 1.0 - part(n)),
+            Mix::Black(n) => with_lightness(base, |l| l * part(n)),
+        }
+    }
+}
+
 impl Paint {
     pub fn plain(rgb: Rgb) -> Paint {
         Paint { rgb, theme: None }
     }
+    /// The colour as an element that fills something with it.
+    pub(crate) fn fill(&self, name: &str) -> El {
+        self.named(name, "w:fill", ["w:themeFill", "w:themeFillTint", "w:themeFillShade"])
+    }
     /// The colour as an element, with its value under `attr`.
     pub(crate) fn element(&self, name: &str, attr: &str) -> El {
+        self.named(name, attr, ["w:themeColor", "w:themeTint", "w:themeShade"])
+    }
+    fn named(&self, name: &str, attr: &str, [of, tint, shade]: [&str; 3]) -> El {
         let e = El::new(name).with(attr, format!("{:02X}{:02X}{:02X}", self.rgb.0, self.rgb.1, self.rgb.2));
         let Some((theme, mix)) = self.theme else { return e };
-        let e = e.with("w:themeColor", theme);
+        let e = e.with(of, theme);
         match mix {
-            Some(Mix::White(n)) => e.with("w:themeTint", format!("{n:02X}")),
-            Some(Mix::Black(n)) => e.with("w:themeShade", format!("{n:02X}")),
+            Some(Mix::White(n)) => e.with(tint, format!("{n:02X}")),
+            Some(Mix::Black(n)) => e.with(shade, format!("{n:02X}")),
             None => e,
         }
     }
 }
+
+const NAMES: [&str; 10] =
+    ["background1", "text1", "background2", "text2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
 
 /// The colours of a document without a theme.
 const PLAIN: [Rgb; 10] = [
@@ -110,21 +130,17 @@ const PLAIN: [Rgb; 10] = [
 ];
 
 impl Theme {
+    /// A colour of the theme with this much of it left after mixing it with white, or with black.
+    pub(crate) fn paint(&self, name: &'static str, part: Option<u8>, darker: bool) -> Paint {
+        let own = self.color(name, None, None);
+        let base = own.unwrap_or_else(|| PLAIN[NAMES.iter().position(|n| *n == name).unwrap_or(1)]);
+        let mix = part.map(if darker { Mix::Black } else { Mix::White });
+        Paint { rgb: mix.map_or(base, |m| m.of(base)), theme: own.is_some().then_some((name, mix)) }
+    }
+
     /// Colours to choose from: ten columns, each with the colour itself and five lighter or darker
     /// ones, all with their names. Those of the theme change with it.
     pub fn palette(&self) -> Vec<[(String, Paint); 6]> {
-        const NAMES: [&str; 10] = [
-            "background1",
-            "text1",
-            "background2",
-            "text2",
-            "accent1",
-            "accent2",
-            "accent3",
-            "accent4",
-            "accent5",
-            "accent6",
-        ];
         let own: Option<Vec<Rgb>> = NAMES.iter().map(|n| self.color(n, None, None)).collect();
         let colors = own.clone().unwrap_or(PLAIN.to_vec());
         const SHOWN: [&str; 4] = ["Background 1", "Text 1", "Background 2", "Text 2"];
@@ -142,13 +158,8 @@ impl Theme {
             };
             let all: [Option<Mix>; 6] = std::array::from_fn(|i| i.checked_sub(1).map(|i| mixes[i]));
             all.map(|mix| {
-                let part = |n: u8| f32::from(n) / 255.0;
-                let rgb = match mix {
-                    None => base,
-                    Some(White(n)) => with_lightness(base, |l| l * part(n) + 1.0 - part(n)),
-                    Some(Black(n)) => with_lightness(base, |l| l * part(n)),
-                };
-                let far = |n: u8, way: &str| format!("{shown}, {way} {:.0}%", (1.0 - part(n)) * 100.0);
+                let rgb = mix.map_or(base, |m| m.of(base));
+                let far = |n: u8, way: &str| format!("{shown}, {way} {:.0}%", (1.0 - f32::from(n) / 255.0) * 100.0);
                 let shown = match mix {
                     None => shown.clone(),
                     Some(White(n)) => far(n, "Lighter"),

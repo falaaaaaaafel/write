@@ -47,7 +47,7 @@ melayang", ditambah tiga hal dari maket lain. Gabungannya ada di sana sebagai ma
 Navigasi dengan tombol Alt dan isi halaman untuk pembaca layar masuk gelombang 1.
 
 - Huruf untuk Alt sama dengan huruf di Word selama perintahnya ada di Word.
-- Pembaca layar mendapat teks sejauh enam halaman di depan dan di belakang kursor, ditambah halaman yang terlihat. Memberikan seluruh dokumen panjang pada setiap ketikan terlalu mahal.
+- Pembaca layar mendapat teks sejauh enam halaman di depan dan di belakang kursor, ditambah halaman yang terlihat. Memberikan seluruh dokumen panjang pada setiap ketikan terlalu mahal. Bila halaman-halaman itu penuh sel tabel, lebih dari 600 paragraf, jumlah halamannya dikurangi dengan alasan yang sama.
 - Gambar dibacakan sebagai satu langkah kursor yang berisi teks alternatifnya.
 
 ## Ditetapkan tanpa ditanyakan

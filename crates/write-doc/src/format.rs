@@ -4,8 +4,9 @@
 //! Rule numbers such as ST-05 refer to `docs/riset/03-aturan-tata-letak-word.md`.
 use crate::{
     document::Snapshot,
-    model::{Block, Group, GroupKind, IdMap, Para, Props, Story, key_of},
+    model::{Block, Group, GroupKind, IdMap, NodeId, Para, Props, Story, key_of},
     numbering::{Label, Numbering},
+    table::{Parts, SampleCell},
     theme::Theme,
     xml::{El, Node},
 };
@@ -47,7 +48,7 @@ pub struct Border {
     pub color: Option<Rgb>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Edges<T> {
     pub top: T,
     pub left: T,
@@ -215,6 +216,30 @@ pub struct TableFormat {
     pub grid: Vec<f32>,
 }
 
+impl TableFormat {
+    /// The lines around a cell: its own, or else those of the table, which are others where the cell has
+    /// no neighbour.
+    pub fn lines(&self, cell: &CellFormat, outer: Edges<bool>) -> Edges<Option<Border>> {
+        let pick = |own: Option<Option<Border>>, outer: bool, edge: Option<Border>, inside: Option<Border>| {
+            own.unwrap_or(if outer { edge } else { inside })
+        };
+        let (own, edge) = (&cell.borders, &self.borders);
+        Edges {
+            top: pick(own.top, outer.top, edge.top, self.inside_h),
+            bottom: pick(own.bottom, outer.bottom, edge.bottom, self.inside_h),
+            left: pick(own.left, outer.left, edge.left, self.inside_v),
+            right: pick(own.right, outer.right, edge.right, self.inside_v),
+        }
+    }
+}
+
+/// Whether the style of a table gives lines or colours to some of its cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleMarks {
+    pub lines: bool,
+    pub shades: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RowHeight {
     Auto,
@@ -246,6 +271,23 @@ pub enum Merge {
     None,
     Start,
     Continue,
+}
+
+impl Merge {
+    /// What `vMerge` says about a cell.
+    pub(crate) fn of(mark: Option<&El>) -> Merge {
+        match mark {
+            None => Merge::None,
+            Some(e) if e.val() == Some("restart") => Merge::Start,
+            Some(_) => Merge::Continue,
+        }
+    }
+}
+
+/// How many columns a cell covers with this `gridSpan`. More than a thousand are a mistake in the file,
+/// or worse.
+pub(crate) fn span(mark: Option<&El>) -> usize {
+    mark.and_then(|e| e.val()?.parse().ok()).unwrap_or(1).clamp(1, 1000)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -603,6 +645,10 @@ impl Formats {
         &self.default_para
     }
 
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
     fn color(&self, e: &El, attr: &str) -> Option<Rgb> {
         let theme = match attr {
             "w:fill" => ("w:themeFill", "w:themeFillTint", "w:themeFillShade"),
@@ -912,15 +958,25 @@ impl Formats {
         }
     }
 
+    /// The style that a table has, or the one it has without a word about it.
     fn table_style(&self, t: &Group) -> Option<&Style> {
         let named = t.props.el("tblStyle").and_then(|e| self.styles.get(e.val()?));
         named.or_else(|| self.styles.get(self.default_table.as_ref()?))
     }
 
+    /// The name of the style that a table asks for.
+    pub fn table_style_name(&self, t: &Group) -> Option<&str> {
+        self.info(t.props.el("tblStyle")?.val()?).map(|s| s.name.as_str())
+    }
+
     pub fn table(&self, t: &Group) -> TableFormat {
+        self.table_as(self.table_style(t), t)
+    }
+
+    fn table_as(&self, style: Option<&Style>, t: &Group) -> TableFormat {
         let mut m =
             self.default_table.as_ref().and_then(|d| self.styles.get(d)).map_or_else(Map::new, |s| s.tblpr.clone());
-        if let Some(s) = self.table_style(t) {
+        if let Some(s) = style {
             lay(&mut m, &s.tblpr);
         }
         lay(&mut m, &direct(&t.props));
@@ -981,6 +1037,16 @@ impl Formats {
         }
     }
 
+    /// What the style of a table says about its cells.
+    pub fn style_marks(&self, t: &Group) -> StyleMarks {
+        let Some(s) = self.table_style(t) else { return StyleMarks::default() };
+        let parts = || s.parts.values().chain([s]);
+        StyleMarks {
+            lines: s.parts.values().any(|p| p.tcpr.contains_key("tcBorders") || p.tblpr.contains_key("tblBorders")),
+            shades: parts().any(|p| p.tcpr.contains_key("shd") || p.tblpr.contains_key("shd")),
+        }
+    }
+
     pub fn row(&self, t: &Group, r: &Group) -> RowFormat {
         let mut m = self.table_style(t).map_or_else(Map::new, |s| s.trpr.clone());
         lay(&mut m, &direct(&r.props));
@@ -1001,26 +1067,31 @@ impl Formats {
         }
     }
 
-    /// `at` is the row and first column of the cell, `size` the rows and columns of the table.
-    pub fn cell(
-        &self,
-        t: &Group,
-        table: &TableFormat,
-        c: &Group,
-        at: (usize, usize),
+    /// The formats of the cells of a table that has `size` rows and columns.
+    pub fn cells<'a>(&'a self, t: &Group, table: &'a TableFormat, size: (usize, usize)) -> CellFormats<'a> {
+        self.cells_as(self.table_style(t), Parts::of(t), table, size)
+    }
+
+    fn cells_as<'a>(
+        &'a self,
+        style: Option<&'a Style>,
+        parts: Parts,
+        table: &'a TableFormat,
         size: (usize, usize),
-    ) -> CellFormat {
-        let own = direct(&c.props);
-        let span = own.get("gridSpan").and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+    ) -> CellFormats<'a> {
+        CellFormats { formats: self, style, parts, table, size, own: HashMap::new(), known: HashMap::new() }
+    }
+
+    fn cell(&self, style: Option<&Style>, table: &TableFormat, own: &Map, parts: &[StylePart]) -> CellFormat {
         let mut m = Map::new();
         let mut text = CellText::default();
         // Borders of the whole table that a conditional part replaces inside its own area.
         let mut part_edges: Edges<Option<Option<Border>>> = Edges::default();
-        if let Some(s) = self.table_style(t) {
+        if let Some(s) = style {
             m = s.tcpr.clone();
             (text.ppr, text.rpr) = (s.ppr.clone(), s.rpr.clone());
-            for (name, inner) in self.conditions(t, s, at, span, size) {
-                let Some(p) = s.parts.get(name) else { continue };
+            for (name, inner) in parts {
+                let Some(p) = s.parts.get(*name) else { continue };
                 lay(&mut m, &p.tcpr);
                 lay(&mut text.ppr, &p.ppr);
                 lay(&mut text.rpr, &p.rpr);
@@ -1041,16 +1112,12 @@ impl Formats {
             }
         }
         m.remove("tcBorders");
-        lay(&mut m, &own);
+        lay(&mut m, own);
         let direct = self.edges(own.get("tcBorders"));
         CellFormat {
             width: width(own.get("tcW")),
-            span,
-            merge: match own.get("vMerge") {
-                None => Merge::None,
-                Some(e) if e.val() == Some("restart") => Merge::Start,
-                Some(_) => Merge::Continue,
-            },
+            span: span(own.get("gridSpan")),
+            merge: Merge::of(own.get("vMerge")),
             borders: Edges {
                 top: direct.top.or(part_edges.top),
                 left: direct.left.or(part_edges.left),
@@ -1073,70 +1140,41 @@ impl Formats {
         }
     }
 
-    /// The parts of a table style that apply to a cell, weakest first (ST-09), each with the
-    /// sides of the cell that lie on the outside of that part.
-    fn conditions(
-        &self,
-        t: &Group,
-        s: &Style,
-        (row, col): (usize, usize),
-        span: usize,
-        (rows, cols): (usize, usize),
-    ) -> Vec<(&'static str, Edges<bool>)> {
-        let look = t.props.el("tblLook");
-        let bits = look.as_ref().and_then(|e| u32::from_str_radix(e.val()?, 16).ok()).unwrap_or(0x04A0);
-        let flag = |name: &str, bit: u32| match look.as_ref().and_then(|e| e.attr(name)) {
-            Some(v) => matches!(v, "1" | "true" | "on"),
-            None => bits & bit != 0,
+    /// How the cells of a small table look with a style that is known by this id, or that is new.
+    pub(crate) fn sample(&self, id: Option<&str>, new: Option<&El>, parts: Parts, size: usize) -> Vec<Vec<SampleCell>> {
+        let known = id.and_then(|i| self.styles.get(i));
+        let mut fresh = Style::default();
+        if known.is_none() {
+            let base = self.default_table.as_ref().and_then(|d| self.styles.get(d));
+            base.into_iter().for_each(|b| fresh.lay(b));
+            new.into_iter().for_each(|e| fresh.lay(&Style::read(e)));
+        }
+        let style = Some(known.unwrap_or(&fresh));
+        let props = Props::default().with("tblLook", Some(&parts.element().to_string()));
+        let group = |kind, props| Group {
+            id: NodeId::NONE,
+            kind,
+            attrs: String::new(),
+            props,
+            shell: String::new(),
+            tail: String::new(),
+            kids: vec![],
         };
-        let first_row = flag("w:firstRow", 0x20) && row == 0;
-        let last_row = flag("w:lastRow", 0x40) && row + 1 == rows && rows > 1;
-        let first_col = flag("w:firstColumn", 0x80) && col == 0;
-        let last_col = flag("w:lastColumn", 0x100) && col + span >= cols && cols > 1;
-        let band = |key: &str| s.tblpr.get(key).and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(0);
-        let mut out = Vec::new();
-        let (left, right) = (col == 0, col + span >= cols);
-        let size = band("tblStyleRowBandSize");
-        if !flag("w:noHBand", 0x200) && size > 0 && !first_row && !last_row {
-            let r = row - usize::from(flag("w:firstRow", 0x20) && row > 0);
-            let name = if (r / size).is_multiple_of(2) { "band1Horz" } else { "band2Horz" };
-            out.push((
-                name,
-                Edges { top: r % size == 0, bottom: r % size == size - 1 || row + 1 == rows, left, right },
-            ));
-        }
-        let size = band("tblStyleColBandSize");
-        if !flag("w:noVBand", 0x400) && size > 0 && !first_col && !last_col {
-            let c = col - usize::from(flag("w:firstColumn", 0x80) && col > 0);
-            let name = if (c / size).is_multiple_of(2) { "band1Vert" } else { "band2Vert" };
-            out.push((
-                name,
-                Edges {
-                    top: row == 0,
-                    bottom: row + 1 == rows,
-                    left: c % size == 0,
-                    right: c % size == size - 1 || right,
-                },
-            ));
-        }
-        let column = Edges { top: row == 0, bottom: row + 1 == rows, left: true, right: true };
-        let across = Edges { top: true, bottom: true, left, right };
-        let all = Edges { top: true, bottom: true, left: true, right: true };
-        for (active, name, edges) in [
-            (first_col, "firstCol", column),
-            (last_col, "lastCol", column),
-            (first_row, "firstRow", across),
-            (last_row, "lastRow", across),
-            (first_row && first_col, "nwCell", all),
-            (first_row && last_col, "neCell", all),
-            (last_row && first_col, "swCell", all),
-            (last_row && last_col, "seCell", all),
-        ] {
-            if active {
-                out.push((name, edges));
+        let (t, c) = (group(GroupKind::Table, props), group(GroupKind::Cell, Props::default()));
+        let table = self.table_as(style, &t);
+        let mut formats = self.cells_as(style, parts, &table, (size, size));
+        let mut cell = |row: usize, column: usize| {
+            let format = formats.of(&c, (row, column));
+            let letters = self.run(self.default_style(), Some(&format.text), &Props::default());
+            let outer = Edges { top: row == 0, bottom: row + 1 == size, left: column == 0, right: column + 1 == size };
+            SampleCell {
+                shade: format.shade,
+                ink: letters.color,
+                bold: letters.bold,
+                borders: table.lines(&format, outer),
             }
-        }
-        out
+        };
+        (0..size).map(|r| (0..size).map(|c| cell(r, c)).collect()).collect()
     }
 
     /// List numbers and bullets for every paragraph of a story.
@@ -1164,6 +1202,89 @@ impl Formats {
             &style,
         )
     }
+}
+
+/// A part of a table style that applies to a cell, and which sides of the cell lie on the outside of
+/// that part.
+type StylePart = (&'static str, Edges<bool>);
+
+/// Works out the formats of the cells of one table. Most of them say the same and are in the same parts
+/// of the table, so that there are few different ones.
+pub struct CellFormats<'a> {
+    formats: &'a Formats,
+    style: Option<&'a Style>,
+    parts: Parts,
+    table: &'a TableFormat,
+    /// The rows and columns of the table.
+    size: (usize, usize),
+    /// What cells say, and a number for each.
+    own: HashMap<Props, (usize, Map)>,
+    known: HashMap<(usize, Vec<StylePart>), CellFormat>,
+}
+
+impl CellFormats<'_> {
+    /// The format of a cell by its row and first column.
+    pub fn of(&mut self, c: &Group, at: (usize, usize)) -> CellFormat {
+        let next = self.own.len();
+        let (n, own) = match self.own.get(&c.props) {
+            Some(o) => o,
+            None => self.own.entry(c.props.clone()).or_insert_with(|| (next, direct(&c.props))),
+        };
+        let parts =
+            self.style.map_or_else(Vec::new, |s| conditions(self.parts, s, at, span(own.get("gridSpan")), self.size));
+        let make = |key: &(usize, Vec<StylePart>)| self.formats.cell(self.style, self.table, own, &key.1);
+        self.known.entry((*n, parts)).or_insert_with_key(make).clone()
+    }
+}
+
+/// The parts of a table style that apply to a cell, weakest first (ST-09).
+fn conditions(
+    on: Parts,
+    s: &Style,
+    (row, col): (usize, usize),
+    span: usize,
+    (rows, cols): (usize, usize),
+) -> Vec<StylePart> {
+    let first_row = on.header && row == 0;
+    let last_row = on.total && row + 1 == rows && rows > 1;
+    let first_col = on.first && col == 0;
+    let last_col = on.last && col + span >= cols && cols > 1;
+    let band = |key: &str| s.tblpr.get(key).and_then(|e| e.val()?.parse::<usize>().ok()).unwrap_or(0);
+    let mut out = Vec::new();
+    let (left, right) = (col == 0, col + span >= cols);
+    let size = band("tblStyleRowBandSize");
+    if on.rows && size > 0 && !first_row && !last_row {
+        let r = row - usize::from(on.header && row > 0);
+        let name = if (r / size).is_multiple_of(2) { "band1Horz" } else { "band2Horz" };
+        out.push((name, Edges { top: r % size == 0, bottom: r % size == size - 1 || row + 1 == rows, left, right }));
+    }
+    let size = band("tblStyleColBandSize");
+    if on.columns && size > 0 && !first_col && !last_col {
+        let c = col - usize::from(on.first && col > 0);
+        let name = if (c / size).is_multiple_of(2) { "band1Vert" } else { "band2Vert" };
+        out.push((
+            name,
+            Edges { top: row == 0, bottom: row + 1 == rows, left: c % size == 0, right: c % size == size - 1 || right },
+        ));
+    }
+    let column = Edges { top: row == 0, bottom: row + 1 == rows, left: true, right: true };
+    let across = Edges { top: true, bottom: true, left, right };
+    let all = Edges { top: true, bottom: true, left: true, right: true };
+    for (active, name, edges) in [
+        (first_col, "firstCol", column),
+        (last_col, "lastCol", column),
+        (first_row, "firstRow", across),
+        (last_row, "lastRow", across),
+        (first_row && first_col, "nwCell", all),
+        (first_row && last_col, "neCell", all),
+        (last_row && first_col, "swCell", all),
+        (last_row && last_col, "seCell", all),
+    ] {
+        if active {
+            out.push((name, edges));
+        }
+    }
+    out
 }
 
 pub fn heading_level(name: &str) -> Option<usize> {

@@ -251,6 +251,12 @@ impl Group {
         }
         out
     }
+    /// All paragraphs in it, in order.
+    pub fn paras(&self) -> Vec<&Arc<Para>> {
+        let mut out = Vec::new();
+        self.kids.iter().for_each(|k| k.each_para(&mut |p| out.push(p)));
+        out
+    }
     pub fn attr(&self, name: &str) -> Option<String> {
         parse_fragment(&format!("<x{}/>", self.attrs)).ok()?.attr(name).map(str::to_string)
     }

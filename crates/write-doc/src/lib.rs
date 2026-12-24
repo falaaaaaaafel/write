@@ -13,6 +13,7 @@ pub mod page;
 pub mod picture;
 mod store;
 mod styles;
+pub mod table;
 mod template;
 pub mod theme;
 pub mod xml;

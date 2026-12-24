@@ -147,9 +147,14 @@ impl Session {
         self.snapshot().body().para(head).is_some() && self.cell_of(head).is_none()
     }
 
-    /// Goes on on a new page.
+    /// Whether a page can begin here.
+    pub fn can_begin_page(&self) -> bool {
+        self.can_break() || self.splits_table()
+    }
+
+    /// Goes on on a new page. In a table that is the row with the caret.
     pub fn page_break(&mut self) -> Result<(), Error> {
-        self.break_pages(1)
+        if self.splits_table() { self.break_table() } else { self.break_pages(1) }
     }
 
     /// Puts an empty page where the caret is.

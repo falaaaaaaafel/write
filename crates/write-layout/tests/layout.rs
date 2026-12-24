@@ -711,3 +711,64 @@ fn fonts_to_choose_from() {
     assert_eq!(fonts.drawn_with("Carlito"), Some("Carlito"));
     assert_eq!(fonts.drawn_with("Zapfino"), None);
 }
+
+/// The cells of a page, by the text that stands in the model at their place.
+fn cells_on(l: &Layout, page: usize) -> Vec<&write_layout::CellAt> {
+    l.pages[page].cells(&[Area::Body]).collect()
+}
+
+#[test]
+fn the_page_knows_where_its_cells_are() {
+    let tall: String = (0..4).map(|n| p("", &format!("tall {n}"))).collect();
+    let t =
+        table("<w:tblLayout w:type=\"fixed\"/>", &[("", vec![tall, p("", "a")]), ("", vec![p("", "b"), p("", "c")])]);
+    let d = open(&format!("{}{t}{}", p("", "before"), p("", "end")));
+    let l = lay(&d);
+    let write_doc::model::Block::Group(g) = &d.snapshot().body().blocks[1] else { panic!("no table") };
+    let ids: Vec<_> = write_doc::format::rows_of(g).iter().flat_map(|r| r.1.iter().map(|c| c.id)).collect();
+    let cells = cells_on(&l, 0);
+    assert_eq!(cells.iter().map(|c| c.id()).collect::<Vec<_>>(), ids);
+    assert!(cells.iter().all(|c| c.of.id == g.id));
+    // Two columns of 100 points, and rows as high as what is in them with the line above.
+    let row = |n: usize, c: usize| cells[n * 2 + c].rect;
+    near(row(0, 0).w, 100.0);
+    near(row(0, 1).x - row(0, 0).x, 100.0);
+    near(row(0, 1).h, 4.0 * 11.5 + 1.0);
+    near(row(1, 0).y, row(0, 0).bottom());
+    near(row(1, 1).h, 11.5 + 1.0);
+}
+
+#[test]
+fn a_point_in_a_cell_finds_the_text_of_that_cell() {
+    let tall: String = (0..4).map(|n| p("", &format!("tall {n}"))).collect();
+    let inner = table("", &[("", vec![p("", "in"), p("", "deep")])]);
+    let rows = [("", vec![tall, p("", "a")]), ("", vec![p("", "b"), format!("{inner}{}", p("", "after"))])];
+    let l = lay(&open(&format!("{}{}", table("<w:tblLayout w:type=\"fixed\"/>", &rows), p("", "end"))));
+    let text = |x: f32, y: f32| {
+        let (id, ..) = l.hit(0, x, y, &[Area::Body]).unwrap();
+        l.shown(id).unwrap().para.plain()
+    };
+    let cells = cells_on(&l, 0);
+    // "a" is one line in a cell that is four lines high: all of the cell is its place, and not only
+    // the part that is closer to it than to the row below.
+    let a = cells[1].rect;
+    assert_eq!(text(a.x + 50.0, a.bottom() - 1.0), "a");
+    // Beside the table, the cell of that row that is nearest.
+    assert_eq!(text(a.right() + 60.0, a.bottom() - 1.0), "a");
+    assert_eq!(text(a.x - 150.0, a.bottom() - 1.0), "tall 3");
+    // In a table inside a cell, the innermost cell counts.
+    let deep = cells.iter().find(|c| c.of.id != cells[0].of.id && c.boxed().columns.start == 1).unwrap().rect;
+    assert_eq!(text(deep.x + 20.0, deep.y + 2.0), "deep");
+    assert_eq!(text(300.0, 700.0), "end");
+}
+
+#[test]
+fn a_cell_that_goes_on_without_text_leads_to_the_end_of_its_text() {
+    let filler: String = (0..56).map(|n| p("", &format!("line {n}"))).collect();
+    let long: String = (0..8).map(|n| p("", &format!("cell {n}"))).collect();
+    let t = table("", &[("", vec![long, p("", "x") + &p("", "y")])]);
+    let l = lay(&open(&format!("{filler}{t}{}", p("", "end"))));
+    let c = cells_on(&l, 1)[1].rect;
+    let (id, at, _) = l.hit(1, c.x + 40.0, c.y + 5.0, &[Area::Body]).unwrap();
+    assert_eq!((l.shown(id).unwrap().para.plain().as_str(), at), ("y", 1));
+}

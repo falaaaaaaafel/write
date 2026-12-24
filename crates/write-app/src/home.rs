@@ -9,6 +9,8 @@ use crate::{
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
+    ribbon::room,
+    table_tab::Pen,
     theme::{color, theme},
     window::Shell,
 };
@@ -22,6 +24,7 @@ use write_doc::{
     format::{Align, Baseline, CharFormat, HIGHLIGHTS, LineHeight, LineStyle, Rgb, StyleKind},
     lists::{BULLETS, ListKind, NUMBERS, OUTLINES},
     numbering::number,
+    table::TableChange,
     theme::Paint,
 };
 use write_layout::fonts::{SIGNS, symbol};
@@ -41,6 +44,8 @@ pub(crate) struct Home {
     pub highlight: Option<&'static str>,
     pub bullet: ListKind,
     pub number: ListKind,
+    /// What the list of borders puts on cells.
+    pub pen: Pen,
 }
 
 /// The kinds of lines below letters, by name.
@@ -195,8 +200,9 @@ impl Home {
         })
         .detach();
         cx.subscribe_in(&hex, w, |me, f, e: &Typed, w, cx| {
-            if let (Typed::Enter(_), Some(c)) = (e, Rgb::hex(f.read(cx).text().trim())) {
-                me.run(&Do(Act::Letters(CharChange::Color(Some(Paint::plain(c))))), w, cx);
+            let of = me.menu.as_ref().and_then(|m| m.of);
+            if let (Typed::Enter(_), Some(of), Some(c)) = (e, of, Rgb::hex(f.read(cx).text().trim())) {
+                me.run(&Do(painted(of, Some(Paint::plain(c)))), w, cx);
             }
         })
         .detach();
@@ -209,6 +215,7 @@ impl Home {
             highlight: Some("yellow"),
             bullet: ListKind::bullet(0),
             number: ListKind::number(0),
+            pen: Pen::default(),
         }
     }
 
@@ -228,8 +235,7 @@ impl Shell {
         let look = s.look();
 
         // Wide windows show more of the styles, and names next to small pictures.
-        let own_frame = matches!(w.window_decorations(), gpui::Decorations::Client { .. });
-        let room = f32::from(w.viewport_size().width) - if own_frame { 24.0 } else { 0.0 } - 24.0;
+        let room = room(w);
         let cards = |rest: f32| ((room - rest) / (CARD + 6.0)).floor().max(0.0) as usize;
         let (full, narrow) = (cards(985.0), cards(939.0));
         let (names, cards) = if full >= 2 { (true, full) } else { (false, if narrow >= 2 { narrow } else { 0 }) };
@@ -265,8 +271,8 @@ impl Shell {
                 .child(div().text_size(px(if up { 17.0 } else { 14.0 })).font_weight(FontWeight::MEDIUM).child("A"))
                 .child(div().mb(px(8.0)).child(caret))
         };
-        let split = |what: Drop, main: gpui::Stateful<Div>, name| {
-            split(what, main, name, &self.home.spots, self.menu.as_ref().is_some_and(|m| m.of == Some(what)))
+        let split = |what: Drop, main: gpui::Stateful<Div>| {
+            split(what, main, &self.home.spots, self.menu.as_ref().is_some_and(|m| m.of == Some(what)))
         };
         // Below the picture stands the colour that the button gives.
         let ink = |image, tone, name: &'static str, act, c: Option<Rgb>| {
@@ -290,11 +296,7 @@ impl Shell {
                 row()
                     .child(turn("text-b", "Bold", Toggle::Bold))
                     .child(turn("text-italic", "Italic", Toggle::Italic))
-                    .child(split(
-                        Drop::Underline,
-                        turn("text-underline", "Underline", Toggle::Underline),
-                        "Kinds of Underline",
-                    ))
+                    .child(split(Drop::Underline, turn("text-underline", "Underline", Toggle::Underline)))
                     .child(turn("text-strikethrough", "Strikethrough", Toggle::Strike))
                     .child(turn("text-subscript", "Subscript", Toggle::Sub))
                     .child(turn("text-superscript", "Superscript", Toggle::Super))
@@ -307,7 +309,6 @@ impl Shell {
                             Act::Letters(CharChange::Highlight(self.home.highlight)),
                             marker,
                         ),
-                        "Highlight Colors",
                     ))
                     .child(split(
                         Drop::Color,
@@ -318,7 +319,6 @@ impl Shell {
                             Act::Letters(CharChange::Color(self.home.color)),
                             Some(shown),
                         ),
-                        "Font Colors",
                     )),
             );
 
@@ -338,17 +338,14 @@ impl Shell {
                     .child(split(
                         Drop::Bullets,
                         mark("list-bullets", t.green, "Bullets", kind(bulleted, &self.home.bullet), bulleted),
-                        "Kinds of Bullets",
                     ))
                     .child(split(
                         Drop::Numbers,
                         mark("list-numbers", t.green, "Numbering", kind(numbered, &self.home.number), numbered),
-                        "Kinds of Numbers",
                     ))
                     .child(split(
                         Drop::Levels,
                         mark("tree-structure", t.green, "Multilevel List", kind(levels, &ListKind::Outline(1)), levels),
-                        "Kinds of Multilevel Lists",
                     ))
                     .child(mark("text-outdent", t.green, "Decrease Indent", deeper(false), false))
                     .child(mark("text-indent", t.green, "Increase Indent", deeper(true), false)),
@@ -362,7 +359,6 @@ impl Shell {
                     .child(split(
                         Drop::Spacing,
                         mark("arrows-down-up", t.text, "Line Spacing", Act::Drop(Drop::Spacing), false),
-                        "Line and Paragraph Spacing",
                     )),
             );
         let styles = self.gallery(&s, cards);
@@ -409,6 +405,7 @@ impl Shell {
             let (act, more) = (Act::Style(name.clone()), Act::StyleMenu(name));
             let on = now == Some(i);
             press(("style", i), style_name(&all[i].draft.name), act, true)
+                .aria_toggled(on.into())
                 .flex_1()
                 .min_w(px(CARD))
                 .max_w(px(112.0))
@@ -425,7 +422,7 @@ impl Shell {
                 })
                 .child(card(s, &all[i]))
         });
-        let more = unfolder("All Styles", Drop::Styles, open).w(px(20.0)).h(px(70.0));
+        let more = unfolder(Drop::Styles, open).w(px(20.0)).h(px(70.0));
         spotted(
             div().w_full().min_w_0().flex().items_center().gap(px(6.0)).children(shown).child(more),
             Drop::Styles,
@@ -493,40 +490,13 @@ impl Shell {
                 };
                 let none = Act::Letters(CharChange::Highlight(None));
                 vec![
+                    Item::Title,
                     Item::Grid(5, (36.0, 28.0), 5.0, HIGHLIGHTS.iter().map(pick).collect()),
                     Item::Line,
                     Item::act("x", t.quiet, "No Color", none, now != Some(None)),
                 ]
             }
-            Drop::Color => {
-                let now = look.letter(|f| f.color);
-                let pick = |(name, p): (String, Paint)| Pick {
-                    more: None,
-                    name: name.into(),
-                    act: Act::Letters(CharChange::Color(Some(p))),
-                    on: now == Some(Some(p.rgb)),
-                    face: Rc::new(move || swatch(Some(p.rgb)).size_full().into_any_element()),
-                };
-                let palette = s.snapshot().theme.palette();
-                let theme = (0..6).flat_map(|row| palette.iter().map(move |c| c[row].clone()));
-                self.home.hex.update(cx, |f, cx| f.set(&now.flatten().map_or(String::new(), hex), cx));
-                let standard = STANDARD.into_iter().map(|(name, c)| pick((name.into(), Paint::plain(c))));
-                vec![
-                    Item::Row(Pick {
-                        more: None,
-                        name: "Automatic".into(),
-                        act: Act::Letters(CharChange::Color(None)),
-                        on: now == Some(None),
-                        face: Rc::new(|| div().child("Automatic").into_any_element()),
-                    }),
-                    Item::Head("Theme Colors"),
-                    Item::Grid(10, (24.0, 22.0), 3.0, theme.map(pick).collect()),
-                    Item::Head("Standard Colors"),
-                    Item::Grid(10, (24.0, 22.0), 3.0, standard.collect()),
-                    Item::Line,
-                    Item::Field("Color code", self.home.hex.clone()),
-                ]
-            }
+            Drop::Color => self.colors(of, "Automatic", look.letter(|f| f.color), s, cx),
             Drop::Bullets => {
                 let kind = |i: usize| {
                     let (font, sign) = BULLETS[i];
@@ -563,6 +533,16 @@ impl Shell {
                 lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
             }
             Drop::Position | Drop::Wrap => picture_items(of, s),
+            Drop::Table
+            | Drop::SelectCells
+            | Drop::DeleteCells
+            | Drop::AutoFit
+            | Drop::TableStyles
+            | Drop::Shading
+            | Drop::PenStyle
+            | Drop::PenWidth
+            | Drop::PenColor
+            | Drop::Borders => self.table_items(of, s, cx),
             Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size => self.page_items(of, s, cx),
             Drop::Spacing => {
                 let now = look.para(|p| p.line);
@@ -634,6 +614,52 @@ impl Shell {
         }
     }
 
+    /// What a colour is called.
+    pub(crate) fn paint_name(paint: Paint, s: &Session) -> SharedString {
+        let known = s.snapshot().theme.palette().into_iter().flatten().find(|(_, p)| *p == paint).map(|(name, _)| name);
+        let usual = || STANDARD.iter().find(|c| c.1 == paint.rgb).map(|c| c.0.to_string());
+        known.or_else(usual).unwrap_or_else(|| hex(paint.rgb)).into()
+    }
+
+    /// Colours to choose from. `none` is what there is without one, and `now` the colour of what is
+    /// selected, unless there are several.
+    pub(crate) fn colors(
+        &self,
+        of: Drop,
+        none: &'static str,
+        now: Option<Option<Rgb>>,
+        s: &Session,
+        cx: &mut Context<Self>,
+    ) -> Vec<Item> {
+        let pick = |(name, p): (String, Paint)| Pick {
+            more: None,
+            name: name.into(),
+            act: painted(of, Some(p)),
+            on: now == Some(Some(p.rgb)),
+            face: Rc::new(move || swatch(Some(p.rgb)).size_full().into_any_element()),
+        };
+        let palette = s.snapshot().theme.palette();
+        let theme = (0..6).flat_map(|row| palette.iter().map(move |c| c[row].clone()));
+        self.home.hex.update(cx, |f, cx| f.set(&now.flatten().map_or(String::new(), hex), cx));
+        let standard = STANDARD.into_iter().map(|(name, c)| pick((name.into(), Paint::plain(c))));
+        vec![
+            Item::Title,
+            Item::Row(Pick {
+                more: None,
+                name: none.into(),
+                act: painted(of, None),
+                on: now == Some(None),
+                face: Rc::new(move || div().child(none).into_any_element()),
+            }),
+            Item::Head("Theme Colors"),
+            Item::Grid(10, (24.0, 22.0), 3.0, theme.map(pick).collect()),
+            Item::Head("Standard Colors"),
+            Item::Grid(10, (24.0, 22.0), 3.0, standard.collect()),
+            Item::Line,
+            Item::Field("Color code", self.home.hex.clone()),
+        ]
+    }
+
     /// What can be done with a style, at the mouse.
     pub(crate) fn style_menu(&mut self, name: &SharedString, w: &mut Window, cx: &mut Context<Self>) {
         let apply = Item::act(
@@ -664,8 +690,20 @@ impl Shell {
             Act::Letters(CharChange::Highlight(c)) => self.home.highlight = *c,
             Act::SetList(Some(k @ ListKind::Bullet { .. })) => self.home.bullet = k.clone(),
             Act::SetList(Some(k @ ListKind::Number { .. })) => self.home.number = k.clone(),
+            Act::PenStyle(style) => self.home.pen.style = *style,
+            Act::PenWidth(width) => self.home.pen.width = *width,
+            Act::PenColor(color) => self.home.pen.color = *color,
             _ => {}
         }
+    }
+}
+
+/// Gives a colour to what a list of colours is for.
+fn painted(of: Drop, paint: Option<Paint>) -> Act {
+    match of {
+        Drop::Shading => Act::Table(TableChange::Shade(paint)),
+        Drop::PenColor => Act::PenColor(paint),
+        _ => Act::Letters(CharChange::Color(paint)),
     }
 }
 
@@ -747,23 +785,20 @@ fn kind_of(value: &str) -> (LineStyle, bool) {
     }
 }
 
+/// A line across the middle of a box.
+pub(crate) fn drawn_line(style: LineStyle, thick: f32, ink: Hsla) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |b: Bounds<Pixels>, (), w, _| {
+            let y = b.center().y;
+            stroke(gpui::point(b.left(), y), gpui::point(b.right(), y), px(thick), style, ink, w);
+        },
+    )
+}
+
 /// The name of a kind of line above the line itself.
 fn underlined(name: &'static str, (style, thick): (LineStyle, bool)) -> AnyElement {
-    let ink: Hsla = theme().text;
-    let line = canvas(
-        |_, _, _| (),
-        move |b, (), w, _| {
-            let y = b.center().y;
-            stroke(
-                gpui::point(b.left(), y),
-                gpui::point(b.right(), y),
-                px(if thick { 2.5 } else { 1.0 }),
-                style,
-                ink,
-                w,
-            );
-        },
-    );
+    let line = drawn_line(style, if thick { 2.5 } else { 1.0 }, theme().text);
     div()
         .flex_1()
         .flex()

@@ -252,6 +252,9 @@ pub fn place(parent: &mut El, kid: El, order: &[&str]) {
     parent.kids.insert(at, Node::El(kid));
 }
 
+/// The lines around a table or a cell.
+pub const SIDES: &[&str] = &["top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl"];
+
 /// The parts of a style.
 pub const STYLE: &[&str] = &[
     "name",

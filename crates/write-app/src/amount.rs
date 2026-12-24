@@ -191,9 +191,14 @@ impl Amount {
         if text == self.was || text.is_empty() {
             return Ok(None);
         }
+        self.given(cx).map(Some)
+    }
+
+    /// The value where there has to be one, or else what is wrong.
+    pub fn given(&self, cx: &gpui::App) -> Result<f32, SharedString> {
         let [least, most] = [self.range.0, self.range.1].map(|v| self.measure.write(v));
         let wrong = || format!("“{}” must be from {least} to {most}.", self.field.read(cx).name()).into();
-        self.value(cx).map(Some).ok_or_else(wrong)
+        self.value(cx).ok_or_else(wrong)
     }
 
     fn step(&mut self, up: bool, cx: &mut Context<Self>) {

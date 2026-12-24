@@ -109,6 +109,8 @@ const TOP: &[(&str, &str)] = &[
     ("Layout tab", "P"),
     ("View tab", "W"),
     ("Header & Footer tab", "JH"),
+    ("Table Design tab", "JT"),
+    ("Table Layout tab", "JL"),
     ("Picture Format tab", "JP"),
     ("Save", "1"),
 ];
@@ -162,6 +164,7 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
         Tab::Insert => &[
             ("Blank Page", "NP"),
             ("Page Break", "B"),
+            ("Table", "T"),
             ("Picture…", "P"),
             ("Header", "H"),
             ("Footer", "O"),
@@ -199,6 +202,49 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Header from Top", "T"),
             ("Footer from Bottom", "B"),
             ("Close Header and Footer", "C"),
+        ],
+        Tab::TableDesign => &[
+            ("Header Row", "A"),
+            ("Total Row", "T"),
+            ("Banded Rows", "R"),
+            ("First Column", "M"),
+            ("Last Column", "N"),
+            ("Banded Columns", "U"),
+            ("All Table Styles", "S"),
+            ("Shading", "H"),
+            ("Line Style", "L"),
+            ("Line Width", "W"),
+            ("Line Color", "C"),
+            ("Borders", "B"),
+        ],
+        Tab::TableLayout => &[
+            ("Select", "K"),
+            ("Repeat Header Rows", "J"),
+            ("Align Table Left", "GL"),
+            ("Center Table", "GC"),
+            ("Align Table Right", "GR"),
+            ("Delete", "D"),
+            ("Insert Above", "A"),
+            ("Insert Below", "BE"),
+            ("Insert Left", "L"),
+            ("Insert Right", "R"),
+            ("Merge Cells", "M"),
+            ("Split Cells…", "P"),
+            ("Split Table", "Q"),
+            ("AutoFit", "F"),
+            ("Row Height", "H"),
+            ("Column Width", "W"),
+            ("Distribute Rows", "O"),
+            ("Distribute Columns", "U"),
+            ("Align Top Left", "TL"),
+            ("Align Top Center", "TC"),
+            ("Align Top Right", "TR"),
+            ("Align Center Left", "CL"),
+            ("Align Center", "CC"),
+            ("Align Center Right", "CR"),
+            ("Align Bottom Left", "BL"),
+            ("Align Bottom Center", "BC"),
+            ("Align Bottom Right", "BR"),
         ],
         Tab::Picture => &[
             ("Change Picture…", "G"),
@@ -258,18 +304,23 @@ impl KeyTips {
         all.filter(|(code, _)| code.starts_with(&self.typed)).collect()
     }
 
-    /// The letters, each at the lower edge of its control. `strip` is the part of the ribbon in sight.
-    pub fn show(&self, strip: ScrollHandle) -> impl IntoElement {
+    /// The letters, each at the lower edge of its control, unless that is where the tabs or the ribbon are
+    /// scrolled away.
+    pub fn show(&self, tabs: ScrollHandle, ribbon: ScrollHandle) -> impl IntoElement {
         let me = self.clone();
         let place = move |_, w: &mut Window, cx: &mut App| {
-            let there = me.left(w, cx).into_iter().filter(|(_, c)| !me.deep() || in_sight(c, &strip));
+            let shows = |c: &Control| match c.does {
+                Does::Show(_) => in_sight(c, &tabs),
+                _ => !me.deep() || in_sight(c, &ribbon),
+            };
+            let there = me.left(w, cx).into_iter().filter(|(_, c)| shows(c));
             there.map(|(code, c)| badge(code, me.typed.len(), &c, w, cx)).collect::<Vec<_>>()
         };
         canvas(place, |_, mut badges, w, cx| badges.iter_mut().for_each(|b| b.paint(w, cx))).absolute().size_0()
     }
 }
 
-/// Whether all of a control is in the part of the ribbon that shows.
+/// Whether all of a control is in the part of a strip that shows.
 fn in_sight(c: &Control, strip: &ScrollHandle) -> bool {
     let view = strip.bounds();
     c.place.left() >= view.left() && c.place.right() <= view.right()
@@ -299,7 +350,8 @@ fn badge(code: String, typed: usize, c: &Control, w: &mut Window, cx: &mut App) 
     let size = badge.layout_as_root(AvailableSpace::min_size(), w, cx);
     // Buttons in rows, with an image before their words, stand too close for letters below them. There
     // the letters take the place of the image.
-    let row = matches!(c.does, Does::Act(_)) && c.place.size.width > c.place.size.height * 2.0;
+    let row =
+        matches!(&c.does, Does::Act(a) if !matches!(a, Act::Drop(_))) && c.place.size.width > c.place.size.height * 2.0;
     let at = if row {
         point(c.place.left() + px(16.0) - size.width / 2.0, c.place.center().y - size.height / 2.0)
     } else {
@@ -337,8 +389,8 @@ impl Shell {
         cx.stop_propagation();
         cx.notify();
         let Some((_, control)) = left.iter().find(|(code, _)| *code == tips.typed).cloned() else {
-            if tips.deep() && !left.iter().any(|(_, c)| in_sight(c, &self.strip)) {
-                self.scroll_to(left[0].1.place, cx);
+            if tips.deep() && !left.iter().any(|(_, c)| in_sight(c, &self.strip.at)) {
+                self.strip.bring(left[0].1.place);
             }
             self.tips = Some(tips);
             return;
@@ -363,10 +415,11 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window::TABS;
 
     #[test]
     fn no_letters_begin_with_those_of_another() {
-        let tabs = [Tab::File, Tab::Home, Tab::Insert, Tab::Layout, Tab::View, Tab::Margin, Tab::Picture];
+        let tabs = TABS.map(|t| t.0);
         for list in tabs.map(letters).into_iter().chain([TOP]) {
             for (i, (name, a)) in list.iter().enumerate() {
                 for (other, b) in &list[i + 1..] {

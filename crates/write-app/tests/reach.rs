@@ -146,3 +146,30 @@ fn arrows_lead_through_the_tabs_and_the_ribbon(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert_eq!(app.text(), "Ebb");
 }
+
+#[gpui::test]
+fn the_tabs_leave_room_for_what_is_beside_them(cx: &mut TestAppContext) {
+    let mut app = start(None, cx);
+    // With the caret in a table there are the most of them.
+    app.run(Act::InsertTable(2, 2));
+    assert!(!app.shows("Tabs to the Left") && !app.shows("Tabs to the Right"));
+    small(&mut app);
+    let inside = |app: &mut App, tab: &'static str| {
+        let (all, one) = (app.place("tabs"), app.place(tab));
+        all.left() <= one.left() && one.right() <= all.right()
+    };
+    let (save, tabs, name) = (app.place("Save"), app.place("tabs"), app.place("Document name"));
+    assert!(save.right() <= tabs.left() && tabs.right() <= name.left(), "{save:?}, {tabs:?}, {name:?}");
+    assert!(name.size.width >= px(60.0) && name.right() <= px(720.0), "{name:?}");
+    // The one that is open is in sight, and the others can be scrolled to.
+    assert!(inside(&mut app, "Table Design tab") && !inside(&mut app, "File tab"));
+    app.tap("Tabs to the Left");
+    assert!(!app.shows("Tabs to the Left") && inside(&mut app, "File tab"));
+    app.tap("File tab");
+    // The keys lead to all of them without that.
+    app.keys("f6");
+    for tab in ["Home tab", "Insert tab", "Layout tab", "View tab", "Table Design tab", "Table Layout tab"] {
+        app.keys("right");
+        assert!(inside(&mut app, tab), "{tab}");
+    }
+}

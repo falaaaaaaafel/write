@@ -10,8 +10,8 @@ use crate::{
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Bounds, BoxShadow, Context, Corners, Div, ElementId, FontWeight, Global,
     Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
-    SharedString, SpringAnimation, Stateful, StyleRefinement, Svg, Task, Toggled, Window, canvas, div, fill, point,
-    prelude::*, px, size, svg,
+    ScrollHandle, SharedString, SpringAnimation, Stateful, StyleRefinement, Svg, Task, Toggled, Window, canvas, div,
+    fill, point, prelude::*, px, size, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -134,7 +134,18 @@ pub fn place_of_focus(w: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
 /// is not set, there is nothing for it to do.
 pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, on: bool) -> Stateful<Div> {
     let name = name.into();
-    let (tip, key) = (name.clone(), key_name(&act));
+    press_told(id, name.clone(), name, act, on)
+}
+
+/// The same with a tip that says more than its name.
+pub fn press_told(
+    id: impl Into<ElementId>,
+    name: SharedString,
+    tip: SharedString,
+    act: Act,
+    on: bool,
+) -> Stateful<Div> {
+    let key = key_name(&act);
     // The lower edge, so that the tip never covers what it is about.
     let (place, below) = (Rc::new(Cell::new(Bounds::default())), px(8.));
     let selector = name.clone();
@@ -172,8 +183,8 @@ pub fn big(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bo
 }
 
 /// A large button that opens a list.
-pub fn opener(image: &'static str, tone: Hsla, name: &'static str, of: Drop, spots: &Spots, open: bool) -> Div {
-    let t = theme();
+pub fn opener(image: &'static str, tone: Hsla, of: Drop, spots: &Spots, open: bool) -> Div {
+    let (t, name) = (theme(), of.name());
     let label = div().flex().items_center().gap(px(4.)).child(name).child(icon("caret-down", 9., t.quiet));
     let button = face(image, tone, name, Act::Drop(of), true)
         .aria_expanded(open)
@@ -223,23 +234,28 @@ pub fn bare(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: b
 
 /// A small button in a row, which stays down while what it stands for is on.
 pub fn mark(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    mark_of(30., image, tone, name, act, on)
+}
+
+/// The same in another size.
+pub fn mark_of(side: f32, image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
     let t = theme();
     press(name, name, act, true)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .flex()
         .items_center()
         .justify_center()
-        .size(px(30.))
+        .size(px(side))
         .rounded_full()
         .when(on, |d| d.bg(t.chosen))
         .when(!on, |d| d.hover(|s| s.bg(t.hover)))
-        .active(|s| give(s, 30.))
+        .active(move |s| give(s, side))
         .child(icon(image, 18., if on { t.accent } else { tone }))
 }
 
 /// The narrow button that opens a list.
-pub fn unfolder(name: &'static str, of: Drop, open: bool) -> Stateful<Div> {
-    let t = theme();
+pub fn unfolder(of: Drop, open: bool) -> Stateful<Div> {
+    let (t, name) = (theme(), of.name());
     press(name, name, Act::Drop(of), true)
         .aria_expanded(open)
         .flex()
@@ -254,8 +270,8 @@ pub fn unfolder(name: &'static str, of: Drop, open: bool) -> Stateful<Div> {
 }
 
 /// A button with a narrow one next to it that opens a list.
-pub fn split(of: Drop, main: Stateful<Div>, name: &'static str, spots: &Spots, open: bool) -> Div {
-    spotted(div().flex().child(main).child(unfolder(name, of, open)), of, spots)
+pub fn split(of: Drop, main: Stateful<Div>, spots: &Spots, open: bool) -> Div {
+    spotted(div().flex().child(main).child(unfolder(of, open)), of, spots)
 }
 
 /// The frame of a box that shows a value next to a sign that tells what the box does.
@@ -402,6 +418,93 @@ pub fn pair(a: impl IntoElement, b: impl IntoElement) -> Div {
     div().flex().child(half().child(a)).child(div().w(px(1.)).flex_none().bg(theme().line)).child(half().child(b))
 }
 
+/// Something that may be wider than its place, and scrolls sideways.
+#[derive(Clone, Default)]
+pub struct Strip {
+    pub at: ScrollHandle,
+    /// Whether there is more of it to the left and to the right.
+    more: Rc<Cell<[bool; 2]>>,
+    /// The part that is to be in sight, with the room that there was for it.
+    kept: Rc<Cell<(usize, Pixels, Pixels)>>,
+}
+
+impl Strip {
+    pub fn by(&self, by: Pixels) {
+        let to = (self.at.offset().x + by).clamp(-self.at.max_offset().x, px(0.));
+        self.at.set_offset(point(to, px(0.)));
+    }
+
+    /// Scrolls so far that a place on it is in sight, with some room beside it.
+    pub fn bring(&self, at: Bounds<Pixels>) {
+        let (view, room) = (self.at.bounds(), px(40.));
+        self.by((view.right() - room - at.right()).min(px(0.)) + (view.left() + room - at.left()).max(px(0.)));
+    }
+
+    /// Puts `what` in it, with buttons for the parts that do not fit. They have these names, and so much
+    /// air above and below. The child with the number `keep` stays in sight when another one comes or the
+    /// room changes.
+    pub fn show(&self, what: Stateful<Div>, names: [&'static str; 2], air: (f32, f32), keep: Option<usize>) -> Div {
+        // Whether there is more of it is known only once everything has its place.
+        let me = self.clone();
+        let look = move |_, w: &mut Window, cx: &mut App| {
+            let (was, most) = (me.at.offset().x, me.at.max_offset().x);
+            if let Some((i, place)) = keep.and_then(|i| Some((i, me.at.bounds_for_item(i)?))) {
+                let now = (i, me.at.bounds().size.width, most);
+                if me.kept.replace(now) != now {
+                    me.bring(place + me.at.offset());
+                }
+            }
+            let at = me.at.offset().x;
+            let more = [at < px(-0.5), at > px(0.5) - most];
+            if me.more.replace(more) != more || at != was {
+                w.defer(cx, |w, _| w.refresh());
+            }
+        };
+        let [left, right] = self.more.get();
+        div()
+            .relative()
+            .child(what.overflow_x_scroll().track_scroll(&self.at))
+            .child(canvas(look, |_, _, _, _| ()).absolute().size_0())
+            .when(left, |d| d.child(self.further(names[0], false, air)))
+            .when(right, |d| d.child(self.further(names[1], true, air)))
+    }
+
+    /// The button that scrolls to a part that does not fit.
+    fn further(&self, name: &'static str, right: bool, air: (f32, f32)) -> Div {
+        let (t, me) = (theme(), self.clone());
+        let button = island(15.)
+            .id(name)
+            .role(Role::Button)
+            .aria_label(name)
+            .debug_selector(|| name.into())
+            .size(px(30.))
+            .bg(t.surface)
+            .shadow(floating())
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|s| s.bg(t.sheet))
+            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, w, _| {
+                let far = me.at.bounds().size.width * 0.7;
+                me.by(if right { -far } else { far });
+                w.refresh();
+            })
+            .child(icon(if right { "caret-right" } else { "caret-left" }, 14., t.quiet));
+        div()
+            .absolute()
+            .top(px(air.0))
+            .bottom(px(air.1))
+            .map(|d| if right { d.right(px(6.)) } else { d.left(px(6.)) })
+            .flex()
+            .items_center()
+            .child(tipped(button, name.into()))
+    }
+}
+
 /// Choices of which one holds, next to each other, with a thumb that slides below that one.
 pub fn segments(
     id: &'static str,
@@ -448,8 +551,9 @@ pub fn segments(
         .p(px(2.))
         .rounded_full()
         .bg(theme().fill)
-        // Measured before anything is drawn, so that the thumb is never a frame late.
-        .child(thumb.absolute().inset_0())
+        // Measured before anything is drawn, so that the thumb is never a frame late. Where this can be
+        // scrolled, the thumb must not reach beyond the choices, or there would seem to be more of them.
+        .child(thumb.absolute().inset(px(2.)))
         .children(parts)
 }
 

@@ -105,3 +105,83 @@ pub fn table() -> String {
         p("after")
     )
 }
+
+/// A table from rows with ` / ` between them and cells with ` | ` between them. A cell can begin with
+/// what it is: `2:` covers two columns, `v:` goes on in the rows below, and `^` is such a cell going on.
+/// `¶` begins another paragraph.
+pub fn table_of(rows: &str) -> String {
+    let mut columns = 0;
+    let row = |r: &str| {
+        let mut n = 0;
+        let cells: String = r
+            .split(" | ")
+            .map(|c| {
+                let (kind, text) = match c.split_once(':') {
+                    Some((k, t)) if k.chars().all(|c| "23456789v^".contains(c)) => (k, t),
+                    _ if c.contains('^') => (c, ""),
+                    _ => ("", c),
+                };
+                let span: usize = kind.chars().find_map(|c| c.to_digit(10)).unwrap_or(1) as usize;
+                n += span;
+                let wide = if span > 1 { format!("<w:gridSpan w:val=\"{span}\"/>") } else { String::new() };
+                let merge = match () {
+                    _ if kind.contains('v') => "<w:vMerge w:val=\"restart\"/>",
+                    _ if kind.contains('^') => "<w:vMerge/>",
+                    _ => "",
+                };
+                let width = 1500 * span;
+                let text: String = text.split('¶').map(|t| if t.is_empty() { "<w:p/>".into() } else { p(t) }).collect();
+                format!("<w:tc><w:tcPr><w:tcW w:w=\"{width}\" w:type=\"dxa\"/>{wide}{merge}</w:tcPr>{text}</w:tc>")
+            })
+            .collect();
+        columns = columns.max(n);
+        format!("<w:tr>{cells}</w:tr>")
+    };
+    let rows: String = rows.split(" / ").map(row).collect();
+    let grid = "<w:gridCol w:w=\"1500\"/>".repeat(columns);
+    let width = 1500 * columns;
+    format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{width}\" w:type=\"dxa\"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"
+    )
+}
+
+/// The blocks of the text as they are in the saved file: paragraphs as their text and tables between
+/// brackets, written the way [`table_of`] reads them.
+pub fn blocks(s: &Session) -> Vec<String> {
+    let doc = Document::open(&s.draft().save().unwrap()).unwrap();
+    doc.snapshot().body().blocks.iter().filter_map(block).collect()
+}
+
+fn block(b: &Block) -> Option<String> {
+    let g = match b {
+        Block::Para(p) => return Some(p.plain()),
+        Block::Group(g) if g.kind == GroupKind::Table => g,
+        _ => return None,
+    };
+    let cell = |c: &std::sync::Arc<Group>| {
+        let span = c.props.el("gridSpan").map(|e| e.val().unwrap().to_string()).unwrap_or_default();
+        let merge = c.props.el("vMerge").map_or("", |e| if e.val() == Some("restart") { "v" } else { "^" });
+        let text: Vec<String> = c.kids.iter().filter_map(block).collect();
+        match (span + merge, text.join("¶")) {
+            (k, t) if k.is_empty() => t,
+            (k, t) if t.is_empty() && k.contains('^') => k,
+            (k, t) => format!("{k}:{t}"),
+        }
+    };
+    let row =
+        |(_, cells): (_, Vec<&std::sync::Arc<Group>>)| cells.into_iter().map(cell).collect::<Vec<_>>().join(" | ");
+    let rows: Vec<String> = write_doc::format::rows_of(g).into_iter().map(row).collect();
+    Some(format!("[{}]", rows.join(" / ")))
+}
+
+/// The paragraph with this text.
+pub fn para(s: &Session, text: &str) -> std::sync::Arc<Para> {
+    let all = s.snapshot().body().paras();
+    all.into_iter().find(|p| p.plain() == text).unwrap_or_else(|| panic!("there is no “{text}”")).clone()
+}
+
+/// Selects from the start of one paragraph to the end of another, found by their text.
+pub fn between(s: &mut Session, from: &str, to: &str) {
+    let (a, z) = (para(s, from), para(s, to));
+    s.select(Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() });
+}

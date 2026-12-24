@@ -3,7 +3,7 @@ use crate::{
     engine::{Engine, Scene, Setting},
     line::{Line, ParaBox, break_lines},
     object::{Along, Anchor, Art, From, How, Place, Rect, Side, Wrap},
-    page::{Area, Layout, Page, Placed, What},
+    page::{Area, CellAt, Layout, Page, Placed, What},
     past::{Common, Done, Made, Past, Start},
     section::{Section, Start as Begin, sections},
     shape::{Force, Kind, NoteRef, Object, PageValues},
@@ -650,7 +650,7 @@ impl<'a> Flow<'a> {
             for x in lines {
                 let border = Border { style: Default::default(), width: 0.5, space: 0.0, color: None };
                 let what = What::Rule { from: (x, top), to: (x, low), border };
-                self.s.page.main.push(Placed { area: Area::Body, what });
+                self.s.page.main.push(BODY.put(what));
             }
         }
     }
@@ -921,7 +921,7 @@ impl<'a> Flow<'a> {
                 if !flat.lines.is_empty() {
                     let (x, _) = self.column();
                     let what = What::Text { para: flat, lines: 0..1, x, y: self.s.y };
-                    self.s.page.main.push(Placed { area: Area::Body, what });
+                    self.s.page.main.push(BODY.put(what));
                 }
                 self.s.item += 1;
                 return;
@@ -1059,7 +1059,7 @@ impl<'a> Flow<'a> {
         let low = origin + last.top + last.height;
         let (x, _) = self.column();
         let below = end && forced.is_none() && self.next_joins(&f);
-        self.emit(&ParaPart { below, ..part }, lines.clone(), x, 0.0, Area::Body);
+        self.emit(&ParaPart { below, ..part }, lines.clone(), x, 0.0);
         self.add_notes(&notes, low.min(origin + last.top + last.need));
         self.s.y = low;
         self.s.low = self.s.low.max(low);
@@ -1250,8 +1250,7 @@ impl<'a> Flow<'a> {
                 }
             }
             _ => {
-                let what = What::Art { rect, art: Arc::new(art.clone()), owner, anchored };
-                out.push(Placed { area: Area::Body, what });
+                out.push(BODY.put(What::Art { rect, art: Arc::new(art.clone()), owner, anchored }));
             }
         }
         let Art::Shape(s) = art else { return };
@@ -1276,7 +1275,7 @@ impl<'a> Flow<'a> {
             VAlign::Bottom => (room - stack.height).max(0.0),
         };
         let all = 0..stack.atoms.len();
-        self.stack_items(&stack, all, rect.x + t.inset.left, rect.y + t.inset.top + dy, Area::Shape, out);
+        self.stack_items(&stack, all, rect.x + t.inset.left, rect.y + t.inset.top + dy, Area::Shape.into(), out);
     }
 
     fn float_table(&mut self, item: &Item, g: &Arc<write_doc::model::Group>) {
@@ -1325,7 +1324,7 @@ impl<'a> Flow<'a> {
             return;
         }
         let rows: Vec<PlacedRow> = placed_rows(&t, 0..t.rows.len(), rect.y);
-        self.table_items(&t, &rows, rect.x - t.x, Area::Body);
+        self.table_items(&t, &rows, rect.x - t.x);
         self.s.item += 1;
     }
 
@@ -1383,7 +1382,7 @@ impl<'a> Flow<'a> {
         }
         let mut out = Vec::new();
         let all = 0..stack.atoms.len();
-        self.stack_items(&stack, all, rect.x, rect.y, Area::Body, &mut out);
+        self.stack_items(&stack, all, rect.x, rect.y, BODY, &mut out);
         self.s.page.main.extend(out);
         self.s.item = to;
     }
@@ -1469,7 +1468,7 @@ impl<'a> Flow<'a> {
             break;
         }
         if rows.len() > repeated {
-            self.table_items(&t, &rows, cx, Area::Body);
+            self.table_items(&t, &rows, cx);
             self.s.fresh = Fresh::No;
         }
         let placed = rows.len() > repeated;
@@ -1488,13 +1487,13 @@ impl<'a> Flow<'a> {
     }
 
     /// Everything that shows of some rows of a table, for a table whose space starts at `x`.
-    fn table_items(&mut self, t: &Arc<TableBox>, rows: &[PlacedRow], x: f32, area: Area) {
+    fn table_items(&mut self, t: &Arc<TableBox>, rows: &[PlacedRow], x: f32) {
         let mut out = Vec::new();
-        self.rows_out(t, rows, x, area, &mut out);
+        self.rows_out(t, rows, x, BODY, &mut out);
         self.s.page.main.extend(out);
     }
 
-    fn rows_out(&mut self, t: &Arc<TableBox>, rows: &[PlacedRow], x: f32, area: Area, out: &mut Vec<Placed>) {
+    fn rows_out(&mut self, t: &Arc<TableBox>, rows: &[PlacedRow], x: f32, home: Home, out: &mut Vec<Placed>) {
         let columns = t.grid.len() - 1;
         let edge = |c: usize| {
             let v = t.grid[c.min(columns)];
@@ -1520,12 +1519,12 @@ impl<'a> Flow<'a> {
                 let reach = start + own.rows;
                 let height: f32 =
                     rows[i..].iter().take_while(|q| q.row < reach && q.row >= p.row).map(|q| q.height).sum();
+                let rect = Rect::new(left, p.y, right - left, height);
                 if let Some(color) = own.shade {
-                    out.push(Placed {
-                        area,
-                        what: What::Fill { rect: Rect::new(left, p.y, right - left, height), color },
-                    });
+                    out.push(home.put(What::Fill { rect, color }));
                 }
+                let cell = t.rows[start].cells.iter().position(|c| c.id == own.id).unwrap_or(n);
+                out.push(home.put(What::Cell(CellAt { of: t.clone(), row: start, cell, rect })));
                 if start != p.row {
                     continue;
                 }
@@ -1539,7 +1538,7 @@ impl<'a> Flow<'a> {
                     VAlign::Bottom => (room - content).max(0.0),
                 };
                 let (ix, iy) = (left + own.pad.left, p.y + line + own.pad.top + dy);
-                self.stack_items(&own.stack, own_from..to, ix, iy, area, &mut text);
+                self.stack_items(&own.stack, own_from..to, ix, iy, Home { cell: own.id, ..home }, &mut text);
             }
         }
         out.extend(text);
@@ -1555,7 +1554,7 @@ impl<'a> Flow<'a> {
                     *t = to;
                     return;
                 }
-                out.push(Placed { area, what: What::Rule { from, to, border } });
+                out.push(home.put(What::Rule { from, to, border }));
             }
         };
         for i in 0..=rows.len() {
@@ -1596,7 +1595,7 @@ impl<'a> Flow<'a> {
     // --- Drawing text ---------------------------------------------------------------------------
 
     /// Atoms of a stack, with the first of them at `y`.
-    fn stack_items(&mut self, s: &Stack, atoms: Range<usize>, x: f32, y: f32, area: Area, out: &mut Vec<Placed>) {
+    fn stack_items(&mut self, s: &Stack, atoms: Range<usize>, x: f32, y: f32, home: Home, out: &mut Vec<Placed>) {
         if atoms.is_empty() {
             return;
         }
@@ -1614,9 +1613,9 @@ impl<'a> Flow<'a> {
                     let lines = a.line..s.atoms[e - 1].line + 1;
                     let first = a.line == 0;
                     if first {
-                        self.stack_anchors(p, x, dy, area, out);
+                        self.stack_anchors(p, x, dy, home, out);
                     }
-                    self.para_items(p, lines, x, dy, area, out);
+                    self.para_items(p, lines, x, dy, home, out);
                 }
                 Part::Row { table, row, y } => {
                     // Rows of one table that follow each other are drawn together.
@@ -1629,7 +1628,7 @@ impl<'a> Flow<'a> {
                         e += 1;
                     }
                     let table = table.clone();
-                    self.rows_out(&table, &rows, x, area, out);
+                    self.rows_out(&table, &rows, x, home, out);
                 }
             }
             i = e;
@@ -1637,7 +1636,7 @@ impl<'a> Flow<'a> {
     }
 
     /// Floating objects inside cells, headers and text boxes. Text there does not go around them.
-    fn stack_anchors(&mut self, p: &ParaPart, x: f32, dy: f32, area: Area, out: &mut Vec<Placed>) {
+    fn stack_anchors(&mut self, p: &ParaPart, x: f32, dy: f32, home: Home, out: &mut Vec<Placed>) {
         let sec = self.section().clone();
         for (at, d) in p.para.shaped.anchors.clone() {
             let Place::Anchor(a) = &d.place else { continue };
@@ -1646,12 +1645,12 @@ impl<'a> Flow<'a> {
             let rect = place(a, size, p.y + dy, (x, p.para.width), &sec);
             let mut items = Vec::new();
             self.art(&d.art, rect, (p.para.para.id, at), true, &mut items);
-            if area == Area::Body {
+            if home.area == Area::Body {
                 let page = &mut self.s.page;
                 let layer = if a.behind { &mut page.back } else { &mut page.front };
                 layer.extend(items.into_iter().map(|i| (a.order, i)));
             } else {
-                items.iter_mut().for_each(|i| i.area = area);
+                items.iter_mut().for_each(|i| i.area = home.area);
                 if a.behind {
                     out.splice(0..0, items);
                 } else {
@@ -1661,14 +1660,14 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn emit(&mut self, p: &ParaPart, lines: Range<usize>, x: f32, dy: f32, area: Area) {
+    fn emit(&mut self, p: &ParaPart, lines: Range<usize>, x: f32, dy: f32) {
         let mut out = Vec::new();
-        self.para_items(p, lines, x, dy, area, &mut out);
+        self.para_items(p, lines, x, dy, BODY, &mut out);
         self.s.page.main.extend(out);
     }
 
     /// Lines of a paragraph with its background, frame and the images in it.
-    fn para_items(&mut self, p: &ParaPart, lines: Range<usize>, x: f32, dy: f32, area: Area, out: &mut Vec<Placed>) {
+    fn para_items(&mut self, p: &ParaPart, lines: Range<usize>, x: f32, dy: f32, home: Home, out: &mut Vec<Placed>) {
         let b = &p.para;
         let f = &b.format;
         let y = p.y + dy;
@@ -1690,11 +1689,11 @@ impl<'a> Flow<'a> {
             let down = if ends && !p.below { bottom + side(e.bottom) } else { bottom };
             if let Some(color) = f.shade {
                 let rect = Rect::new(left, up, right - left, down - up);
-                out.push(Placed { area, what: What::Fill { rect, color } });
+                out.push(home.put(What::Fill { rect, color }));
             }
             let mut rule = |from, to, border: Option<Border>| {
                 if let Some(border) = border {
-                    out.push(Placed { area, what: What::Rule { from, to, border } });
+                    out.push(home.put(What::Rule { from, to, border }));
                 }
             };
             if starts && p.above.is_none() {
@@ -1710,7 +1709,7 @@ impl<'a> Flow<'a> {
             rule((left, up), (left, down), e.left);
             rule((right, up), (right, down), e.right);
         }
-        out.push(Placed { area, what: What::Text { para: b.clone(), lines: lines.clone(), x, y } });
+        out.push(home.put(What::Text { para: b.clone(), lines: lines.clone(), x, y }));
         if !b.shaped.objects.iter().any(|o| matches!(o, Object::Drawing(_))) {
             return;
         }
@@ -1727,7 +1726,7 @@ impl<'a> Flow<'a> {
                         let rect = Rect::new(x + at, y + line.top + line.base - d.size.1 - raise, d.size.0, d.size.1);
                         let mut items = Vec::new();
                         self.art(&d.art, rect, (b.para.id, c.at), false, &mut items);
-                        items.iter_mut().filter(|i| i.area == Area::Body).for_each(|i| i.area = area);
+                        items.iter_mut().filter(|i| i.area == Area::Body).for_each(|i| i.area = home.area);
                         out.extend(items);
                     }
                     at += b.advance(&item, i);
@@ -1772,13 +1771,13 @@ impl<'a> Flow<'a> {
         if let Some(part) = sec.headers.get(&which)
             && let Some(h) = self.margin_stack(part, &sec, &values)
         {
-            self.stack_items(&h, 0..h.atoms.len(), body.x, sec.header, Area::Header, &mut below);
+            self.stack_items(&h, 0..h.atoms.len(), body.x, sec.header, Area::Header.into(), &mut below);
         }
         if let Some(part) = sec.footers.get(&which)
             && let Some(f) = self.margin_stack(part, &sec, &values)
         {
             let y = sec.size.1 - sec.footer - f.height;
-            self.stack_items(&f, 0..f.atoms.len(), body.x, y, Area::Footer, &mut below);
+            self.stack_items(&f, 0..f.atoms.len(), body.x, y, Area::Footer.into(), &mut below);
         }
         let mut items = below;
         page_frame(&sec, &d.body, &mut items);
@@ -1796,7 +1795,7 @@ impl<'a> Flow<'a> {
             y += h;
         }
         for (n, r) in &d.notes {
-            self.stack_items(n, r.clone(), body.x, y, Area::Note, &mut items);
+            self.stack_items(n, r.clone(), body.x, y, Area::Note.into(), &mut items);
             y += n.span(r.start, r.end);
         }
         // Shapes inside cells of headers and notes end up in the layers of the scratch page.
@@ -1821,18 +1820,40 @@ impl<'a> Flow<'a> {
         let Some((g, part)) = pick.as_ref().or(scene.separators[0].as_ref()) else {
             let border = Border { style: Default::default(), width: 0.5, space: 0.0, color: None };
             let line = y + SEPARATOR / 2.0;
-            let area = Area::Separator;
-            out.push(Placed { area, what: What::Rule { from: (x, line), to: (x + 144.0, line), border } });
+            let home = Home::from(Area::Separator);
+            out.push(home.put(What::Rule { from: (x, line), to: (x + 144.0, line), border }));
             return;
         };
         let at = Setting { part, cell: None, own_mark: None, values, ink: None, grid: None, modern: true };
         let s = self.e.stack(&g.kids, w, &at);
-        self.stack_items(&s, 0..s.atoms.len(), x, y, Area::Separator, out);
+        self.stack_items(&s, 0..s.atoms.len(), x, y, Area::Separator.into(), out);
     }
 }
 
 /// FN-04: as high as one line of ordinary text.
 const SEPARATOR: f32 = 13.4;
+
+/// What something on a page belongs to: a part of the page, and in a table a cell.
+#[derive(Clone, Copy)]
+struct Home {
+    area: Area,
+    cell: NodeId,
+}
+
+/// The text itself, outside of tables.
+const BODY: Home = Home { area: Area::Body, cell: NodeId::NONE };
+
+impl std::convert::From<Area> for Home {
+    fn from(area: Area) -> Home {
+        Home { area, ..BODY }
+    }
+}
+
+impl Home {
+    fn put(self, what: What) -> Placed {
+        Placed { area: self.area, cell: self.cell, what }
+    }
+}
 
 struct PlacedRow {
     row: usize,
@@ -1998,7 +2019,7 @@ fn place(a: &Anchor, size: (f32, f32), y: f32, col: (f32, f32), sec: &Section) -
 fn shift(p: &mut Placed, dy: f32) {
     match &mut p.what {
         What::Text { y, .. } => *y += dy,
-        What::Fill { rect, .. } | What::Art { rect, .. } => rect.y += dy,
+        What::Fill { rect, .. } | What::Art { rect, .. } | What::Cell(CellAt { rect, .. }) => rect.y += dy,
         What::Rule { from, to, .. } => {
             from.1 += dy;
             to.1 += dy;
@@ -2016,7 +2037,7 @@ fn page_frame(sec: &Section, body: &Rect, out: &mut Vec<Placed>) {
     };
     let mut rule = |from, to, border: Option<Border>| {
         if let Some(border) = border {
-            out.push(Placed { area: Area::Body, what: What::Rule { from, to, border } });
+            out.push(BODY.put(What::Rule { from, to, border }));
         }
     };
     rule((left, top), (right, top), b.top);

@@ -2,7 +2,7 @@
 use crate::{
     assets::known_as,
     pictures::{Bake, Picture, Pictures, around},
-    theme::{color, theme},
+    theme::{color, contrast, on, theme},
 };
 use gpui::{
     App, Bounds, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point, RenderImage,
@@ -28,6 +28,7 @@ use write_layout::{
     object::{Art, Outline, Rect, Shape},
     shape::{Kind, Look, Object},
 };
+use write_session::Marked;
 
 /// One page to draw.
 pub struct View<'a> {
@@ -39,8 +40,8 @@ pub struct View<'a> {
     pub scale: f32,
     /// What is outside is not drawn.
     pub clip: Bounds<Pixels>,
-    /// Selected characters by paragraph.
-    pub selected: &'a IdMap<Range<u32>>,
+    /// The characters and the cells that are selected.
+    pub selected: &'a Marked,
     /// Characters that are looked for, by paragraph.
     pub found: &'a IdMap<Vec<Range<u32>>>,
     /// Draws only what is in the headers and footers, as that is what is being written, or only what is
@@ -145,6 +146,12 @@ impl Painter {
                     }
                     fills.push((*rect, *c));
                 }
+                What::Cell(c) => {
+                    if v.selected.cells.contains_key(&c.id()) && v.shows(c.rect) {
+                        let under = behind(&fills, c.rect.x + 1.0, c.rect.y + 1.0);
+                        w.paint_quad(fill(v.rect(c.rect), tint(under)));
+                    }
+                }
                 What::Rule { from, to, border } => {
                     let behind = behind(&fills, from.0, from.1);
                     rule(v, *from, *to, border, ink(border.color, behind).opacity(fade), w);
@@ -211,7 +218,7 @@ impl Painter {
             let area = Rect::new(x + s.from, base - look.up, s.to - s.from, look.up + look.down);
             w.paint_quad(fill(v.rect(area), color(s.what.0)));
         }
-        let chosen = v.selected.get(&para.para.id);
+        let chosen = v.selected.text.get(&para.para.id);
         let hits = v.found.get(&para.para.id).map_or(&[][..], |f| f);
         for r in hits {
             let ink = if chosen == Some(r) { theme().found_now } else { theme().found };
@@ -228,7 +235,7 @@ impl Painter {
                 spans.push((end, end + shaped.mark.size * 0.35));
             }
             for (a, z) in spans {
-                w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), theme().select));
+                w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(under)));
             }
         }
         // Letters do not hide each other, so they can go to the window as one layer.
@@ -416,6 +423,7 @@ impl Painter {
         for item in &v.layout.pages[v.page].items {
             match &item.what {
                 What::Fill { rect, color: c } => w.paint_quad(fill(v.rect(*rect), color(*c))),
+                What::Cell(_) => {}
                 What::Rule { from, to, border } => {
                     let paint = border.color.map_or(theme().edge, color).opacity(0.6);
                     rule(v, *from, *to, &Border { style: LineStyle::Single, ..*border }, paint, w);
@@ -467,8 +475,14 @@ fn behind(fills: &[(Rect, Rgb)], x: f32, y: f32) -> Option<Rgb> {
     fills.iter().rev().find(|(r, _)| r.contains(x, y)).map(|f| f.1)
 }
 
+/// The colour over what is selected. On some grounds another one is needed, or it would hardly show.
+fn tint(under: Option<Rgb>) -> Hsla {
+    let (all, ground) = (theme().select, under.map_or(gpui::white(), color));
+    all.into_iter().find(|c| contrast(on(*c, ground), ground) >= 1.3).unwrap_or(all[2])
+}
+
 /// The colour for text or lines that may not state one: black, or white on something dark.
-fn ink(c: Option<Rgb>, behind: Option<Rgb>) -> Hsla {
+pub(crate) fn ink(c: Option<Rgb>, behind: Option<Rgb>) -> Hsla {
     let dark = |c: Rgb| 0.299 * f32::from(c.0) + 0.587 * f32::from(c.1) + 0.114 * f32::from(c.2) < 96.0;
     match (c, behind) {
         (Some(c), _) => color(c),
@@ -709,4 +723,23 @@ fn find(face: &Face, w: &Window) -> Ready {
     let ours: Vec<u32> = known.chars().filter_map(|c| face.glyph(c)).collect();
     let same = !ours.is_empty() && found == ours && system.units_per_em(id) as f32 == face.upem;
     Ready { id: same.then_some(id), colourful }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_selected_shows_on_every_ground() {
+        for i in 0..16u32.pow(3) {
+            let ground = Rgb((i % 16 * 17) as u8, (i / 16 % 16 * 17) as u8, (i / 256 * 17) as u8);
+            let (tint, below) = (tint(Some(ground)), color(ground));
+            assert!(contrast(on(tint, below), below) >= 1.29, "{ground:?}");
+        }
+        // White letters stand on these colours of tables, and stay as easy to read.
+        for ground in [Rgb(0x44, 0x72, 0xc4), Rgb(0x4f, 0x81, 0xbd), Rgb(0xc0, 0x50, 0x4d)] {
+            let below = color(ground);
+            assert!(contrast(gpui::white(), on(tint(Some(ground)), below)) > contrast(gpui::white(), below));
+        }
+    }
 }

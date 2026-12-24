@@ -543,8 +543,12 @@ pub fn morph(
     let node =
         |ids: &Ids, id: NodeId| ids.place(id).map(|p| p.1).ok_or_else(|| Error::Edit("a node is missing".into()));
     let keep: std::collections::HashSet<NodeId> = want.iter().map(Block::id).collect();
-    for b in now.iter().filter(|b| !keep.contains(&b.id())) {
-        tree.delete(node(ids, b.id())?)?;
+    // Asked from the tree, since one that goes back to another place may have a new node there already.
+    if now.iter().any(|b| !keep.contains(&b.id())) {
+        let gone = |at: &TreeID| ids.known(*at).is_none_or(|id| !keep.contains(&id));
+        for at in tree.children(parent).unwrap_or_default().into_iter().filter(gone) {
+            tree.delete(at)?;
+        }
     }
     // Where each surviving node stands now, to notice the ones that must move.
     let mut order: Vec<NodeId> = now.iter().map(Block::id).filter(|id| keep.contains(id)).collect();

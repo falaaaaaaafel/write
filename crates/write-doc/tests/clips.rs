@@ -108,7 +108,9 @@ fn rows_of_a_table_stay_a_table() {
         row("a3", "b3")
     );
     let mut d = open("", "", &body, None);
-    let clip = d.copy(sel(&d, (2, 1), (4, 1))).unwrap();
+    // From cell to cell it is the cells between the two corners.
+    assert_eq!(d.copy(sel(&d, (2, 1), (4, 1))).unwrap().text(), "b1\nb2\n");
+    let clip = d.copy(sel(&d, (1, 1), (4, 1))).unwrap();
     assert_eq!(clip.text(), "a1\tb1\na2\tb2\n");
     let to = at(&d, 0, 0);
     paste(&mut d, to, &clip);

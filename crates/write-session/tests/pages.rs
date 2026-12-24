@@ -94,7 +94,7 @@ fn a_break_takes_the_place_of_what_is_selected() {
 }
 
 #[test]
-fn tables_and_headers_have_no_page_breaks() {
+fn tables_and_headers_have_no_breaks_in_them() {
     let mut s = open(&format!(
         "<w:tbl><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>{}",
         p("in"),
@@ -102,10 +102,12 @@ fn tables_and_headers_have_no_page_breaks() {
     ));
     assert!(!s.can_break());
     let before = saved(&s);
-    s.page_break().unwrap();
+    s.blank_page().unwrap();
     assert_eq!(saved(&s), before);
+    // A row can begin a page, but nothing in a header does.
+    assert!(s.can_begin_page());
     s.enter_margin(0, false).unwrap();
-    assert!(!s.can_break());
+    assert!(!s.can_break() && !s.can_begin_page());
     s.leave_margin().unwrap();
     select(&mut s, (1, 0), (1, 0));
     assert!(s.can_break());

@@ -3,11 +3,12 @@ use write_doc::{
     CharChange::{self, *},
     Document, Paper,
     ParaChange::{self, *},
-    StyleDraft,
+    Pos, Selection, Snapshot, StyleDraft,
     format::*,
     lists::{BULLETS, ListKind, NUMBERS, OUTLINES},
     model::*,
     package::Package,
+    table::{Laid, TableChange},
     xml::{El, namespace, parse_fragment},
 };
 
@@ -251,7 +252,7 @@ fn a_palette_from_the_theme_or_without_one() {
         )
         .unwrap();
     p.add_rel("word/document.xml", "theme", &part, false).unwrap();
-    let d = Document::open(&p.write().unwrap()).unwrap();
+    let mut d = Document::open(&p.write().unwrap()).unwrap();
     let themed = d.snapshot().theme.palette();
     // The names are those of Word.
     let names = [(0, 1), (1, 1), (4, 0), (4, 1), (4, 5), (9, 4)].map(|(i, k): (usize, usize)| themed[i][k].0.clone());
@@ -271,6 +272,16 @@ fn a_palette_from_the_theme_or_without_one() {
     // Word writes 8EAADB for this one; its rounding differs by one step.
     assert_eq!(say(&xml), "<w:color w:val=\"8FAADC\" w:themeColor=\"accent1\" w:themeTint=\"99\"/>");
     assert_eq!(f.run("Normal", None, &xml).color, Some(themed[4][3].1.rgb));
+    // Behind a cell the same colour goes by other names.
+    let at = Pos { para: d.snapshot().body().paras()[0].id, at: 0 };
+    let cell = |s: &Snapshot, at: Pos| s.cells(Selection::caret(at)).unwrap();
+    d.edit(None, |e| e.insert_table(at, 1, 1, 100.0).map(|at| Some(Selection::caret(at)))).unwrap();
+    let range = cell(d.snapshot(), Pos { para: d.snapshot().body().paras()[0].id, at: 0 });
+    let shade = TableChange::Shade(Some(themed[4][3].1));
+    d.edit(None, |e| e.change_table(&range, &shade, &Laid::default())).unwrap();
+    let xml = Package::read(&d.save().unwrap()).unwrap().get("word/document.xml").unwrap().to_vec();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("w:fill=\"8FAADC\" w:themeFill=\"accent1\" w:themeFillTint=\"99\""), "{xml}");
 }
 
 #[test]

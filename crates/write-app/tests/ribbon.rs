@@ -2,7 +2,7 @@
 //! the saved file. Each test ends by comparing what it pressed with what the ribbon has, so that no
 //! button can be added without saying here what it does.
 mod util;
-use gpui::{ClipboardItem, TestAppContext};
+use gpui::{ClipboardItem, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 use std::collections::{BTreeMap, BTreeSet};
 use util::*;
 use write_app::{keytips::Controls, spread::Zoom, window::Shell};
@@ -11,12 +11,14 @@ use write_doc::package::Package;
 /// Steps with “;” between them, and what the document has after the last one. A step is a button, a
 /// choice in the list of one with “>” or something to write in a box with “=”. What is wanted may be in
 /// another part of the file than the text, with “|” after its name, and with “!” it must not be there.
-/// “?” asks for something in the window.
+/// “?” asks for something in the window. Steps that begin with “keys” press these.
 type Case = (&'static str, &'static str);
 
 struct Hands {
     app: App,
     tab: &'static str,
+    /// The keys that select what the next case is about.
+    ready: &'static str,
     /// What was pressed, each with its choices.
     done: BTreeMap<String, BTreeSet<String>>,
     /// The buttons that open a list.
@@ -26,11 +28,14 @@ struct Hands {
 impl Hands {
     fn new(tab: &'static str, mut app: App) -> Hands {
         app.tap(tab);
-        Hands { app, tab, done: BTreeMap::new(), lists: BTreeSet::new() }
+        Hands { app, tab, ready: "ctrl-a", done: BTreeMap::new(), lists: BTreeSet::new() }
     }
 
     fn press(&mut self, step: &'static str) {
         let app = &mut self.app;
+        if let Some(keys) = step.strip_prefix("keys ") {
+            return app.keys(keys);
+        }
         if let Some((name, text)) = step.split_once(" = ") {
             app.tap(name);
             app.keys("ctrl-a");
@@ -46,6 +51,14 @@ impl Hands {
             self.lists.insert(button.into());
         }
         if let Some(c) = choice {
+            // A long list is scrolled to it.
+            let list = app.shows("menu").then(|| app.place("menu"));
+            let at = app.place(c).center();
+            if let Some(list) = list.filter(|l| !l.contains(&at)) {
+                let delta = ScrollDelta::Pixels(point(px(0.0), list.center().y - at.y));
+                app.cx.simulate_event(ScrollEvent { position: list.center(), delta, ..Default::default() });
+                app.cx.run_until_parked();
+            }
             app.tap(c);
             choices.insert(c.into());
         }
@@ -78,7 +91,7 @@ impl Hands {
         let start = self.part("document.xml");
         let mut wrong = vec![];
         for (steps, want) in cases {
-            self.app.keys("ctrl-a");
+            self.app.keys(self.ready);
             let parts: Vec<_> = steps.split("; ").collect();
             let (last, before) = parts.split_last().unwrap();
             before.iter().for_each(|s| self.press(s));
@@ -145,7 +158,7 @@ const LETTERS: &[Case] = &[
     ("Decrease Font Size", "<sz val=\"20\"/>"),
     ("Font = Arial", "ascii=\"Arial\""),
     ("Font Size = 30", "<sz val=\"60\"/>"),
-    ("Font list > option Caladea", "ascii=\"Caladea\""),
+    ("Font list > option Cambria", "ascii=\"Cambria\""),
     ("Font Size list > option 18", "<sz val=\"36\"/>"),
     ("Bold; Clear All Formatting", "!<b/>"),
     ("Kinds of Underline > Underline", "<u val=\"single\"/>"),
@@ -251,15 +264,19 @@ const PALETTE: &[(&str, &str)] = &[
     ("Accent 6, Darker 50%", "352060"),
 ];
 
+/// Whether two colours are as good as the same.
+fn alike(a: &str, b: &str) -> bool {
+    let parts = |hex: &str| [0, 2, 4].map(|i| hex.get(i..i + 2).and_then(|h| i32::from_str_radix(h, 16).ok()));
+    parts(a).into_iter().zip(parts(b)).all(|(a, b)| a.zip(b).is_some_and(|(a, b)| (a - b).abs() <= 1))
+}
+
 fn colours(h: &mut Hands) {
-    let parts = |hex: &str| [0, 2, 4].map(|i| i32::from_str_radix(&hex[i..i + 2], 16).unwrap());
     for (name, want) in PALETTE {
         h.app.keys("ctrl-a");
-        h.press(Box::leak(format!("Font Colors > {name}").into_boxed_str()));
+        h.press(leak(format!("Font Colors > {name}")));
         let xml = h.part("document.xml");
         let at = xml.find("<color val=\"").unwrap_or_else(|| panic!("{name}: {xml}")) + 12;
-        let near = parts(&xml[at..at + 6]).into_iter().zip(parts(want)).all(|(a, b)| (a - b).abs() <= 1);
-        assert!(near, "{name}: {want}, but {}", &xml[at..at + 6]);
+        assert!(alike(&xml[at..at + 6], want), "{name}: {want}, but {}", &xml[at..at + 6]);
         h.app.keys("ctrl-z");
     }
     h.press("Font Colors");
@@ -302,6 +319,10 @@ const PARAGRAPHS: &[Case] = &[
     ("No Spacing", "<pStyle val=\"NoSpacing\"/>"),
     ("Heading 1; Normal", "!<pStyle"),
 ];
+
+fn leak(name: String) -> &'static str {
+    Box::leak(name.into_boxed_str())
+}
 
 fn written(cx: &mut TestAppContext) -> App {
     let mut app = start(None, cx);
@@ -438,6 +459,7 @@ const INSERTS: &[Case] = &[
     ("Page Number > Top Left; Page Number > Remove Page Numbers", "header*|! PAGE "),
     ("Header", "<headerReference type=\"default\""),
     ("Footer", "<footerReference type=\"default\""),
+    ("Table > Insert Table…", "?Done"),
 ];
 
 #[gpui::test]
@@ -446,6 +468,16 @@ fn insert(cx: &mut TestAppContext) {
     h.all(INSERTS.iter().copied());
     h.press("Picture…");
     assert!(h.app.cx.did_prompt_for_paths());
+    let start = h.part("document.xml");
+    for (columns, rows) in (1..=10).flat_map(|c| (1..=8).map(move |r| (c, r))) {
+        h.press(leak(format!("Table > {columns} × {rows} Table")));
+        let xml = h.part("document.xml");
+        let n = |what| xml.matches(what).count();
+        assert_eq!((n("<gridCol "), n("<tr>"), n("<tc>")), (columns, rows, columns * rows));
+        h.app.keys("ctrl-z");
+        assert_eq!(h.part("document.xml"), start, "{columns} × {rows}: one step back does not undo it");
+        h.app.tap(h.tab);
+    }
     h.nothing_is_left();
 }
 
@@ -684,6 +716,246 @@ fn picture(cx: &mut TestAppContext) {
     // Which of several is in front is tested with the pictures, as it takes two of them.
     for name in ["Bring Forward", "Send Backward", "Bring to Front", "Send to Back"] {
         h.done.entry(name.into()).or_default();
+    }
+    h.nothing_is_left();
+}
+
+/// A document that begins with a table of two rows and two columns.
+fn with_table(cx: &mut TestAppContext) -> App {
+    let mut app = start(None, cx);
+    app.tap("Insert tab");
+    app.tap("Table");
+    app.tap("2 × 2 Table");
+    for text in ["Site", "Count", "Reef", "12"] {
+        app.typed(text);
+        app.keys("tab");
+    }
+    // The last one made a row.
+    app.keys("ctrl-z ctrl-home");
+    app
+}
+
+const LOOKS: &[Case] = &[
+    ("Header Row", "firstRow=\"0\""),
+    ("Total Row", "lastRow=\"1\""),
+    ("Banded Rows", "noHBand=\"1\""),
+    ("First Column", "firstColumn=\"0\""),
+    ("Last Column", "lastColumn=\"1\""),
+    ("Banded Columns", "noVBand=\"0\""),
+    ("Shading > Red; Shading > No Color", "!fill=\"FF0000\""),
+];
+
+/// The colours of every theme and document.
+const STANDARD: &[(&str, &str)] = &[
+    ("Dark Red", "C00000"),
+    ("Red", "FF0000"),
+    ("Orange", "FFC000"),
+    ("Yellow", "FFFF00"),
+    ("Light Green", "92D050"),
+    ("Green", "00B050"),
+    ("Light Blue", "00B0F0"),
+    ("Blue", "0070C0"),
+    ("Dark Blue", "002060"),
+    ("Purple", "7030A0"),
+];
+
+/// A line at a side of a cell (“tc”) or a table (“tbl”) as it is in the file: its kind, its width in
+/// eighths of a point and its colour.
+fn line(xml: &str, of: &str, side: &str) -> Option<[String; 3]> {
+    let lines = xml.split(&format!("<{of}Borders>")).nth(1)?.split(&format!("</{of}Borders>")).next()?;
+    let tag = format!(" {}", lines.split(&format!("<{side} ")).nth(1)?.split('>').next()?);
+    let value =
+        |name: &str| tag.split(&format!(" {name}=\"")).nth(1).and_then(|v| v.split('"').next()).map(String::from);
+    Some(["val", "sz", "color"].map(|name| value(name).unwrap_or_default()))
+}
+
+/// The sides of the table that have a line of their own for which this holds.
+fn lined(xml: &str, is: impl Fn(&[String; 3]) -> bool) -> String {
+    let sides = ["top", "bottom", "left", "right", "insideH", "insideV"].into_iter();
+    sides.filter(|s| line(xml, "tbl", s).is_some_and(|l| is(&l))).collect::<Vec<_>>().join(" ")
+}
+
+const EDGES: &[(&str, &str)] = &[
+    ("Bottom Border", "bottom"),
+    ("Top Border", "top"),
+    ("Left Border", "left"),
+    ("Right Border", "right"),
+    ("All Borders", "top bottom left right insideH insideV"),
+    ("Outside Borders", "top bottom left right"),
+    ("Inside Borders", "insideH insideV"),
+    ("Inside Horizontal Border", "insideH"),
+    ("Inside Vertical Border", "insideV"),
+];
+
+const PENS: &[(&str, [&str; 3])] = &[
+    ("Line Style > Double", ["double", "4", "auto"]),
+    ("Line Style > Dotted", ["dotted", "4", "auto"]),
+    ("Line Style > Dashed", ["dashed", "4", "auto"]),
+    ("Line Style > Dot-Dash", ["dotDash", "4", "auto"]),
+    ("Line Style > Wave", ["wave", "4", "auto"]),
+    ("Line Style > Single", ["single", "4", "auto"]),
+    ("Line Width > ¼ pt", ["single", "2", "auto"]),
+    ("Line Width > ½ pt", ["single", "4", "auto"]),
+    ("Line Width > ¾ pt", ["single", "6", "auto"]),
+    ("Line Width > 1 pt", ["single", "8", "auto"]),
+    ("Line Width > 1½ pt", ["single", "12", "auto"]),
+    ("Line Width > 2¼ pt", ["single", "18", "auto"]),
+    ("Line Width > 3 pt", ["single", "24", "auto"]),
+    ("Line Width > 4½ pt", ["single", "36", "auto"]),
+    ("Line Width > 6 pt", ["single", "48", "auto"]),
+];
+
+#[gpui::test]
+fn table_design(cx: &mut TestAppContext) {
+    let mut h = Hands::new("Table Design tab", with_table(cx));
+    h.ready = "ctrl-home";
+    h.all(LOOKS.iter().copied());
+    for (name, hex) in STANDARD.iter().chain(PALETTE) {
+        h.press(leak(format!("Shading > {name}")));
+        let xml = h.part("document.xml");
+        let fill = xml.split(" fill=\"").nth(1).and_then(|x| x.split('"').next()).unwrap_or_else(|| panic!("{name}"));
+        assert!(alike(fill, hex), "{name}: {hex}, but {fill}");
+        h.app.keys("ctrl-z");
+    }
+    // What is chosen for the line shows in the one that is put on a cell then.
+    let put = |h: &mut Hands, pen: String| {
+        h.press(leak(pen));
+        h.press("Borders > Bottom Border");
+        let xml = h.part("document.xml");
+        h.app.keys("ctrl-z");
+        line(xml.split("<tc>").nth(1).unwrap(), "tc", "bottom").unwrap()
+    };
+    for (pen, want) in PENS {
+        assert_eq!(put(&mut h, pen.to_string()), want.map(String::from), "{pen}");
+    }
+    for (name, hex) in STANDARD.iter().chain(PALETTE) {
+        let made = put(&mut h, format!("Line Color > {name}"));
+        assert!(alike(&made[2], hex), "{name}: {hex}, but {}", made[2]);
+    }
+    for list in ["Shading", "Line Color"] {
+        h.press(list);
+        h.press("Color code = 1b2a52");
+        h.done.get_mut(list).unwrap().insert("Color code".into());
+    }
+    assert!(h.has("fill=\"1B2A52\""));
+    h.app.keys("ctrl-z");
+
+    // All four cells are selected now, which is the whole table.
+    h.app.keys("ctrl-home shift-down shift-end shift-right");
+    for (name, want) in EDGES {
+        h.press(leak(format!("Borders > {name}")));
+        let xml = h.part("document.xml");
+        assert_eq!(lined(&xml, |l| l[2] == "1B2A52"), *want, "{name}: {xml}");
+        h.app.keys("ctrl-z");
+    }
+    h.press("Borders > No Border");
+    let xml = h.part("document.xml");
+    assert_eq!(lined(&xml, |l| matches!(&*l[0], "nil" | "none")), EDGES[4].1, "{xml}");
+    h.app.keys("ctrl-z");
+    // Without a line to put there, the choices take lines away.
+    h.press("Line Style > No Line");
+    h.press("Borders > Bottom Border");
+    let xml = h.part("document.xml");
+    assert_eq!(lined(&xml, |l| matches!(&*l[0], "nil" | "none")), "bottom", "{xml}");
+    h.app.keys("ctrl-z");
+    h.press("Line Style > Single");
+    h.app.keys("ctrl-home");
+    assert_eq!(put(&mut h, "Line Color > Automatic".into()), ["single", "48", "auto"].map(String::from));
+
+    let parts = h.app.session(|s| s.table_look().unwrap().parts);
+    let styles = h.app.session(|s| s.table_styles(parts));
+    assert!(styles.len() > 100);
+    for style in styles.iter() {
+        h.press(leak(format!("All Table Styles > {}", style.shown)));
+        let used =
+            h.part("document.xml").split("<tblStyle val=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let sheet = h.part("styles.xml");
+        let own = sheet.split("<style ").find(|s| s.contains(&format!("styleId=\"{used}\"")));
+        let named = own.is_some_and(|s| s.contains(&format!("<name val=\"{}\"/>", style.name)));
+        assert!(named, "{} is not {used}", style.name);
+        // Those next to it are in sight, and a press on one of them does the same.
+        h.press(leak(style.shown.clone()));
+    }
+    h.nothing_is_left();
+}
+
+/// Both cells of the first row, before each case.
+const ROW: &str = "ctrl-home shift-end shift-right";
+
+const CELLS: &[Case] = &[
+    ("Repeat Header Rows", "<tblHeader/>"),
+    ("Repeat Header Rows; Repeat Header Rows", "!<tblHeader/>"),
+    ("Center Table", "<jc val=\"center\"/>"),
+    ("Align Table Right", "<jc val=\"right\"/>"),
+    ("Align Table Right; Align Table Left", "!<jc val=\"right\"/>"),
+    ("Merge Cells", "<gridSpan val=\"2\"/>"),
+    ("Split Cells…", "?Done"),
+    ("keys down; Split Table", "</tbl><p/><tbl>"),
+    ("AutoFit > AutoFit Contents", "<tcW w=\"0\" type=\"auto\"/>"),
+    ("AutoFit > AutoFit Window", "<tblW w=\"5000\" type=\"pct\"/>"),
+    ("AutoFit > Fixed Column Width", "<tblLayout type=\"fixed\"/>"),
+    // Lengths go by 0.1 cm. The row is 0.49 cm high, a line of 11 points of Carlito and
+    // the line around it, and the columns are 7.96 cm wide.
+    ("Row Height = 1 in", "<trHeight val=\"1440\" hRule=\"atLeast\"/>"),
+    ("Row Height up", "<trHeight val=\"283\" hRule=\"atLeast\"/>"),
+    ("Row Height = 1 in; Row Height down", "<trHeight val=\"1417\" hRule=\"atLeast\"/>"),
+    ("Column Width = 1 in", "<gridCol w=\"1440\"/>"),
+    ("Column Width up", "<gridCol w=\"4535\"/>"),
+    ("Column Width down", "<gridCol w=\"4479\"/>"),
+    ("Row Height = 1 in; Distribute Rows", "!val=\"1440\""),
+    ("keys left; Column Width = 1 in; Distribute Columns", "<gridCol w=\"2976\"/><gridCol w=\"2976\"/>"),
+    ("Align Top Center", "<jc val=\"center\"/>"),
+    ("Align Top Right", "<jc val=\"right\"/>"),
+    ("Align Center Left", "<vAlign val=\"center\"/></tcPr><p>"),
+    ("Align Center", "<vAlign val=\"center\"/></tcPr><p><pPr><jc val=\"center\"/>"),
+    ("Align Center Right", "<vAlign val=\"center\"/></tcPr><p><pPr><jc val=\"right\"/>"),
+    ("Align Bottom Left", "<vAlign val=\"bottom\"/></tcPr><p>"),
+    ("Align Bottom Center", "<vAlign val=\"bottom\"/></tcPr><p><pPr><jc val=\"center\"/>"),
+    ("Align Bottom Right", "<vAlign val=\"bottom\"/></tcPr><p><pPr><jc val=\"right\"/>"),
+    ("Align Bottom Right; Align Top Left", "!<vAlign val=\"bottom\"/>"),
+];
+
+#[gpui::test]
+fn table_layout(cx: &mut TestAppContext) {
+    let app = with_table(cx);
+    // Letters are wider in tests than in the window, and here every button has to be in sight.
+    app.cx.simulate_resize(size(px(1800.0), px(900.0)));
+    app.cx.run_until_parked();
+    let mut h = Hands::new("Table Layout tab", app);
+    h.ready = ROW;
+    h.all(CELLS.iter().copied());
+    // What is selected, by the text of its cells, and what there is after a press.
+    let chosen = |h: &mut Hands| {
+        let cells = h.app.session(|s| s.cells().unwrap());
+        format!("{:?} {:?}", cells.rows, cells.columns)
+    };
+    for (unit, want) in [("Cell", "0..1 0..1"), ("Column", "0..2 0..1"), ("Row", "0..1 0..2"), ("Table", "0..2 0..2")] {
+        h.app.keys("ctrl-home");
+        h.press(leak(format!("Select > Select {unit}")));
+        assert_eq!(chosen(&mut h), want, "{unit}");
+    }
+    let start = h.part("document.xml");
+    let steps = [
+        ("Insert Above", "|/Site|Count/Reef|12"),
+        ("Insert Below", "Site|Count/|/Reef|12"),
+        ("Insert Left", "|Site|Count/|Reef|12"),
+        ("Insert Right", "Site||Count/Reef||12"),
+        ("Delete > Delete Rows", "Reef|12"),
+        ("Delete > Delete Columns", "Count/12"),
+        ("Delete > Delete Table", ""),
+    ];
+    for (step, want) in steps {
+        h.app.keys("ctrl-home");
+        h.press(step);
+        let xml = h.part("document.xml");
+        let text = |cell: &str| cell.split("<t>").skip(1).filter_map(|t| t.split('<').next()).collect::<String>();
+        let row = |row: &str| row.split("<tc>").skip(1).map(text).collect::<Vec<_>>().join("|");
+        let table = xml.split("<tr>").skip(1).map(row).collect::<Vec<_>>().join("/");
+        assert_eq!(table, want, "{step}");
+        h.app.keys("ctrl-z");
+        assert_eq!(h.part("document.xml"), start, "{step}");
+        h.app.keys("ctrl-home");
+        h.app.tap(h.tab);
     }
     h.nothing_is_left();
 }

@@ -2,14 +2,20 @@
 use crate::{
     act::{Act, After},
     keytips::{Part, part},
-    kit::{big, group, icon, island, press, shelf, strong, tipped, toggle},
+    kit::{big, group, icon, press, shelf, strong, toggle},
     spread::Zoom,
-    theme::{floating, theme},
+    theme::theme,
     window::{Shell, Tab},
 };
-use gpui::{AnyElement, App, Context, IntoElement, MouseButton, Role, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, Role, Window, div, prelude::*, px};
 use std::path::Path;
 use write_session::session_name;
+
+/// The width that there is for a tab.
+pub(crate) fn room(w: &Window) -> f32 {
+    let own_frame = matches!(w.window_decorations(), gpui::Decorations::Client { .. });
+    f32::from(w.viewport_size().width) - if own_frame { 48.0 } else { 24.0 }
+}
 
 impl Shell {
     pub(crate) fn ribbon(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -19,10 +25,12 @@ impl Shell {
             Tab::Insert => self.insert_tab(cx),
             Tab::Layout => self.layout_tab(cx),
             Tab::Margin => self.margin_tab(cx),
+            Tab::TableDesign => self.table_design_tab(w, cx),
+            Tab::TableLayout => self.table_layout_tab(w, cx),
             Tab::Picture => self.picture_tab(cx),
             Tab::View => self.view_tab(cx),
         };
-        let strip = div()
+        let ribbon = div()
             .id("ribbon")
             .role(Role::Toolbar)
             .aria_label("Commands")
@@ -31,71 +39,11 @@ impl Shell {
             .pt(px(5.0))
             .pb(px(13.0))
             .flex()
-            .overflow_x_scroll()
-            .track_scroll(&self.strip)
             .child(part(Some(Part::Ribbon)))
             .child(content)
             .child(part(None));
-        // Whether there is more of it is known only once everything has its place.
-        let me = cx.entity();
-        let look = canvas(
-            move |_, _, cx| {
-                me.update(cx, |me, cx| {
-                    let (at, end) = (me.strip.offset().x, -me.strip.max_offset().x);
-                    let more = [at < px(-0.5), at > end + px(0.5)];
-                    if me.more != more {
-                        me.more = more;
-                        let me = cx.entity_id();
-                        cx.defer(move |cx| cx.notify(me));
-                    }
-                })
-            },
-            |_, _, _, _| (),
-        );
-        let [left, right] = self.more;
-        div()
-            .relative()
-            .flex_none()
-            .child(strip)
-            .child(look.absolute().size_0())
-            .when(left, |d| d.child(self.further(false, cx)))
-            .when(right, |d| d.child(self.further(true, cx)))
-    }
-
-    /// The button that scrolls to the part of the ribbon that does not fit. The keys need none, as the
-    /// ribbon follows the focus.
-    fn further(&self, right: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
-        let (name, image) = match right {
-            true => ("Commands to the Right", "caret-right"),
-            false => ("Commands to the Left", "caret-left"),
-        };
-        let button = island(15.0)
-            .id(name)
-            .role(Role::Button)
-            .aria_label(name)
-            .debug_selector(|| name.into())
-            .size(px(30.0))
-            .bg(t.surface)
-            .shadow(floating())
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(|s| s.bg(t.sheet))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(cx.listener(move |me, _, _, cx| {
-                let far = me.strip.bounds().size.width * 0.7;
-                me.scroll_ribbon(if right { -far } else { far }, cx);
-            }))
-            .child(icon(image, 14.0, t.quiet));
-        div()
-            .absolute()
-            .top(px(5.0))
-            .bottom(px(13.0))
-            .map(|d| if right { d.right(px(6.0)) } else { d.left(px(6.0)) })
-            .flex()
-            .items_center()
-            .child(tipped(button, name.into()))
+        // The keys do not need its buttons, as the ribbon follows the focus.
+        self.strip.show(ribbon, ["Commands to the Left", "Commands to the Right"], (5.0, 13.0), None).flex_none()
     }
 
     fn file_tab(&self) -> AnyElement {

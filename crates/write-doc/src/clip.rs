@@ -2,10 +2,12 @@
 use crate::{
     Document, Editor, Pos, Result, Selection, Snapshot,
     edit::deletable,
+    format::Merge,
     lists::free_number,
     model::*,
     package::Package,
     store::{self, Item},
+    table::{CellRange, Grid, Reach, grid_xml, span, widths_of},
     xml::{El, Node, Parsed, declared, namespace, parse_fragment},
 };
 use std::{
@@ -33,14 +35,32 @@ impl Clip {
     pub fn text(&self) -> &str {
         &self.text
     }
+    /// The table, when it holds cells and nothing else.
+    pub fn table(&self) -> Option<&Arc<Group>> {
+        match &self.blocks[..] {
+            [Block::Group(g)] if g.kind == GroupKind::Table => Some(g),
+            _ => None,
+        }
+    }
 }
 
 impl Document {
     /// Takes a copy of what is selected. `None` when that is nothing.
     pub fn copy(&self, selection: Selection) -> Option<Clip> {
         let snap = self.snapshot();
-        let (from, to) = snap.ordered(selection)?;
-        let part = self.part_of(from.para)?;
+        let near = selection.head.para;
+        let part = self.part_of(near)?;
+        let (from, to) = match snap.reach(selection)? {
+            Reach::Text(from, to) => (from, to),
+            Reach::Cells(range) => {
+                let table = Block::Group(some_cells(snap.table(range.table)?, &range));
+                let names = self.head_of(near).map(declared).unwrap_or_default();
+                let (blocks, package) = (vec![table], self.package.clone());
+                let mut text = String::new();
+                plain(&blocks, &mut text);
+                return Some(Clip { blocks, open: false, text, from: snap.clone(), package, part, names });
+            }
+        };
         let mut blocks = cut(&snap.story(&part)?.blocks, Some(from), Some(to));
         // A selection that runs to the start of a paragraph takes nothing from that one.
         let mark_only = to.at == 0 && from.para != to.para;
@@ -48,7 +68,7 @@ impl Document {
             blocks.pop();
         }
         let open = !mark_only && matches!(blocks.last(), Some(Block::Para(_)));
-        if blocks.is_empty() || (open && blocks.len() == 1 && from == to) {
+        if blocks.is_empty() {
             return None;
         }
         let mut text = String::new();
@@ -56,9 +76,44 @@ impl Document {
         if open {
             text.pop();
         }
-        let names = self.head_of(from.para).map(declared).unwrap_or_default();
+        let names = self.head_of(near).map(declared).unwrap_or_default();
         Some(Clip { blocks, open, text, from: snap.clone(), package: self.package.clone(), part, names })
     }
+}
+
+/// A table with only some of the cells of another.
+fn some_cells(table: &Arc<Group>, range: &CellRange) -> Arc<Group> {
+    let grid = Grid::of(table);
+    let mut rows: Vec<Block> = Vec::new();
+    for r in range.rows.clone() {
+        let mut first = None;
+        let one = CellRange { rows: r..r + 1, ..range.clone() };
+        let cells = grid.cells(&one).map(|(_, c)| {
+            let from = c.columns.start.max(range.columns.start);
+            first.get_or_insert(from);
+            let mut props = span(&c.group.props, c.columns.end.min(range.columns.end) - from);
+            // What began higher up begins here.
+            if c.merge == Merge::Continue && r == range.rows.start {
+                props = props.with("vMerge", Some("<w:vMerge w:val=\"restart\"/>"));
+            }
+            Block::Group(Arc::new(Group { props, ..(**c.group).clone() }))
+        });
+        let kids: Vec<Block> = cells.collect();
+        let Some(first) = first else { continue };
+        let row = grid.rows[r].group;
+        let props = ["gridAfter", "wBefore", "wAfter"].iter().fold(row.props.clone(), |p, k| p.with(k, None));
+        let before = first - range.columns.start;
+        let before = (before > 0).then(|| format!("<w:gridBefore w:val=\"{before}\"/>"));
+        let props = props.with("gridBefore", before.as_deref());
+        rows.push(Block::Group(Arc::new(Group { props, kids, ..(**row).clone() })));
+    }
+    let widths = widths_of(table);
+    let some = widths.get(range.columns.clone());
+    let shell = some.map_or_else(|| table.shell.clone(), grid_xml);
+    let all = range.columns.len() == grid.columns;
+    let props =
+        if all { table.props.clone() } else { table.props.with("tblW", Some("<w:tblW w:w=\"0\" w:type=\"auto\"/>")) };
+    whole(&Group { shell, props, kids: rows, ..(**table).clone() })
 }
 
 fn plain(blocks: &[Block], out: &mut String) {
@@ -108,41 +163,19 @@ fn cut(blocks: &[Block], from: Option<Pos>, to: Option<Pos>) -> Vec<Block> {
             Block::Section(_) => {}
             Block::Raw(_) => out.push(b.clone()),
             Block::Group(g) if from.is_none() && to.is_none() => out.push(Block::Group(whole(g))),
-            // Both ends in the same table row, cell or note: what is around them stays behind.
-            Block::Group(g) => {
-                let ends = |p: Option<Pos>| p.and_then(|p| g.kids.iter().position(|k| holds(k, p.para)));
-                let (a, z) = (ends(from), ends(to));
-                let inside = a.is_some() && a == z;
-                let table = matches!(g.kind, GroupKind::Table | GroupKind::Row);
-                if !table || inside {
-                    out.extend(cut(&g.kids, from, to));
-                } else {
-                    // Of a table that is partly selected, whole rows go along.
-                    let kids = &g.kids[a.unwrap_or(0)..=z.unwrap_or(g.kids.len() - 1)];
-                    let some = Group { kids: kids.to_vec(), ..(**g).clone() };
-                    out.push(Block::Group(whole(&some)));
-                }
+            // Of a table with only one end in it, whole rows go along.
+            Block::Group(g) if g.kind == GroupKind::Table && (from.is_none() || to.is_none()) => {
+                let grid = Grid::of(g);
+                let row = |p: Pos| grid.rows.iter().position(|r| r.group.paras().iter().any(|q| q.id == p.para));
+                let rows = from.and_then(row).unwrap_or(0)..to.and_then(row).map_or(grid.rows.len(), |r| r + 1);
+                let all = CellRange { table: g.id, rows, columns: 0..grid.columns };
+                out.push(Block::Group(some_cells(g, &all)));
             }
+            // Both ends in the same cell or note: what is around them stays behind.
+            Block::Group(g) => out.extend(cut(&g.kids, from, to)),
         }
     }
-    // Cells alone have no place outside a table.
-    if out.iter().any(|b| matches!(b, Block::Group(g) if g.kind == GroupKind::Cell)) {
-        out = vec![table_of(vec![row_of(out)])];
-    } else if out.iter().any(|b| matches!(b, Block::Group(g) if g.kind == GroupKind::Row)) {
-        out = vec![table_of(out)];
-    }
     out
-}
-
-fn row_of(cells: Vec<Block>) -> Block {
-    group(GroupKind::Row, String::new(), cells)
-}
-fn table_of(rows: Vec<Block>) -> Block {
-    group(GroupKind::Table, "<w:tblGrid/>".into(), rows)
-}
-fn group(kind: GroupKind, shell: String, kids: Vec<Block>) -> Block {
-    let (id, attrs, props, tail) = (NodeId::NONE, String::new(), Props::default(), String::new());
-    Block::Group(Arc::new(Group { id, kind, attrs, props, shell, tail, kids }))
 }
 
 /// A copy without the marks that tell one place in a file from another.
@@ -179,15 +212,8 @@ impl Editor<'_> {
     /// already keep the look they have here.
     pub fn paste(&mut self, at: Pos, clip: &Clip) -> Result<Pos> {
         let mut graft = Graft::new(self, at.para, clip);
-        let mut kept: Vec<(bool, String)> = Vec::new();
-        for b in &clip.blocks {
-            let mut xml = String::new();
-            store::write_block(b, &|_| None, &mut xml);
-            let mut holder = parse_fragment(&format!("<x>{xml}</x>"))?;
-            graft.fit(&mut holder)?;
-            let text: String = holder.kids.iter().map(node_xml).collect();
-            kept.push((matches!(b, Block::Para(_)), text));
-        }
+        let fit = |b: &Block| Ok((matches!(b, Block::Para(_)), graft.fitted(b)?));
+        let kept: Vec<(bool, String)> = clip.blocks.iter().map(fit).collect::<Result<_>>()?;
         if let ([(true, xml)], true) = (&kept[..], clip.open) {
             return self.insert_items(at, &items_in(xml)?);
         }
@@ -214,6 +240,27 @@ impl Editor<'_> {
             return Ok(Pos { para: right, at: items.len() });
         }
         Ok(Pos { para: right, at: 0 })
+    }
+
+    /// Puts copied blocks in the place of what is in some cells.
+    pub(crate) fn paste_in_cells(&mut self, cells: &[(NodeId, Vec<Block>)], clip: &Clip) -> Result<()> {
+        let Some(near) = cells.first().map(|c| c.0) else { return Ok(()) };
+        let mut graft = Graft::new(self, near, clip);
+        let fit = |(cell, blocks): &(NodeId, Vec<Block>)| {
+            let mut xml = blocks.iter().map(|b| graft.fitted(b)).collect::<Result<String>>()?;
+            if !matches!(blocks.last(), Some(Block::Para(_))) {
+                xml.push_str("<w:p/>");
+            }
+            Ok((*cell, xml))
+        };
+        let fitted = cells.iter().map(fit).collect::<Result<Vec<_>>>()?;
+        for (cell, xml) in fitted {
+            let old = self.kids_of(cell)?;
+            let Some(first) = old.first() else { continue };
+            self.insert_xml(*first, false, &xml)?;
+            old.iter().try_for_each(|k| self.remove(*k))?;
+        }
+        Ok(())
     }
 }
 
@@ -293,6 +340,15 @@ impl<'a, 'b> Graft<'a, 'b> {
             next_mark,
             taken,
         }
+    }
+
+    /// A block as XML that fits here.
+    fn fitted(&mut self, b: &Block) -> Result<String> {
+        let mut xml = String::new();
+        store::write_block(b, &|_| None, &mut xml);
+        let mut holder = parse_fragment(&format!("<x>{xml}</x>"))?;
+        self.fit(&mut holder)?;
+        Ok(holder.kids.iter().map(node_xml).collect())
     }
 
     /// Adapts everything in `e`, and takes out what cannot come along.

@@ -14,8 +14,9 @@ use gpui::{AnyElement, Context, Div, Entity, Focusable, IntoElement, SharedStrin
 use std::rc::Rc;
 use write_doc::{
     PageChange, ParaChange, Which,
-    format::{Align, Edges},
+    format::{Align, Edges, RowHeight},
     page::PAPERS,
+    table::{NARROWEST, TableChange},
 };
 use write_session::{Margin, Session};
 
@@ -29,6 +30,8 @@ pub(crate) struct Boxes {
     footer: Entity<Amount>,
     pub height: Entity<Amount>,
     pub width: Entity<Amount>,
+    pub row: Entity<Amount>,
+    pub column: Entity<Amount>,
 }
 
 /// Which box it is.
@@ -42,6 +45,8 @@ enum Of {
     Footer,
     Height,
     Width,
+    Row,
+    Column,
 }
 
 impl Boxes {
@@ -66,10 +71,12 @@ impl Boxes {
             footer: amount("Footer from Bottom", long, (0.0, 1584.0), Of::Footer),
             height: amount("Height", long, (1.0, 1584.0), Of::Height),
             width: amount("Width", long, (1.0, 1584.0), Of::Width),
+            row: amount("Row Height", long, (1.0, 1584.0), Of::Row),
+            column: amount("Column Width", long, (NARROWEST, 1584.0), Of::Column),
         }
     }
 
-    fn all(&self) -> [(Of, &Entity<Amount>); 8] {
+    fn all(&self) -> [(Of, &Entity<Amount>); 10] {
         [
             (Of::Left, &self.left),
             (Of::Right, &self.right),
@@ -79,6 +86,8 @@ impl Boxes {
             (Of::Footer, &self.footer),
             (Of::Height, &self.height),
             (Of::Width, &self.width),
+            (Of::Row, &self.row),
+            (Of::Column, &self.column),
         ]
     }
 }
@@ -152,39 +161,40 @@ impl Shell {
         self.menu.as_ref().is_some_and(|m| m.of == Some(of))
     }
 
-    pub(crate) fn opener(&self, image: &'static str, tone: gpui::Hsla, name: &'static str, of: Drop) -> Div {
-        opener(image, tone, name, of, &self.home.spots, self.is_open(of))
+    pub(crate) fn opener(&self, image: &'static str, tone: gpui::Hsla, of: Drop) -> Div {
+        opener(image, tone, of, &self.home.spots, self.is_open(of))
     }
 
     pub(crate) fn insert_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let can_break = self.session(cx, |s| s.can_break()).unwrap_or(false);
+        let (blank, page) = self.session(cx, |s| (s.can_break(), s.can_begin_page())).unwrap_or_default();
         let row = || div().flex().gap(px(2.0));
         shelf()
             .child(group(
                 "Pages",
-                row().child(big("file", t.blue, "Blank Page", Act::BlankPage, can_break)).child(big(
+                row().child(big("file", t.blue, "Blank Page", Act::BlankPage, blank)).child(big(
                     "page-break",
                     t.blue,
                     "Page Break",
                     Act::PageBreak,
-                    can_break,
+                    page,
                 )),
             ))
+            .child(group("Tables", self.opener("table", t.green, Drop::Table)))
             .child(group("Pictures", big("image", t.amber, "Picture…", Act::InsertPicture, true)))
             .child(group(
                 "Header & Footer",
                 row()
                     .child(big("page-header", t.rose, "Header", Act::Margin(false), true))
                     .child(big("page-footer", t.rose, "Footer", Act::Margin(true), true))
-                    .child(self.opener("page-number", t.rose, "Page Number", Drop::PageNumber)),
+                    .child(self.opener("page-number", t.rose, Drop::PageNumber)),
             ))
             .into_any_element()
     }
 
     pub(crate) fn layout_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
-        let can_break = self.session(cx, |s| s.can_break()).unwrap_or(false);
+        let page = self.session(cx, |s| s.can_begin_page()).unwrap_or(false);
         let b = &self.boxes;
         shelf()
             .child(group(
@@ -192,10 +202,10 @@ impl Shell {
                 div()
                     .flex()
                     .gap(px(2.0))
-                    .child(self.opener("page-margins", t.blue, "Margins", Drop::Margins))
-                    .child(self.opener("page-turn", t.blue, "Orientation", Drop::Orientation))
-                    .child(self.opener("page-size", t.blue, "Size", Drop::Size))
-                    .child(big("page-break", t.blue, "Page Break", Act::PageBreak, can_break))
+                    .child(self.opener("page-margins", t.blue, Drop::Margins))
+                    .child(self.opener("page-turn", t.blue, Drop::Orientation))
+                    .child(self.opener("page-size", t.blue, Drop::Size))
+                    .child(big("page-break", t.blue, "Page Break", Act::PageBreak, page))
                     .child(big("sliders-horizontal", t.quiet, "Page Setup…", Act::PageSetup(0), true)),
             ))
             .child(group(
@@ -234,7 +244,7 @@ impl Shell {
         let Some((footer, [before, after], first, even)) = now.flatten() else { return div().into_any_element() };
         let b = &self.boxes;
         shelf()
-            .child(group("Insert", self.opener("page-number", t.rose, "Page Number", Drop::PageNumber)))
+            .child(group("Insert", self.opener("page-number", t.rose, Drop::PageNumber)))
             .child(group(
                 "Navigation",
                 div()
@@ -427,8 +437,10 @@ impl Shell {
                 look.para(|p| p.before),
                 look.para(|p| p.after),
             ];
-            let size = s.picture().map(|p| p.rect);
-            (paras, [Some(section.header), Some(section.footer), size.map(|r| r.h), size.map(|r| r.w)])
+            let (size, table) = (s.picture().map(|p| p.rect), s.table_look());
+            let cells = table.map_or((None, None), |t| (t.height, t.width));
+            let picture = (size.map(|r| r.h), size.map(|r| r.w));
+            (paras, [Some(section.header), Some(section.footer), picture.0, picture.1, cells.0, cells.1])
         };
         for ((_, a), v) in self.boxes.all().into_iter().zip(paras.into_iter().chain(from)) {
             a.update(cx, |a, cx| a.follow(v, cx));
@@ -478,6 +490,12 @@ impl Shell {
                 Of::Footer => Act::Pages(vec![PageChange::FooterFrom(v)]),
                 Of::Height => Act::PictureHeight(v),
                 Of::Width => Act::PictureWidth(v),
+                Of::Row => {
+                    let exact = d.session().borrow().table_look().is_some_and(|t| t.exact);
+                    let height = if exact { RowHeight::Exact(v) } else { RowHeight::AtLeast(v) };
+                    Act::Table(TableChange::RowHeight(height))
+                }
+                Of::Column => Act::Table(TableChange::ColumnWidth(v)),
             };
             d.run(&act, cx);
         });

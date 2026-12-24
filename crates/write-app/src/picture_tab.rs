@@ -177,7 +177,7 @@ pub(crate) fn picture_items(of: Drop, s: &Session) -> Vec<Item> {
         })
     });
     let grid = Item::Grid(3, (104.0, 90.0), 6.0, picks.collect());
-    vec![way(WAYS[0], p.wrapping), Item::Head("With Text Around It"), grid]
+    vec![Item::Title, way(WAYS[0], p.wrapping), Item::Head("With Text Around It"), grid]
 }
 
 /// What can be done with the selected picture, at the mouse.
@@ -234,8 +234,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(self.opener("picture-in-picture", t.violet, "Position", Drop::Position))
-                    .child(self.opener("wrap-text", t.violet, "Wrap Text", Drop::Wrap))
+                    .child(self.opener("picture-in-picture", t.violet, Drop::Position))
+                    .child(self.opener("wrap-text", t.violet, Drop::Wrap))
                     .child(
                         column()
                             .items_start()

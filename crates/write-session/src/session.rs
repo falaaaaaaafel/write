@@ -77,6 +77,7 @@ pub struct Session {
     pub(crate) seen: RefCell<Option<crate::look::Seen>>,
     pub(crate) hits: RefCell<Option<crate::find::Hits>>,
     pub(crate) choices: RefCell<Option<crate::format::Choices>>,
+    pub(crate) table_styles: RefCell<Option<crate::tables::TableStyles>>,
 
     pub(crate) selection: Selection,
     /// The page where the caret is. A header shows on many, and is written in on one of them.
@@ -178,6 +179,7 @@ impl Session {
             seen: RefCell::new(None),
             hits: RefCell::new(None),
             choices: RefCell::new(None),
+            table_styles: RefCell::new(None),
             selection: nowhere,
             near: 0,
             away: None,

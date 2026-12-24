@@ -65,18 +65,24 @@ cargo run --release --example roundtrip -p write-doc -- <folder> 1 docs/riset/be
 
 | Temuan | Berat | Dikerjakan di |
 | --- | --- | --- |
-| Pilihan yang melintasi sel tabel berarti lain bagi salin, hapus, dan format | Tinggi | 5c |
-| Klik di dekat batas baris tabel bisa memilih baris yang salah | Tinggi | 5c |
 | Aturan menggambar dokumen masih di lapisan jendela, padahal ekspor PDF membutuhkannya | Sedang | Tahap 6 |
 | Empat tempat membaca field Word dengan cara masing-masing | Sedang | Sebelum sitasi |
 | Skala teks dari pengaturan desktop belum diikuti | Sedang | Tahap 7 |
 | Label 11 px, dan judul dialog yang panjang terpotong | Rendah | Gelombang 2 |
-| Tinggi baris tabel dihitung ulang berulang kali pada tabel sangat panjang | Rendah | 5c |
+| Di tabel satu kolom, *Backspace* sesudah *Select Row* mengosongkan sel, bukan menghapus barisnya | Rendah | Belum dijadwalkan |
+| Tabel 999 baris × 63 kolom masih lambat: 0,4 detik per ketikan, 14 detik untuk membatalkan penghapusannya | Rendah | Belum dijadwalkan |
 
 Sudah dikerjakan sesudah pemeriksaan ini, bersama navigasi Alt:
 
 - Setiap tombol ribbon, setiap pilihan di daftarnya, dan panah kecil di kotak angka ditekan oleh `crates/write-app/tests/ribbon.rs`, lalu hasilnya dicari di berkas `.docx`. Tombol baru yang belum tercantum di sana membuat ujinya gagal.
 - Semua tab ribbon bersama-sama menjadi satu perhentian `Tab`; panah berpindah di antaranya, dan panah di dalam ribbon tidak keluar darinya.
+
+Sudah dikerjakan di 5c, bersama fitur tabel:
+
+- Sel yang terpilih kini berarti sama bagi salin, potong, hapus, ketik, dan format. Bila pilihan masuk ke tabel dari teks di luarnya, yang terpilih adalah baris utuh.
+- Klik di dekat batas baris memilih sel yang ditunjuk.
+- Tabel 999 baris × 8 kolom menerima ketikan dalam 17–22 ms.
+- Dua pemeriksa terpisah membaca kode tabel sebelum disimpan. Yang terberat: menghapus kolom di bawah baris judul yang digabung menghapus seluruh tabel, dan menempel baris di samping sel gabungan menghapus isi sel itu. Keduanya diperbaiki, lalu 6.000 tabel acak yang sah diubah enam kali berturut-turut tanpa kesalahan.
 
 Cacat lama yang ditemukan sambil mengerjakannya, semuanya kini dijaga uji:
 
@@ -94,7 +100,7 @@ Diurutkan dari dampak kali kemungkinan. Yang sudah diperbaiki tetap dicantumkan 
 | *Replace All* merusak tautan di dokumen panjang tanpa terlihat | Tinggi | Tinggi | Diperbaiki, diuji acak |
 | Catatan kaki terhapus oleh *Replace* | Sedang | Tinggi | Diperbaiki |
 | Aplikasi berhenti saat mengetik di kotak kosong | Tinggi | Sedang | Diperbaiki |
-| Pemotongan lintas sel menyalin tetapi tidak menghapus | Sedang | Sedang | Belum, 5c |
+| Pemotongan lintas sel menyalin tetapi tidak menghapus | Sedang | Sedang | Diperbaiki |
 | Salinan pemulihan hilang saat desktop berhenti | Rendah | Tinggi | Diperbaiki |
 | Tidak ada portal berkas | Sedang | Tinggi | Diperbaiki |
 | Program lain menulis berkas yang sama | Rendah | Tinggi | Diperbaiki |
@@ -103,4 +109,4 @@ Diurutkan dari dampak kali kemungkinan. Yang sudah diperbaiki tetap dicantumkan 
 
 ## Putusan
 
-Fondasinya sehat: membaca dan menulis `.docx` terbukti tanpa kehilangan, dan tata letak bertahap terbukti sama dengan tata letak dari awal. Bahaya terbesar ada pada penggantian teks, karena kerusakannya tidak terlihat di layar. Itu sekarang dijaga uji acak. Bahaya berikutnya adalah tabel, dan itu dikerjakan lebih dulu di 5c.
+Fondasinya sehat: membaca dan menulis `.docx` terbukti tanpa kehilangan, dan tata letak bertahap terbukti sama dengan tata letak dari awal. Bahaya terbesar ada pada penggantian teks, karena kerusakannya tidak terlihat di layar. Itu sekarang dijaga uji acak. Bahaya berikutnya adalah tabel, dan itu sudah ditangani di 5c.

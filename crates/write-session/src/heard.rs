@@ -3,10 +3,13 @@ use crate::{
     Session,
     caret::{Around, Unit},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 use write_doc::model::{IdMap, NodeId, OBJECT};
 use write_layout::{
-    Area, What,
+    Area, Part, What,
     object::Rect,
     shape::{Force, Kind, Object},
 };
@@ -15,10 +18,25 @@ use write_layout::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Told {
     pub para: NodeId,
+    /// The cells that it is in, the innermost last.
+    pub cells: Vec<InCell>,
     /// 0 for a top level heading.
     pub heading: Option<usize>,
     pub lines: Vec<Line>,
     pub drawings: Vec<Drawing>,
+}
+
+/// A cell with something in it, and where it is in its table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InCell {
+    pub table: NodeId,
+    pub id: NodeId,
+    pub rows: Range<usize>,
+    pub columns: Range<usize>,
+    /// How many rows and columns the table has.
+    pub size: (usize, usize),
+    /// Whether its row says what is in the columns.
+    pub header: bool,
 }
 
 /// A picture or shape that belongs to a paragraph.
@@ -65,6 +83,7 @@ impl Session {
         let areas: &[Area] = margin.as_ref().map_or(&[Area::Body, Area::Note, Area::Shape], |m| &m.1);
         let only = margin.as_ref().map(|m| m.0);
         let pages = pages.filter(|p| only.is_none_or(|o| o == *p));
+        let mut cells = self.cells_told(pages.clone(), areas);
         for area in areas {
             for page in pages.clone() {
                 let Some(p) = self.layout().pages.get(page) else { continue };
@@ -77,7 +96,8 @@ impl Session {
                         continue;
                     }
                     let n = *nth.entry(id).or_insert_with(|| {
-                        out.push(Told { para: id, heading: para.format.outline, lines: vec![], drawings: vec![] });
+                        let (cells, heading) = (cells.remove(&id).unwrap_or_default(), para.format.outline);
+                        out.push(Told { para: id, cells, heading, lines: vec![], drawings: vec![] });
                         out.len() - 1
                     });
                     let around = Around::new(para.para.clone(), para.clone());
@@ -98,6 +118,33 @@ impl Session {
                 }
             }
         }
+        in_order(out, 0)
+    }
+
+    /// The cells around each paragraph that is in some, for the cells on these pages.
+    fn cells_told(&self, pages: impl Iterator<Item = usize>, areas: &[Area]) -> IdMap<Vec<InCell>> {
+        // The cells around a table inside of another, which come before its own.
+        let (mut around, mut out) = (IdMap::<Vec<InCell>>::default(), IdMap::default());
+        let mut seen = HashSet::new();
+        let pages = pages.filter_map(|p| self.layout().pages.get(p));
+        for at in pages.flat_map(|p| p.cells(areas)).filter(|c| seen.insert(c.id())) {
+            let (table, cell) = (&at.of, at.boxed());
+            let mut path = around.get(&table.id).cloned().unwrap_or_default();
+            path.push(InCell {
+                table: table.id,
+                id: cell.id,
+                rows: at.row..at.row + cell.rows,
+                columns: cell.columns.clone(),
+                size: (table.rows.len(), table.grid.len().saturating_sub(1)),
+                header: table.rows[at.row].header,
+            });
+            for part in &cell.stack.parts {
+                match part {
+                    Part::Para(p) => drop(out.insert(p.para.para.id, path.clone())),
+                    Part::Row { table, .. } => drop(around.entry(table.id).or_insert_with(|| path.clone())),
+                }
+            }
+        }
         out
     }
 
@@ -113,6 +160,36 @@ impl Session {
             _ => s.anchors.iter().find(|a| a.0 == at).map_or_else(String::new, |a| a.1.alt.clone()),
         }
     }
+}
+
+/// What is in a table comes together, one cell after the other, even where they go on over the page.
+fn in_order(told: Vec<Told>, depth: usize) -> Vec<Told> {
+    let mut parts: Vec<Vec<Told>> = Vec::new();
+    let mut tables = IdMap::<usize>::default();
+    for t in told {
+        match t.cells.get(depth) {
+            None => parts.push(vec![t]),
+            Some(c) => {
+                let n = *tables.entry(c.table).or_insert(parts.len());
+                if n == parts.len() {
+                    parts.push(vec![]);
+                }
+                parts[n].push(t);
+            }
+        }
+    }
+    for (_, n) in tables {
+        let place = |t: &Told| (t.cells[depth].rows.start, t.cells[depth].columns.start);
+        parts[n].sort_by_key(place);
+        let mut table = std::mem::take(&mut parts[n]).into_iter().peekable();
+        while let Some(first) = table.next() {
+            let cell = first.cells[depth].id;
+            let mut inside = vec![first];
+            inside.extend(std::iter::from_fn(|| table.next_if(|t| t.cells[depth].id == cell)));
+            parts[n].extend(in_order(inside, depth + 1));
+        }
+    }
+    parts.into_iter().flatten().collect()
 }
 
 /// Some lines of a paragraph that begins at a place on a page.
