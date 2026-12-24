@@ -67,13 +67,23 @@ cargo run --release --example roundtrip -p write-doc -- <folder> 1 docs/riset/be
 | --- | --- | --- |
 | Pilihan yang melintasi sel tabel berarti lain bagi salin, hapus, dan format | Tinggi | 5c |
 | Klik di dekat batas baris tabel bisa memilih baris yang salah | Tinggi | 5c |
-| Belum setiap tombol ribbon punya uji yang menekannya dan memeriksa berkasnya | Tinggi | Navigasi Alt |
 | Aturan menggambar dokumen masih di lapisan jendela, padahal ekspor PDF membutuhkannya | Sedang | Tahap 6 |
 | Empat tempat membaca field Word dengan cara masing-masing | Sedang | Sebelum sitasi |
 | Skala teks dari pengaturan desktop belum diikuti | Sedang | Tahap 7 |
-| Tab ribbon memakai satu perhentian `Tab` masing-masing | Rendah | Navigasi Alt |
 | Label 11 px, dan judul dialog yang panjang terpotong | Rendah | Gelombang 2 |
 | Tinggi baris tabel dihitung ulang berulang kali pada tabel sangat panjang | Rendah | 5c |
+
+Sudah dikerjakan sesudah pemeriksaan ini, bersama navigasi Alt:
+
+- Setiap tombol ribbon, setiap pilihan di daftarnya, dan panah kecil di kotak angka ditekan oleh `crates/write-app/tests/ribbon.rs`, lalu hasilnya dicari di berkas `.docx`. Tombol baru yang belum tercantum di sana membuat ujinya gagal.
+- Semua tab ribbon bersama-sama menjadi satu perhentian `Tab`; panah berpindah di antaranya, dan panah di dalam ribbon tidak keluar darinya.
+
+Cacat lama yang ditemukan sambil mengerjakannya, semuanya kini dijaga uji:
+
+- Panah bawah macet di atas baris yang diawali tautan atau nomor halaman. Yang tidak tampak di antara dua baris kini milik baris berikutnya.
+- Kursor di header memakai susunan baris halaman pertama, padahal nomor halaman bisa membuat header lebih panjang di halaman lain.
+- Mengetik `4` sebagai ukuran huruf menghasilkan 48, karena kotaknya melengkapi angka.
+- Kursor bisa diletakkan di garis pemisah catatan kaki.
 
 ## Matriks risiko
 

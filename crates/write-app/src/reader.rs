@@ -1,0 +1,267 @@
+//! Tells the pages to screen readers. They get the text in lines, each with its characters, and where
+//! the caret is; and they can put the caret somewhere else. This is only made while one is listening.
+use crate::desk::Desk;
+use gpui::{
+    A11ySubtreeBuilder, AnyElement, Context, Pixels, Point, Role, Window,
+    accesskit::{self, Node, TextDirection, TextPosition, TextSelection},
+    div,
+    prelude::*,
+    px,
+};
+use std::{cell::RefCell, hash::Hash, ops::Range, rc::Rc};
+use write_doc::{Pos, Selection, model::NodeId};
+use write_session::{Line, Session, Step, Told};
+
+/// How many pages before and after the one with the caret are told. All of a long document would be
+/// too much for every key that is pressed.
+const NEAR: usize = 6;
+
+/// How many characters readers can count to in one piece.
+const PIECE: usize = 255;
+
+/// A line as it was told, or a piece of a very long one.
+struct Run {
+    node: accesskit::NodeId,
+    para: NodeId,
+    /// Whether the line begins with it.
+    first: bool,
+    /// Where the caret is before each of its characters.
+    at: Vec<usize>,
+}
+
+/// What screen readers know of the pages.
+#[derive(Default)]
+pub struct Telling {
+    pages: Range<usize>,
+    runs: Vec<Run>,
+    chosen: Option<TextSelection>,
+}
+
+impl Telling {
+    /// The selection as it was told.
+    pub fn chosen(&self) -> Option<TextSelection> {
+        self.chosen
+    }
+
+    /// The pages to tell. They stay the same while the caret moves among them, as a screen reader takes
+    /// everything that comes or goes for a change of the text.
+    fn around(&mut self, page: usize, count: usize) -> Range<usize> {
+        let edge = |at: usize| at == 0 || at == count;
+        let now = &self.pages;
+        let inside = now.contains(&page)
+            && (page > now.start || edge(now.start))
+            && (page + 1 < now.end || edge(now.end))
+            && now.end <= count;
+        if !inside {
+            self.pages = page.saturating_sub(NEAR)..(page + NEAR + 1).min(count);
+        }
+        self.pages.clone()
+    }
+
+    /// The character that the caret is before.
+    fn place(&self, pos: Pos, ends_line: bool) -> Option<TextPosition> {
+        let of = |r: &&Run| r.para == pos.para;
+        let i = self.runs.iter().rposition(|r| of(&r) && r.at.first().is_some_and(|a| *a <= pos.at));
+        let i = i.or_else(|| self.runs.iter().position(|r| of(&r)))?;
+        let r = &self.runs[i];
+        if ends_line && r.first && r.at[0] == pos.at && i > 0 && of(&&self.runs[i - 1]) {
+            let before = &self.runs[i - 1];
+            return Some(TextPosition { node: before.node, character_index: before.at.len() });
+        }
+        let n = r.at.partition_point(|a| *a <= pos.at).saturating_sub(1);
+        Some(TextPosition { node: r.node, character_index: n })
+    }
+
+    /// The same for a place that may be on a page that is not told.
+    fn place_or_edge(&self, pos: Pos, ends_line: bool, s: &Session) -> Option<TextPosition> {
+        self.place(pos, ends_line).or_else(|| {
+            let (first, last) = (self.runs.first()?, self.runs.last()?);
+            let start = Pos { para: first.para, at: first.at[0] };
+            let (a, _) = s.snapshot().ordered(Selection { anchor: pos, head: start })?;
+            let before = a == pos;
+            let (r, character_index) = if before { (first, 0) } else { (last, last.at.len() - 1) };
+            Some(TextPosition { node: r.node, character_index })
+        })
+    }
+
+    fn pos(&self, p: TextPosition) -> Option<(Pos, bool)> {
+        let i = self.runs.iter().position(|r| r.node == p.node)?;
+        let r = &self.runs[i];
+        let at = |r: &Run, n: usize| Pos { para: r.para, at: r.at[n] };
+        if p.character_index < r.at.len() {
+            return Some((at(r, p.character_index), false));
+        }
+        // After the last character: the end of the paragraph, or of a line that is full.
+        match self.runs.get(i + 1).filter(|n| n.para == r.para) {
+            Some(next) => Some((at(next, 0), next.first)),
+            None => Some((at(r, r.at.len() - 1), false)),
+        }
+    }
+}
+
+/// A line of text with everything that AccessKit asks for.
+fn run(line: &Line, origin: Point<Pixels>, zoom: f32, pixels: f32) -> Node {
+    let mut node = Node::new(Role::TextRun);
+    let (x, y) = (f32::from(origin.x), f32::from(origin.y));
+    let edge = |v: f32| f64::from(v * pixels);
+    node.set_bounds(accesskit::Rect {
+        x0: edge(x),
+        y0: edge(y),
+        x1: edge(x + line.rect.w * zoom),
+        y1: edge(y + line.rect.h * zoom),
+    });
+    let steps = &line.steps;
+    let long = |text: &str| u8::try_from(text.len()).unwrap_or(u8::MAX);
+    node.set_character_lengths(steps.iter().map(|s| long(&s.text)).collect::<Vec<_>>());
+    node.set_value(steps.iter().map(|s| &*s.text).collect::<String>());
+    let words = steps.iter().enumerate().filter(|(_, s)| s.word).filter_map(|(i, _)| u8::try_from(i).ok());
+    node.set_word_starts(words.collect::<Vec<_>>());
+    node.set_text_direction(if line.rtl { TextDirection::RightToLeft } else { TextDirection::LeftToRight });
+    // Lines with both directions have no single one to count in.
+    let from = |x: f32, width: f32| if line.rtl { line.rect.w - x - width } else { x };
+    let places: Vec<f32> = steps.iter().map(|s| from(s.x, s.width) * zoom * pixels).collect();
+    if places.is_sorted() {
+        node.set_character_positions(places);
+        node.set_character_widths(steps.iter().map(|s| s.width * zoom * pixels).collect::<Vec<_>>());
+    }
+    node
+}
+
+/// A line, or the pieces of one that is too long to count through.
+fn pieces(line: Line) -> Vec<Line> {
+    if line.steps.len() <= PIECE {
+        return vec![line];
+    }
+    let piece = |steps: &[Step]| {
+        let left = steps.iter().map(|s| s.x).fold(f32::MAX, f32::min);
+        let right = steps.iter().map(|s| s.x + s.width).fold(left, f32::max);
+        let steps = steps.iter().map(|s| Step { x: s.x - left, ..s.clone() }).collect();
+        let rect = write_layout::Rect { x: line.rect.x + left, w: right - left, ..line.rect };
+        Line { steps, rect, ..line }
+    };
+    line.steps.chunks(PIECE).map(piece).collect()
+}
+
+/// Words that stand for one character may be 255 bytes long at most.
+fn shorten(t: &mut Told) {
+    for s in t.lines.iter_mut().flat_map(|l| &mut l.steps).filter(|s| s.text.len() > 255) {
+        let end = (0..=252).rev().find(|n| s.text.is_char_boundary(*n)).unwrap_or(0);
+        s.text.truncate(end);
+        s.text.push('…');
+    }
+}
+
+impl Desk {
+    pub fn telling(&self) -> std::cell::Ref<'_, Telling> {
+        self.telling.borrow()
+    }
+
+    /// Every paragraph near the caret, as something that is there but does not show.
+    pub(crate) fn for_readers(&self, w: &Window) -> Vec<AnyElement> {
+        if !w.is_a11y_active() {
+            return vec![];
+        }
+        let session = self.session().borrow();
+        let count = session.layout().pages.len();
+        let page = session.caret().map_or(0, |c| c.page);
+        let near = self.telling.borrow_mut().around(page, count);
+        let seen = self.seen();
+        let pages = (0..count).filter(move |p| near.contains(p) || seen.contains(p));
+        let told = session.told(pages);
+        self.telling.borrow_mut().runs.clear();
+        let (origin, pixels) = (self.origin(), w.scale_factor());
+        told.into_iter().map(|t| self.paragraph(t, origin, pixels)).collect()
+    }
+
+    fn paragraph(&self, mut t: Told, desk: Point<Pixels>, pixels: f32) -> AnyElement {
+        shorten(&mut t);
+        let zoom = self.factor();
+        let at = |page: usize, r: write_layout::Rect| self.on_desk(page, r);
+        let whole = t.lines.iter().map(|l| at(l.page, l.rect)).reduce(|a, b| a.union(&b)).unwrap_or_default();
+        let (telling, para) = (self.telling.clone(), t.para);
+        let heading = t.heading.map(|level| {
+            let name: String = t.lines.iter().flat_map(|l| &l.steps).map(|s| &*s.text).collect();
+            (level + 1, name.trim_end().to_string())
+        });
+        let pictures: Vec<_> = t.drawings.into_iter().map(|d| (d.alt, at(d.page, d.rect) + desk)).collect();
+        let place = |(n, l): (usize, Line)| (desk + at(l.page, l.rect).origin, n, l);
+        let lines = t.lines.into_iter().flat_map(|l| pieces(l).into_iter().enumerate());
+        let lines: Vec<(Point<Pixels>, usize, Line)> = lines.map(place).collect();
+        div()
+            .id(gpui::ElementId::NamedInteger("para".into(), hash(&para)))
+            .role(if heading.is_some() { Role::Heading } else { Role::Paragraph })
+            .when_some(heading, |d, (level, name)| d.aria_level(level).aria_label(name))
+            .absolute()
+            .left(whole.origin.x)
+            .top(whole.origin.y)
+            .w(whole.size.width.max(px(1.0)))
+            .h(whole.size.height.max(px(1.0)))
+            .a11y_synthetic_children(move |b: &mut A11ySubtreeBuilder| {
+                let mut telling = telling.borrow_mut();
+                for (i, (origin, n, line)) in lines.iter().enumerate() {
+                    let mut node = run(line, *origin, zoom, pixels);
+                    let id = |n: usize| b.synthetic_node_id(("line", line.nth, n));
+                    if *n > 0 {
+                        node.set_previous_on_line(id(n - 1));
+                    }
+                    if lines.get(i + 1).is_some_and(|l| l.1 > 0) {
+                        node.set_next_on_line(id(n + 1));
+                    }
+                    let me = id(*n);
+                    if b.push_child(me, node) {
+                        let at = line.steps.iter().map(|s| s.at).collect();
+                        telling.runs.push(Run { node: me, para, first: *n == 0, at });
+                    }
+                }
+                for (i, (alt, place)) in pictures.iter().enumerate() {
+                    let mut node = Node::new(Role::Image);
+                    node.set_label(if alt.is_empty() { "Picture".to_string() } else { alt.clone() });
+                    let edge = |v: Pixels| f64::from(f32::from(v) * pixels);
+                    node.set_bounds(accesskit::Rect {
+                        x0: edge(place.left()),
+                        y0: edge(place.top()),
+                        x1: edge(place.right()),
+                        y1: edge(place.bottom()),
+                    });
+                    b.push_child(b.synthetic_node_id(("picture", i)), node);
+                }
+            })
+            .into_any_element()
+    }
+
+    /// Tells where the caret is and what is selected, once all lines are told.
+    pub(crate) fn tell_selection(&self) -> impl FnOnce(&mut A11ySubtreeBuilder) + 'static {
+        let (telling, session): (Rc<RefCell<Telling>>, _) = (self.telling.clone(), self.session().clone());
+        move |b| {
+            let mut t = telling.borrow_mut();
+            let s = session.borrow();
+            let (now, ends) = (s.selection(), s.ends_line());
+            let place = |p: Pos, ends: bool| t.place_or_edge(p, ends, &s);
+            let chosen = place(now.head, ends).and_then(|focus| {
+                let anchor = if s.any_selected() { place(now.anchor, false)? } else { focus };
+                Some(TextSelection { anchor, focus })
+            });
+            t.chosen = chosen;
+            if let Some(c) = chosen {
+                b.parent_node().set_text_selection(c);
+            }
+        }
+    }
+
+    /// Selects what a screen reader asks for, or puts the caret there.
+    pub fn choose(&mut self, to: &TextSelection, cx: &mut Context<Self>) {
+        let (anchor, head) = {
+            let t = self.telling.borrow();
+            let (Some(anchor), Some(head)) = (t.pos(to.anchor), t.pos(to.focus)) else { return };
+            (anchor.0, head)
+        };
+        self.show(true, cx, |s| s.select_to(anchor, head.0, head.1));
+    }
+}
+
+fn hash(id: &impl Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}

@@ -2,6 +2,7 @@
 use crate::{
     act::{Act, Do, Drop, key_name},
     field::Field,
+    keytips::{Does, Part, listing, part},
     kit::{button, framed, icon, strong},
     motion::{From, appear, dim},
     theme::{floating, theme},
@@ -232,17 +233,20 @@ impl Menu {
     /// The menu. `close` is called when the mouse is pressed outside it.
     pub fn show(&self, w: &Window, close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let t = theme();
-        let mut part = 0;
+        let mut at = 0;
         let mut focus = || {
-            part += 1;
-            self.ring.part(part - 1)
+            at += 1;
+            self.ring.part(at - 1)
         };
         let mut count = 0usize;
         let mut choice = |p: &Pick, f: &FocusHandle| {
             let (act, name) = (p.act.clone(), p.name.clone());
             count += 1;
+            let list = listing(name.clone(), Does::Act(act.clone()));
             div()
                 .id(("pick", count))
+                .relative()
+                .child(list)
                 .role(Role::MenuItemRadio)
                 .aria_label(p.name.clone())
                 .aria_toggled(if p.on { Toggled::True } else { Toggled::False })
@@ -277,6 +281,8 @@ impl Menu {
                         key_name(act).map(|k| div().pl(px(28.0)).text_size(px(12.0)).text_color(t.faint).child(k));
                     let row = div()
                         .id(name.clone())
+                        .relative()
+                        .child(listing(name.clone(), if *on { Does::Act(act.clone()) } else { Does::Nothing }))
                         .role(Role::MenuItem)
                         .aria_label(name.clone())
                         .debug_selector(|| name.to_string())
@@ -378,6 +384,7 @@ impl Menu {
             .bg(t.surface)
             .shadow(floating())
             .on_mouse_down_out(close)
+            .child(part(Some(Part::Menu)))
             .child(
                 div()
                     .id("rows")
@@ -388,7 +395,8 @@ impl Menu {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
-            .children(foot);
+            .children(foot)
+            .child(part(None));
         let place = anchored().position(self.at).snap_to_window_with_margin(px(8.0));
         deferred(place.child(appear("menu", From::Above, list))).with_priority(2).into_any_element()
     }

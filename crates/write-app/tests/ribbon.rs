@@ -1,0 +1,689 @@
+//! Every button of the ribbon and every choice in its lists, pressed in the window and looked up in
+//! the saved file. Each test ends by comparing what it pressed with what the ribbon has, so that no
+//! button can be added without saying here what it does.
+mod util;
+use gpui::{ClipboardItem, TestAppContext};
+use std::collections::{BTreeMap, BTreeSet};
+use util::*;
+use write_app::{keytips::Controls, spread::Zoom, window::Shell};
+use write_doc::package::Package;
+
+/// Steps with “;” between them, and what the document has after the last one. A step is a button, a
+/// choice in the list of one with “>” or something to write in a box with “=”. What is wanted may be in
+/// another part of the file than the text, with “|” after its name, and with “!” it must not be there.
+/// “?” asks for something in the window.
+type Case = (&'static str, &'static str);
+
+struct Hands {
+    app: App,
+    tab: &'static str,
+    /// What was pressed, each with its choices.
+    done: BTreeMap<String, BTreeSet<String>>,
+    /// The buttons that open a list.
+    lists: BTreeSet<String>,
+}
+
+impl Hands {
+    fn new(tab: &'static str, mut app: App) -> Hands {
+        app.tap(tab);
+        Hands { app, tab, done: BTreeMap::new(), lists: BTreeSet::new() }
+    }
+
+    fn press(&mut self, step: &'static str) {
+        let app = &mut self.app;
+        if let Some((name, text)) = step.split_once(" = ") {
+            app.tap(name);
+            app.keys("ctrl-a");
+            app.typed(text);
+            app.keys("enter");
+            self.done.entry(name.into()).or_default();
+            return;
+        }
+        let (button, choice) = step.split_once(" > ").map_or((step, None), |(b, c)| (b, Some(c)));
+        app.tap(button);
+        let choices = self.done.entry(button.into()).or_default();
+        if app.shell.read_with(&app.cx, |s, _| s.has_menu()).unwrap() {
+            self.lists.insert(button.into());
+        }
+        if let Some(c) = choice {
+            app.tap(c);
+            choices.insert(c.into());
+        }
+    }
+
+    fn has(&mut self, want: &'static str) -> bool {
+        if let Some(name) = want.strip_prefix('?') {
+            return self.app.shows(name);
+        }
+        let (part, want) = want.split_once('|').unwrap_or(("document.xml", want));
+        let xml = self.part(part);
+        match want.strip_prefix('!') {
+            Some(w) => !xml.contains(w),
+            None => xml.contains(want),
+        }
+    }
+
+    /// A part of the saved file, or all whose names begin like this.
+    fn part(&mut self, name: &str) -> String {
+        if let Some(begin) = name.strip_suffix('*') {
+            let file = Package::read(&self.app.session(|s| s.draft().save().unwrap())).unwrap();
+            let names: Vec<_> = file.names().filter_map(|n| n.strip_prefix("word/")).collect();
+            return names.iter().filter(|n| n.starts_with(begin)).map(|n| self.part(n)).collect();
+        }
+        self.app.part(&format!("word/{name}")).replace("w:", "").replace(" xml:space=\"preserve\"", "")
+    }
+
+    /// Goes through the cases. Each begins with the document as it was, and one step back undoes one press.
+    fn all(&mut self, cases: impl IntoIterator<Item = Case>) {
+        let start = self.part("document.xml");
+        let mut wrong = vec![];
+        for (steps, want) in cases {
+            self.app.keys("ctrl-a");
+            let parts: Vec<_> = steps.split("; ").collect();
+            let (last, before) = parts.split_last().unwrap();
+            before.iter().for_each(|s| self.press(s));
+            if !want.starts_with('?') && self.has(want) {
+                wrong.push(format!("{steps}: {want} is there already"));
+            }
+            let then = self.part("document.xml");
+            self.press(last);
+            if !self.has(want) {
+                wrong.push(format!("{steps}: no {want} in {}", self.part("document.xml")));
+            }
+            if want.starts_with('?') {
+                self.app.keys("escape escape");
+            } else {
+                self.app.keys("ctrl-z");
+                if self.part("document.xml") != then {
+                    wrong.push(format!("{steps}: one step back does not undo it"));
+                }
+            }
+            while self.app.session(|s| s.can_undo()) && self.part("document.xml") != start {
+                self.app.keys("ctrl-z");
+            }
+            assert_eq!(self.part("document.xml"), start, "{steps}");
+            self.app.tap(self.tab);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    fn names(&mut self, of: impl Fn(&Controls) -> &Vec<write_app::keytips::Control>) -> BTreeSet<String> {
+        self.app.cx.update(|w, cx| of(Controls::of(w, cx).unwrap()).iter().map(|c| c.name.to_string()).collect())
+    }
+
+    /// Everything on the tab was pressed, and everything in its lists.
+    fn nothing_is_left(&mut self) {
+        let left: Vec<_> = self.names(|c| &c.ribbon).into_iter().filter(|n| !self.done.contains_key(n)).collect();
+        assert!(left.is_empty(), "never pressed on {}: {left:?}", self.tab);
+        // Some lists belong to two buttons.
+        let mut lists: BTreeMap<BTreeSet<String>, BTreeSet<String>> = BTreeMap::new();
+        for button in self.lists.clone() {
+            let name = Box::leak(button.clone().into_boxed_str());
+            if self.app.shows(name) {
+                self.app.tap(name);
+                lists.entry(self.names(|c| &c.menu)).or_default().extend(self.done[&button].clone());
+                self.app.keys("escape");
+            }
+        }
+        for (there, chosen) in lists {
+            let left: Vec<_> = there.difference(&chosen).collect();
+            assert!(!there.is_empty() && left.is_empty(), "never chosen on {}: {left:?}", self.tab);
+        }
+    }
+}
+
+const LETTERS: &[Case] = &[
+    ("Bold", "<b/>"),
+    ("Italic", "<i/>"),
+    ("Underline", "<u val=\"single\"/>"),
+    ("Strikethrough", "<strike/>"),
+    ("Subscript", "<vertAlign val=\"subscript\"/>"),
+    ("Superscript", "<vertAlign val=\"superscript\"/>"),
+    ("Text Highlight Color", "<highlight val=\"yellow\"/>"),
+    ("Font Color", "<color val=\"FF0000\"/>"),
+    ("Increase Font Size", "<sz val=\"24\"/>"),
+    ("Decrease Font Size", "<sz val=\"20\"/>"),
+    ("Font = Arial", "ascii=\"Arial\""),
+    ("Font Size = 30", "<sz val=\"60\"/>"),
+    ("Font list > option Caladea", "ascii=\"Caladea\""),
+    ("Font Size list > option 18", "<sz val=\"36\"/>"),
+    ("Bold; Clear All Formatting", "!<b/>"),
+    ("Kinds of Underline > Underline", "<u val=\"single\"/>"),
+    ("Kinds of Underline > Words Only", "<u val=\"words\"/>"),
+    ("Kinds of Underline > Double Underline", "<u val=\"double\"/>"),
+    ("Kinds of Underline > Thick Underline", "<u val=\"thick\"/>"),
+    ("Kinds of Underline > Dotted Underline", "<u val=\"dotted\"/>"),
+    ("Kinds of Underline > Dashed Underline", "<u val=\"dash\"/>"),
+    ("Kinds of Underline > Dot-Dash Underline", "<u val=\"dotDash\"/>"),
+    ("Kinds of Underline > Wave Underline", "<u val=\"wave\"/>"),
+    ("Underline; Kinds of Underline > No Underline", "!<u val"),
+    ("Highlight Colors > Yellow", "<highlight val=\"yellow\"/>"),
+    ("Highlight Colors > Green", "<highlight val=\"green\"/>"),
+    ("Highlight Colors > Cyan", "<highlight val=\"cyan\"/>"),
+    ("Highlight Colors > Magenta", "<highlight val=\"magenta\"/>"),
+    ("Highlight Colors > Blue", "<highlight val=\"blue\"/>"),
+    ("Highlight Colors > Red", "<highlight val=\"red\"/>"),
+    ("Highlight Colors > Dark Blue", "<highlight val=\"darkBlue\"/>"),
+    ("Highlight Colors > Dark Cyan", "<highlight val=\"darkCyan\"/>"),
+    ("Highlight Colors > Dark Green", "<highlight val=\"darkGreen\"/>"),
+    ("Highlight Colors > Dark Magenta", "<highlight val=\"darkMagenta\"/>"),
+    ("Highlight Colors > Dark Red", "<highlight val=\"darkRed\"/>"),
+    ("Highlight Colors > Dark Yellow", "<highlight val=\"darkYellow\"/>"),
+    ("Highlight Colors > Dark Gray", "<highlight val=\"darkGray\"/>"),
+    ("Highlight Colors > Light Gray", "<highlight val=\"lightGray\"/>"),
+    ("Highlight Colors > Black", "<highlight val=\"black\"/>"),
+    ("Highlight Colors > Red; Highlight Colors > No Color", "!<highlight"),
+    ("Font Colors > Dark Red", "<color val=\"C00000\"/>"),
+    ("Font Colors > Red", "<color val=\"FF0000\"/>"),
+    ("Font Colors > Orange", "<color val=\"FFC000\"/>"),
+    ("Font Colors > Yellow", "<color val=\"FFFF00\"/>"),
+    ("Font Colors > Light Green", "<color val=\"92D050\"/>"),
+    ("Font Colors > Green", "<color val=\"00B050\"/>"),
+    ("Font Colors > Light Blue", "<color val=\"00B0F0\"/>"),
+    ("Font Colors > Blue", "<color val=\"0070C0\"/>"),
+    ("Font Colors > Dark Blue", "<color val=\"002060\"/>"),
+    ("Font Colors > Purple", "<color val=\"7030A0\"/>"),
+    ("Font Colors > Red; Font Colors > Automatic", "!<color"),
+];
+
+/// The colours of the theme, worked out apart from Write: each with the same hue, and as much lighter or
+/// darker as its name says.
+const PALETTE: &[(&str, &str)] = &[
+    ("Background 1", "FFFFFF"),
+    ("Background 1, Darker 5%", "F2F2F2"),
+    ("Background 1, Darker 15%", "D9D9D9"),
+    ("Background 1, Darker 25%", "BFBFBF"),
+    ("Background 1, Darker 35%", "A6A6A6"),
+    ("Background 1, Darker 50%", "808080"),
+    ("Text 1", "000000"),
+    ("Text 1, Lighter 50%", "808080"),
+    ("Text 1, Lighter 35%", "595959"),
+    ("Text 1, Lighter 25%", "404040"),
+    ("Text 1, Lighter 15%", "262626"),
+    ("Text 1, Lighter 5%", "0D0D0D"),
+    ("Background 2", "E8ECF6"),
+    ("Background 2, Darker 10%", "C6D0E9"),
+    ("Background 2, Darker 25%", "92A5D4"),
+    ("Background 2, Darker 50%", "4361AC"),
+    ("Background 2, Darker 75%", "223156"),
+    ("Background 2, Darker 90%", "0D1322"),
+    ("Text 2", "1B2A52"),
+    ("Text 2, Lighter 80%", "C3CEEB"),
+    ("Text 2, Lighter 60%", "869CD7"),
+    ("Text 2, Lighter 40%", "4A6BC3"),
+    ("Text 2, Darker 25%", "141F3E"),
+    ("Text 2, Darker 50%", "0E1529"),
+    ("Accent 1", "1F3FA8"),
+    ("Accent 1, Lighter 80%", "CAD4F5"),
+    ("Accent 1, Lighter 60%", "96AAEC"),
+    ("Accent 1, Lighter 40%", "617FE2"),
+    ("Accent 1, Darker 25%", "172F7E"),
+    ("Accent 1, Darker 50%", "101F54"),
+    ("Accent 2", "0B7AA6"),
+    ("Accent 2, Lighter 80%", "C1EAFB"),
+    ("Accent 2, Lighter 60%", "82D6F7"),
+    ("Accent 2, Lighter 40%", "44C1F3"),
+    ("Accent 2, Darker 25%", "085B7C"),
+    ("Accent 2, Darker 50%", "053D53"),
+    ("Accent 3", "0C7A5B"),
+    ("Accent 3, Lighter 80%", "BBF8E7"),
+    ("Accent 3, Lighter 60%", "76F2CF"),
+    ("Accent 3, Lighter 40%", "32EBB7"),
+    ("Accent 3, Darker 25%", "095C44"),
+    ("Accent 3, Darker 50%", "063D2E"),
+    ("Accent 4", "C96A0A"),
+    ("Accent 4, Lighter 80%", "FCE1C6"),
+    ("Accent 4, Lighter 60%", "F9C38D"),
+    ("Accent 4, Lighter 40%", "F6A654"),
+    ("Accent 4, Darker 25%", "975008"),
+    ("Accent 4, Darker 50%", "643505"),
+    ("Accent 5", "C81E4D"),
+    ("Accent 5, Lighter 80%", "F8CEDA"),
+    ("Accent 5, Lighter 60%", "F09EB4"),
+    ("Accent 5, Lighter 40%", "E96D8F"),
+    ("Accent 5, Darker 25%", "96173A"),
+    ("Accent 5, Darker 50%", "640F26"),
+    ("Accent 6", "6A3FBF"),
+    ("Accent 6, Lighter 80%", "E1D8F2"),
+    ("Accent 6, Lighter 60%", "C3B2E6"),
+    ("Accent 6, Lighter 40%", "A68BD9"),
+    ("Accent 6, Darker 25%", "4F2F8F"),
+    ("Accent 6, Darker 50%", "352060"),
+];
+
+fn colours(h: &mut Hands) {
+    let parts = |hex: &str| [0, 2, 4].map(|i| i32::from_str_radix(&hex[i..i + 2], 16).unwrap());
+    for (name, want) in PALETTE {
+        h.app.keys("ctrl-a");
+        h.press(Box::leak(format!("Font Colors > {name}").into_boxed_str()));
+        let xml = h.part("document.xml");
+        let at = xml.find("<color val=\"").unwrap_or_else(|| panic!("{name}: {xml}")) + 12;
+        let near = parts(&xml[at..at + 6]).into_iter().zip(parts(want)).all(|(a, b)| (a - b).abs() <= 1);
+        assert!(near, "{name}: {want}, but {}", &xml[at..at + 6]);
+        h.app.keys("ctrl-z");
+    }
+    h.press("Font Colors");
+    h.press("Color code = 1b2a52");
+    assert!(h.has("<color val=\"1B2A52\"/>"));
+    h.app.keys("ctrl-z");
+    h.done.get_mut("Font Colors").unwrap().insert("Color code".into());
+}
+
+const PARAGRAPHS: &[Case] = &[
+    ("Center; Align Left", "!<jc"),
+    ("Center", "<jc val=\"center\"/>"),
+    ("Align Right", "<jc val=\"right\"/>"),
+    ("Justify", "<jc val=\"both\"/>"),
+    ("Increase Indent", "<ind left=\"720\"/>"),
+    ("Increase Indent; Decrease Indent", "!<ind"),
+    ("Line and Paragraph Spacing > 1.0", "line=\"240\""),
+    ("Line and Paragraph Spacing > 1.15", "line=\"276\""),
+    ("Line and Paragraph Spacing > 1.5", "line=\"360\""),
+    ("Line and Paragraph Spacing > 2.0", "line=\"480\""),
+    ("Line and Paragraph Spacing > 2.5", "line=\"600\""),
+    ("Line and Paragraph Spacing > 3.0", "line=\"720\""),
+    ("Line and Paragraph Spacing > Add Space Before Paragraph", "before=\"240\""),
+    (
+        "Line and Paragraph Spacing > Add Space Before Paragraph; \
+         Line and Paragraph Spacing > Remove Space Before Paragraph",
+        "!before=\"240\"",
+    ),
+    ("Line and Paragraph Spacing > Remove Space After Paragraph", "after=\"0\""),
+    (
+        "Line and Paragraph Spacing > Remove Space After Paragraph; \
+         Line and Paragraph Spacing > Add Space After Paragraph",
+        "after=\"240\"",
+    ),
+    ("Line and Paragraph Spacing > Line Spacing Options…", "?Done"),
+    ("Line Spacing", "?Line Spacing Options…"),
+    ("Heading 1", "<pStyle val=\"Heading1\"/>"),
+    ("Heading 2", "<pStyle val=\"Heading2\"/>"),
+    ("Heading 3", "<pStyle val=\"Heading3\"/>"),
+    ("No Spacing", "<pStyle val=\"NoSpacing\"/>"),
+    ("Heading 1; Normal", "!<pStyle"),
+];
+
+fn written(cx: &mut TestAppContext) -> App {
+    let mut app = start(None, cx);
+    app.typed("Tide");
+    app
+}
+
+/// The format and the text of the first level of the list that the paragraph is in.
+fn level(h: &mut Hands) -> Option<(String, String)> {
+    let after = |xml: &str, mark: &str| Some(xml[xml.find(mark)? + mark.len()..].to_string());
+    let value = |xml: &str, mark: &str| Some(after(xml, mark)?.split('"').next()?.to_string());
+    let id = value(&h.part("document.xml"), "<numId val=\"")?;
+    let all = h.part("numbering.xml");
+    let of = value(&after(&all, &format!("<num numId=\"{id}\""))?, "<abstractNumId val=\"")?;
+    let list = after(&all, &format!("<abstractNum abstractNumId=\"{of}\""))?;
+    let first = after(&list, "<lvl ilvl=\"0\"")?;
+    Some((value(&first, "<numFmt val=\"")?, value(&first, "<lvlText val=\"")?))
+}
+
+/// Each with what the paragraph begins with.
+const LISTS: &[(&str, &str, &str)] = &[
+    ("Bullets", "bullet", "\u{F0B7}"),
+    ("Numbering", "decimal", "%1."),
+    ("Multilevel List", "decimal", "%1."),
+    ("Kinds of Bullets > Bullet 1", "bullet", "\u{F0B7}"),
+    ("Kinds of Bullets > Bullet 2", "bullet", "o"),
+    ("Kinds of Bullets > Bullet 3", "bullet", "\u{F0A7}"),
+    ("Kinds of Bullets > Bullet 4", "bullet", "\u{F076}"),
+    ("Kinds of Bullets > Bullet 5", "bullet", "\u{F0D8}"),
+    ("Kinds of Bullets > Bullet 6", "bullet", "\u{F0FC}"),
+    ("Kinds of Bullets > Bullet 7", "bullet", "\u{F0E0}"),
+    ("Kinds of Bullets > Bullet 8", "bullet", "–"),
+    ("Kinds of Numbers > Numbers 1. 2.", "decimal", "%1."),
+    ("Kinds of Numbers > Numbers 1) 2)", "decimal", "%1)"),
+    ("Kinds of Numbers > Numbers I. II.", "upperRoman", "%1."),
+    ("Kinds of Numbers > Numbers A. B.", "upperLetter", "%1."),
+    ("Kinds of Numbers > Numbers a) b)", "lowerLetter", "%1)"),
+    ("Kinds of Numbers > Numbers a. b.", "lowerLetter", "%1."),
+    ("Kinds of Numbers > Numbers i. ii.", "lowerRoman", "%1."),
+    ("Kinds of Multilevel Lists > Levels 1) a)", "decimal", "%1)"),
+    ("Kinds of Multilevel Lists > Levels 1. 1.1.", "decimal", "%1."),
+    ("Kinds of Multilevel Lists > Levels I. A.", "upperRoman", "%1."),
+];
+
+/// Steps that lead to something else than another look of the text, done by hand in `home`.
+fn commands(h: &mut Hands) {
+    h.press("Select All");
+    assert_eq!(h.app.chosen(), "Tide");
+    h.press("Copy");
+    let taken = |h: &mut Hands| h.app.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(taken(h), "Tide");
+    h.app.cx.write_to_clipboard(ClipboardItem::new_string("Ebb".into()));
+    h.press("Paste");
+    assert_eq!(h.app.text(), "Ebb");
+    h.press("Undo");
+    assert_eq!(h.app.text(), "Tide");
+    h.press("Redo");
+    assert_eq!(h.app.text(), "Ebb");
+    h.press("Select All");
+    h.press("Cut");
+    assert_eq!((h.app.text(), taken(h)), (String::new(), "Ebb".into()));
+    h.press("Undo");
+    h.press("Undo");
+    assert_eq!(h.app.text(), "Tide");
+    for (button, there) in [("Find", false), ("Replace", true)] {
+        h.press(button);
+        assert!(h.app.shows("Close Find"), "{button}");
+        assert_eq!(h.app.shows("Replace with"), there, "{button}");
+        h.app.keys("escape");
+    }
+}
+
+const STYLES: &[Case] = &[
+    ("All Styles > No Spacing", "<pStyle val=\"NoSpacing\"/>"),
+    ("All Styles > Heading 1", "<pStyle val=\"Heading1\"/>"),
+    ("All Styles > Heading 2", "<pStyle val=\"Heading2\"/>"),
+    ("All Styles > Heading 3", "<pStyle val=\"Heading3\"/>"),
+    ("All Styles > Heading 4", "<pStyle val=\"Heading4\"/>"),
+    ("All Styles > Heading 5", "<pStyle val=\"Heading5\"/>"),
+    ("All Styles > Heading 6", "<pStyle val=\"Heading6\"/>"),
+    ("All Styles > Title", "<pStyle val=\"Title\"/>"),
+    ("All Styles > Subtitle", "<pStyle val=\"Subtitle\"/>"),
+    ("All Styles > Quote", "<pStyle val=\"Quote\"/>"),
+    ("All Styles > List Paragraph", "<pStyle val=\"ListParagraph\"/>"),
+    ("All Styles > Caption", "<pStyle val=\"Caption\"/>"),
+    ("All Styles > Header", "<pStyle val=\"Header\"/>"),
+    ("All Styles > Footer", "<pStyle val=\"Footer\"/>"),
+    ("All Styles > Strong", "<rStyle val=\"Strong\"/>"),
+    ("All Styles > Emphasis", "<rStyle val=\"Emphasis\"/>"),
+    ("All Styles > Hyperlink", "<rStyle val=\"Hyperlink\"/>"),
+    ("Heading 1; All Styles > Normal", "!<pStyle"),
+    ("Italic; All Styles > Clear All Formatting", "!<i/>"),
+    ("Bold; All Styles > Update Normal to Match Selection", "!<b/>"),
+    ("All Styles > Modify Normal…", "?Done"),
+    ("All Styles > New Style…", "?Done"),
+];
+
+#[gpui::test]
+fn home(cx: &mut TestAppContext) {
+    let mut h = Hands::new("Home tab", written(cx));
+    h.all(LETTERS.iter().chain(PARAGRAPHS).copied());
+    for (steps, format, text) in LISTS {
+        h.app.keys("ctrl-a");
+        h.press(steps);
+        assert_eq!(level(&mut h), Some((format.to_string(), text.to_string())), "{steps}");
+        // From the list where it came from, or with the button itself.
+        match steps.split_once(" > ") {
+            Some(("Kinds of Bullets", _)) => h.press("Kinds of Bullets > No List"),
+            Some(("Kinds of Numbers", _)) => h.press("Kinds of Numbers > No List"),
+            Some(_) => h.press("Kinds of Multilevel Lists > No List"),
+            None => h.press(steps),
+        }
+        assert_eq!(level(&mut h), None, "{steps}");
+        h.app.keys("ctrl-z ctrl-z");
+    }
+    h.all(STYLES.iter().copied());
+    colours(&mut h);
+    commands(&mut h);
+    h.nothing_is_left();
+}
+
+const INSERTS: &[Case] = &[
+    ("Page Break", "<br type=\"page\"/>"),
+    ("Blank Page", "<br type=\"page\"/>"),
+    ("Page Number > Page Number at the Caret", "<instrText> PAGE </instrText>"),
+    ("Page Number > Number of Pages at the Caret", "<instrText> NUMPAGES </instrText>"),
+    ("Page Number > Format Page Numbers…", "?Done"),
+    ("Page Number > Top Left", "header*| PAGE "),
+    ("Page Number > Top Center", "header*|<jc val=\"center\"/>"),
+    ("Page Number > Top Right", "header*|<jc val=\"right\"/>"),
+    ("Page Number > Bottom Left", "footer*| PAGE "),
+    ("Page Number > Bottom Center", "footer*|<jc val=\"center\"/>"),
+    ("Page Number > Bottom Right", "footer*|<jc val=\"right\"/>"),
+    ("Page Number > Top Left; Page Number > Remove Page Numbers", "header*|! PAGE "),
+    ("Header", "<headerReference type=\"default\""),
+    ("Footer", "<footerReference type=\"default\""),
+];
+
+#[gpui::test]
+fn insert(cx: &mut TestAppContext) {
+    let mut h = Hands::new("Insert tab", written(cx));
+    h.all(INSERTS.iter().copied());
+    h.press("Picture…");
+    assert!(h.app.cx.did_prompt_for_paths());
+    h.nothing_is_left();
+}
+
+const LAYOUTS: &[Case] = &[
+    ("Margins > Narrow", "<pgMar top=\"720\" right=\"720\" bottom=\"720\" left=\"720\""),
+    ("Margins > Moderate", "<pgMar top=\"1440\" right=\"1080\" bottom=\"1440\" left=\"1080\""),
+    ("Margins > Wide", "<pgMar top=\"1440\" right=\"2880\" bottom=\"1440\" left=\"2880\""),
+    ("Margins > Thesis", "<pgMar top=\"2268\" right=\"1701\" bottom=\"1701\" left=\"2268\""),
+    ("Margins > Mirrored", "<pgMar top=\"1440\" right=\"1440\" bottom=\"1440\" left=\"1800\""),
+    ("Margins > Narrow; Margins > Normal", "<pgMar top=\"1440\" right=\"1440\" bottom=\"1440\" left=\"1440\""),
+    ("Margins > Custom Margins…", "?Done"),
+    ("Orientation > Landscape", "<pgSz w=\"16838\" h=\"11906\" orient=\"landscape\"/>"),
+    ("Orientation > Landscape; Orientation > Portrait", "<pgSz w=\"11906\" h=\"16838\"/>"),
+    ("Size > Letter", "<pgSz w=\"12240\" h=\"15840\"/>"),
+    ("Size > Legal", "<pgSz w=\"12240\" h=\"20160\"/>"),
+    ("Size > Executive", "<pgSz w=\"10440\" h=\"15120\"/>"),
+    ("Size > Tabloid", "<pgSz w=\"15840\" h=\"24480\"/>"),
+    ("Size > A3", "<pgSz w=\"16838\" h=\"23811\"/>"),
+    ("Size > A3; Size > A4", "<pgSz w=\"11906\" h=\"16838\"/>"),
+    ("Size > A5", "<pgSz w=\"8391\" h=\"11906\"/>"),
+    ("Size > B4 (JIS)", "<pgSz w=\"14570\" h=\"20636\"/>"),
+    ("Size > B5 (JIS)", "<pgSz w=\"10319\" h=\"14571\"/>"),
+    ("Size > F4", "<pgSz w=\"12189\" h=\"18709\"/>"),
+    ("Size > Folio", "<pgSz w=\"12240\" h=\"18720\"/>"),
+    ("Size > More Paper Sizes…", "?Done"),
+    ("Page Break", "<br type=\"page\"/>"),
+    ("Page Setup…", "?Done"),
+    ("Paragraph…", "?Done"),
+    ("Indent Left = 1 in", "<ind left=\"1440\"/>"),
+    ("Indent Right = 1 in", "<ind right=\"1440\"/>"),
+    ("Indent Left up", "<ind left=\"57\"/>"),
+    ("Indent Left down", "<ind left=\"-57\"/>"),
+    ("Indent Right up", "<ind right=\"57\"/>"),
+    ("Indent Right down", "<ind right=\"-57\"/>"),
+    ("Spacing Before up", "before=\"120\""),
+    ("Spacing Before up; Spacing Before down", "!before=\"120\""),
+    ("Spacing After up", "after=\"240\""),
+    ("Spacing After down", "after=\"120\""),
+    ("Spacing Before = 18 pt", "before=\"360\""),
+    ("Spacing After = 18 pt", "after=\"360\""),
+];
+
+#[gpui::test]
+fn layout(cx: &mut TestAppContext) {
+    let mut h = Hands::new("Layout tab", written(cx));
+    h.all(LAYOUTS.iter().copied());
+    h.nothing_is_left();
+}
+
+#[gpui::test]
+fn view(cx: &mut TestAppContext) {
+    let mut h = Hands::new("View tab", start(Some(sample()), cx));
+    let scale = |h: &mut Hands| h.app.view().1;
+    h.press("Zoom In");
+    assert_eq!(scale(&mut h), 1.1);
+    h.press("Zoom Out");
+    h.press("Zoom Out");
+    assert_eq!(scale(&mut h), 0.9);
+    h.press("100%");
+    assert_eq!(scale(&mut h), 1.0);
+    for (button, zoom) in [("One Page", Zoom::Page), ("Multiple Pages", Zoom::Many), ("Page Width", Zoom::Width)] {
+        h.press(button);
+        assert_eq!(h.app.desk(|d| d.zoom()), zoom);
+        assert_ne!(scale(&mut h), 1.0, "{button}");
+    }
+    let wide = |h: &mut Hands| h.app.desk(|d| d.scale());
+    let with = wide(&mut h);
+    h.press("Navigation Pane");
+    assert!(wide(&mut h) > with, "the pages have more room");
+    h.press("Navigation Pane");
+    assert_eq!(wide(&mut h), with);
+    h.nothing_is_left();
+}
+
+#[gpui::test]
+fn file(cx: &mut TestAppContext) {
+    let mut h = Hands::new("File tab", written(cx));
+    h.press("Save As");
+    let file = h.app.folder.at("tide.docx");
+    h.app.choose_new(file.clone());
+    assert_eq!(text_of(&file), "Tide");
+    h.app.typed("s come in");
+    h.press("Save");
+    assert_eq!(text_of(&file), "Tides come in");
+    h.press("New");
+    assert_eq!(h.app.windows(), 2);
+    h.press("Open");
+    assert!(h.app.cx.did_prompt_for_paths());
+    // What was saved is offered from now on.
+    let recent = format!("Open {}", file.display());
+    assert!(h.app.shows(Box::leak(recent.clone().into_boxed_str())), "{recent}");
+    h.press("Save As");
+    let second = h.app.folder.at("ebb.docx");
+    h.app.choose_new(second.clone());
+    h.app.typed(", and go out");
+    h.press(Box::leak(recent.into_boxed_str()));
+    let open: Vec<_> = h.app.cx.windows().into_iter().filter_map(|w| w.downcast::<Shell>()).collect();
+    let texts =
+        open.iter().map(|w| w.read_with(&h.app.cx, |s, cx| s.desk().map(|d| lines(&d.read(cx).session().borrow()))));
+    assert_eq!(texts.into_iter().next_back().unwrap().unwrap().unwrap(), "Tides come in");
+    // The one that is open here already stays as it is.
+    h.press(Box::leak(format!("Open {}", second.display()).into_boxed_str()));
+    assert_eq!((h.app.windows(), h.app.text()), (3, "Tides come in, and go out".into()));
+    h.nothing_is_left();
+}
+
+/// While a header is being written. The document itself has nothing of it but its options.
+#[gpui::test]
+fn header(cx: &mut TestAppContext) {
+    let mut app = written(cx);
+    app.tap("Insert tab");
+    app.tap("Header");
+    let mut h = Hands::new("Header & Footer tab", app);
+    let there = |h: &mut Hands, footer: bool| {
+        let now = h.app.session(|s| s.margin().map(|m| m.footer));
+        assert_eq!(now, Some(footer));
+    };
+    there(&mut h, false);
+    h.app.typed("Coast");
+    assert!(h.part("header1.xml").contains("<t>Coast</t>"));
+    h.press("Go to Footer");
+    there(&mut h, true);
+    h.press("Go to Header");
+    there(&mut h, false);
+    h.press("Page Number > Page Number at the Caret");
+    assert!(h.part("header1.xml").contains("<instrText> PAGE </instrText>"));
+    h.press("Different First Page");
+    assert!(h.has("<titlePg/>"));
+    h.press("Different First Page");
+    assert!(h.has("!<titlePg/>"));
+    h.press("Different Odd & Even Pages");
+    assert!(h.has("settings.xml|<evenAndOddHeaders/>"));
+    h.press("Different Odd & Even Pages");
+    assert!(h.has("settings.xml|!<evenAndOddHeaders/>"));
+    // The arrows beside a number go to the next round one.
+    for (step, want) in [
+        ("Header from Top up", "header=\"737\""),
+        ("Header from Top down", "header=\"680\""),
+        ("Footer from Bottom up", "footer=\"737\""),
+        ("Footer from Bottom down", "footer=\"680\""),
+    ] {
+        h.press(step);
+        assert!(h.has(want), "{step}: {}", h.part("document.xml"));
+    }
+    h.press("Header from Top = 1 in");
+    assert!(h.has("header=\"1440\""));
+    h.press("Footer from Bottom = 1 in");
+    assert!(h.has("footer=\"1440\""));
+    // Whether they lead to another page is tested with the pages.
+    for name in ["Previous", "Next", "Close Header and Footer"] {
+        h.done.entry(name.into()).or_default();
+    }
+    for step in [
+        "Page Number > Top Left",
+        "Page Number > Top Center",
+        "Page Number > Top Right",
+        "Page Number > Bottom Left",
+        "Page Number > Bottom Right",
+        "Page Number > Number of Pages at the Caret",
+        "Page Number > Remove Page Numbers",
+        "Page Number > Bottom Center",
+        "Page Number > Format Page Numbers…",
+    ] {
+        h.press(step);
+        if h.app.shows("Done") {
+            h.app.keys("escape");
+        }
+    }
+    h.nothing_is_left();
+    h.press("Close Header and Footer");
+    assert_eq!(h.app.session(|s| s.margin().map(|m| m.footer)), None);
+    assert!(!h.app.shows("Header & Footer tab"));
+}
+
+/// While a picture is selected.
+#[gpui::test]
+fn picture(cx: &mut TestAppContext) {
+    let mut app = written(cx);
+    let png = app.folder.at("reef.png");
+    image::RgbImage::from_pixel(160, 80, image::Rgb([40, 90, 160])).save(&png).unwrap();
+    app.tap("Insert tab");
+    app.tap("Picture…");
+    app.cx.simulate_path_prompt_response(|_| Some(vec![png]));
+    app.cx.run_until_parked();
+    let mut h = Hands::new("Picture Format tab", app);
+    let has = |h: &mut Hands, step: &'static str, want: &'static str| {
+        h.press(step);
+        assert!(h.has(want), "{step}: no {want} in {}", h.part("document.xml"));
+    };
+    // 72 points to the inch, and 12700 units to the point.
+    // It is 4.23 cm wide and 2.12 cm high. The arrows go by 0.1 cm, which is 36000 units.
+    has(&mut h, "Height up", "<wp:extent cx=\"1584000\" cy=\"792000\"/>");
+    has(&mut h, "Height down", "<wp:extent cx=\"1512000\" cy=\"756000\"/>");
+    has(&mut h, "Width up", "<wp:extent cx=\"1548000\" cy=\"774000\"/>");
+    has(&mut h, "Width down", "<wp:extent cx=\"1512000\" cy=\"756000\"/>");
+    has(&mut h, "Height = 1 in", "<wp:extent cx=\"1828800\" cy=\"914400\"/>");
+    has(&mut h, "Width = 1 in", "<wp:extent cx=\"914400\" cy=\"457200\"/>");
+    has(&mut h, "Reset Size", "<wp:extent cx=\"1524000\" cy=\"762000\"/>");
+    let ways = [
+        ("Wrap Text > Square", "<wp:wrapSquare wrapText=\"bothSides\"/>"),
+        ("Wrap Text > Top and Bottom", "<wp:wrapTopAndBottom/>"),
+        ("Wrap Text > Behind Text", "behindDoc=\"1\""),
+        ("Wrap Text > In Front of Text", "behindDoc=\"0\""),
+        ("Wrap Text > In Line with Text", "<wp:inline"),
+    ];
+    for (step, want) in ways {
+        has(&mut h, step, want);
+    }
+    let places = [
+        ("Position > Top Left", "left", "top"),
+        ("Position > Top Center", "center", "top"),
+        ("Position > Top Right", "right", "top"),
+        ("Position > Middle Left", "left", "center"),
+        ("Position > Middle Center", "center", "center"),
+        ("Position > Middle Right", "right", "center"),
+        ("Position > Bottom Left", "left", "bottom"),
+        ("Position > Bottom Center", "center", "bottom"),
+        ("Position > Bottom Right", "right", "bottom"),
+    ];
+    for (step, across, down) in places {
+        h.press(step);
+        let xml = h.part("document.xml");
+        let aligned = |of: &str| {
+            let from = xml.find(&format!("<wp:position{of} ")).unwrap();
+            let rest = &xml[xml[from..].find("<wp:align>").unwrap() + from + 10..];
+            rest[..rest.find('<').unwrap()].to_string()
+        };
+        assert_eq!((&*aligned("H"), &*aligned("V")), (across, down), "{step}");
+    }
+    has(&mut h, "Position > In Line with Text", "<wp:inline");
+    h.press("Alt Text…");
+    assert!(h.app.shows("Done"));
+    h.app.keys("escape");
+    h.press("Change Picture…");
+    assert!(h.app.cx.did_prompt_for_paths());
+    // Which of several is in front is tested with the pictures, as it takes two of them.
+    for name in ["Bring Forward", "Send Backward", "Bring to Front", "Send to Back"] {
+        h.done.entry(name.into()).or_default();
+    }
+    h.nothing_is_left();
+}

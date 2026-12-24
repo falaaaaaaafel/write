@@ -70,19 +70,26 @@ fn a_key_in_two_hundred_pages_takes_less_than_fifty_milliseconds(cx: &mut TestAp
     let (mut cx, pages) = open(folder.join("report.docx"), folder.join("state").to_str().unwrap(), cx);
     assert!(pages >= 200, "only {pages} pages");
     cx.simulate_keystrokes(&"pagedown ".repeat(pages / 2));
-    let mut all: Vec<f64> = (0..45)
-        .map(|i| {
-            let t = Instant::now();
-            cx.simulate_keystrokes(["a", "b", "space"][i % 3]);
-            t.elapsed().as_secs_f64() * 1000.0
-        })
-        .collect();
-    all.sort_by(f64::total_cmp);
+    // The same while a screen reader listens, which gets the text around the caret with every key.
+    for listening in [false, true] {
+        if listening {
+            cx.simulate_accessibility_activation();
+            cx.simulate_keystrokes("left");
+        }
+        let mut all: Vec<f64> = (0..45)
+            .map(|i| {
+                let t = Instant::now();
+                cx.simulate_keystrokes(["a", "b", "space"][i % 3]);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        // One slow key can be the fault of the computer.
+        let middle = all[all.len() / 2];
+        println!("{pages} pages, {middle:.1} ms, {:.1} ms at worst, listening: {listening}", all[all.len() - 1]);
+        assert!(middle < 50.0, "{middle:.1} ms on {pages} pages, listening: {listening}");
+    }
     std::fs::remove_dir_all(folder).unwrap();
-    // One slow key can be the fault of the computer.
-    let middle = all[all.len() / 2];
-    println!("{pages} pages, {middle:.1} ms, {:.1} ms at worst", all[all.len() - 1]);
-    assert!(middle < 50.0, "{middle:.1} ms on {pages} pages");
 }
 
 #[gpui::test]

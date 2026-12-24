@@ -9,14 +9,16 @@ use crate::{
     pages::margin_name,
     paint::{Painter, View, stroke},
     pictures::Pictures,
+    reader::Telling,
     spread::{FOOT, LEAST, MOST, Spread, Zoom},
     theme::{paper, theme},
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, CursorStyle, DragMoveEvent, ElementInputHandler, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollDelta, ScrollEvent,
-    SharedString, Subscription, Task, Window, canvas, div, fill, point, prelude::*, px, size,
+    AccessibleAction, AnyElement, App, Bounds, Context, Corners, CursorStyle, DragMoveEvent, ElementInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollDelta,
+    ScrollEvent, SharedString, Subscription, Task, Window, accesskit::ActionData, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use write_doc::{
@@ -119,6 +121,8 @@ pub struct Desk {
     found: Option<Found>,
     /// Where the window system was last told that the caret is.
     told: Option<Bounds<Pixels>>,
+    /// What screen readers know of the pages.
+    pub(crate) telling: Rc<RefCell<Telling>>,
     _watch: Vec<Subscription>,
 }
 
@@ -165,6 +169,7 @@ impl Desk {
             cover: 0.0,
             found: None,
             told: None,
+            telling: Rc::default(),
             _watch: watch,
         }
     }
@@ -174,6 +179,24 @@ impl Desk {
     }
     pub fn painter(&self) -> &Rc<RefCell<Painter>> {
         &self.painter
+    }
+    pub(crate) fn origin(&self) -> Point<Pixels> {
+        self.origin
+    }
+    /// Points on a page to pixels in the window.
+    pub(crate) fn factor(&self) -> f32 {
+        self.spread.factor()
+    }
+    /// The pages of which something shows.
+    pub(crate) fn seen(&self) -> Range<usize> {
+        self.spread.visible(self.scroll.1, self.scroll.1 + self.room.1)
+    }
+    /// Where something on a page is, from the top left corner of the desk.
+    pub(crate) fn on_desk(&self, page: usize, r: Rect) -> Bounds<Pixels> {
+        let zoom = self.factor();
+        let p = self.spread.pages.get(page).copied().unwrap_or_default();
+        let at = point(px(p.x + r.x * zoom - self.scroll.0), px(p.y + r.y * zoom - self.scroll.1));
+        Bounds::new(at, size(px(r.w * zoom), px(r.h * zoom)))
     }
     pub fn zoom(&self) -> Zoom {
         self.zoom
@@ -1057,7 +1080,7 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (me, him) = (cx.entity(), cx.entity());
+        let (me, him, reader) = (cx.entity(), cx.entity(), cx.entity());
         let (view, total, at) = (self.room.1, self.spread.size.1, self.scroll.1);
         let weak = cx.weak_entity();
         let set = move |y: f32, _: &mut Window, cx: &mut App| {
@@ -1068,8 +1091,14 @@ impl Render for Desk {
             .id("desk")
             .key_context("Desk")
             .track_focus(&self.focus)
-            .role(Role::Document)
+            .role(Role::MultilineTextInput)
             .aria_label(self.session.borrow().name())
+            .a11y_synthetic_children(self.tell_selection())
+            .on_a11y_action(AccessibleAction::SetTextSelection, move |to, _, cx| {
+                if let Some(ActionData::SetTextSelection(to)) = to {
+                    reader.update(cx, |d, cx| d.choose(to, cx));
+                }
+            })
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1101,6 +1130,7 @@ impl Render for Desk {
                 )
                 .size_full(),
             )
+            .children(self.for_readers(window))
             .children(self.chips())
             .children(self.size_chip(cx))
             .child(bar)

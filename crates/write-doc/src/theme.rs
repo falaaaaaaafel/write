@@ -111,8 +111,8 @@ const PLAIN: [Rgb; 10] = [
 
 impl Theme {
     /// Colours to choose from: ten columns, each with the colour itself and five lighter or darker
-    /// ones. Those of the theme change with it.
-    pub fn palette(&self) -> Vec<[Paint; 6]> {
+    /// ones, all with their names. Those of the theme change with it.
+    pub fn palette(&self) -> Vec<[(String, Paint); 6]> {
         const NAMES: [&str; 10] = [
             "background1",
             "text1",
@@ -127,7 +127,9 @@ impl Theme {
         ];
         let own: Option<Vec<Rgb>> = NAMES.iter().map(|n| self.color(n, None, None)).collect();
         let colors = own.clone().unwrap_or(PLAIN.to_vec());
-        let column = |(name, base): (&'static str, Rgb)| {
+        const SHOWN: [&str; 4] = ["Background 1", "Text 1", "Background 2", "Text 2"];
+        let column = |(i, (name, base)): (usize, (&'static str, Rgb))| {
+            let shown = SHOWN.get(i).map_or_else(|| format!("Accent {}", i - 3), |s| s.to_string());
             use Mix::{Black, White};
             let (max, min) = (base.0.max(base.1).max(base.2), base.0.min(base.1).min(base.2));
             let light = (f32::from(max) + f32::from(min)) / 510.0;
@@ -146,10 +148,16 @@ impl Theme {
                     Some(White(n)) => with_lightness(base, |l| l * part(n) + 1.0 - part(n)),
                     Some(Black(n)) => with_lightness(base, |l| l * part(n)),
                 };
-                Paint { rgb, theme: own.is_some().then_some((name, mix)) }
+                let far = |n: u8, way: &str| format!("{shown}, {way} {:.0}%", (1.0 - part(n)) * 100.0);
+                let shown = match mix {
+                    None => shown.clone(),
+                    Some(White(n)) => far(n, "Lighter"),
+                    Some(Black(n)) => far(n, "Darker"),
+                };
+                (shown, Paint { rgb, theme: own.is_some().then_some((name, mix)) })
             })
         };
-        NAMES.into_iter().zip(colors).map(column).collect()
+        NAMES.into_iter().zip(colors).enumerate().map(column).collect()
     }
 }
 

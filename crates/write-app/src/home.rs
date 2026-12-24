@@ -59,20 +59,20 @@ const UNDERLINES: [(&str, &str); 8] = [
 const CARD: f32 = 80.0;
 
 /// The ten colours that Word offers below those of the theme.
-const STANDARD: [Rgb; 10] = [
-    Rgb(0xC0, 0x00, 0x00),
-    Rgb(0xFF, 0x00, 0x00),
-    Rgb(0xFF, 0xC0, 0x00),
-    Rgb(0xFF, 0xFF, 0x00),
-    Rgb(0x92, 0xD0, 0x50),
-    Rgb(0x00, 0xB0, 0x50),
-    Rgb(0x00, 0xB0, 0xF0),
-    Rgb(0x00, 0x70, 0xC0),
-    Rgb(0x00, 0x20, 0x60),
-    Rgb(0x70, 0x30, 0xA0),
+const STANDARD: [(&str, Rgb); 10] = [
+    ("Dark Red", Rgb(0xC0, 0x00, 0x00)),
+    ("Red", Rgb(0xFF, 0x00, 0x00)),
+    ("Orange", Rgb(0xFF, 0xC0, 0x00)),
+    ("Yellow", Rgb(0xFF, 0xFF, 0x00)),
+    ("Light Green", Rgb(0x92, 0xD0, 0x50)),
+    ("Green", Rgb(0x00, 0xB0, 0x50)),
+    ("Light Blue", Rgb(0x00, 0xB0, 0xF0)),
+    ("Blue", Rgb(0x00, 0x70, 0xC0)),
+    ("Dark Blue", Rgb(0x00, 0x20, 0x60)),
+    ("Purple", Rgb(0x70, 0x30, 0xA0)),
 ];
 
-pub(crate) const RED: Rgb = STANDARD[1];
+pub(crate) const RED: Rgb = STANDARD[1].1;
 
 /// A size as people write it.
 pub(crate) fn size_name(size: f32) -> String {
@@ -500,16 +500,17 @@ impl Shell {
             }
             Drop::Color => {
                 let now = look.letter(|f| f.color);
-                let pick = |p: Paint| Pick {
+                let pick = |(name, p): (String, Paint)| Pick {
                     more: None,
-                    name: hex(p.rgb).into(),
+                    name: name.into(),
                     act: Act::Letters(CharChange::Color(Some(p))),
                     on: now == Some(Some(p.rgb)),
                     face: Rc::new(move || swatch(Some(p.rgb)).size_full().into_any_element()),
                 };
                 let palette = s.snapshot().theme.palette();
-                let theme = (0..6).flat_map(|row| palette.iter().map(move |c| c[row]));
+                let theme = (0..6).flat_map(|row| palette.iter().map(move |c| c[row].clone()));
                 self.home.hex.update(cx, |f, cx| f.set(&now.flatten().map_or(String::new(), hex), cx));
+                let standard = STANDARD.into_iter().map(|(name, c)| pick((name.into(), Paint::plain(c))));
                 vec![
                     Item::Row(Pick {
                         more: None,
@@ -521,7 +522,7 @@ impl Shell {
                     Item::Head("Theme Colors"),
                     Item::Grid(10, (24.0, 22.0), 3.0, theme.map(pick).collect()),
                     Item::Head("Standard Colors"),
-                    Item::Grid(10, (24.0, 22.0), 3.0, STANDARD.into_iter().map(|c| pick(Paint::plain(c))).collect()),
+                    Item::Grid(10, (24.0, 22.0), 3.0, standard.collect()),
                     Item::Line,
                     Item::Field("Color code", self.home.hex.clone()),
                 ]

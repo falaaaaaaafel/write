@@ -1,7 +1,8 @@
 //! A box for one line of text.
 use crate::{
-    act::{Act, Put},
+    act::{Act, Do, Put},
     clipboard::{self, Taken},
+    keytips::{Does, listing},
     kit::{Blink, placed},
     theme::theme,
 };
@@ -174,13 +175,21 @@ impl Field {
         cx.emit(Typed::Changed(more));
     }
 
-    fn run(&mut self, Put(act): &Put, _: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, Put(act): &Put, w: &mut Window, cx: &mut Context<Self>) {
         let some = self.anchor != self.head;
         match act {
             Act::Go(Motion::Up, _) => cx.emit(Typed::Step(false)),
             Act::Go(Motion::Down, _) => cx.emit(Typed::Step(true)),
             Act::Enter => cx.emit(Typed::Enter(false)),
             Act::LineBreak => cx.emit(Typed::Enter(true)),
+            // From the end of a box on the ribbon it goes on to what stands beside it.
+            Act::Go(m @ (Motion::Left | Motion::Right), false)
+                if !some
+                    && go(&self.text, self.head, *m) == self.head
+                    && w.context_stack().iter().any(|c| c.contains("Ribbon")) =>
+            {
+                w.dispatch_action(Box::new(Do(Act::Along(*m == Motion::Right))), cx)
+            }
             Act::Go(m, extend) => {
                 self.head = match (*m, *extend || !some) {
                     (Motion::Left, false) => self.chosen().start,
@@ -314,6 +323,7 @@ impl Render for Field {
             .aria_value(self.text.clone())
             .aria_placeholder(self.hint.clone())
             .debug_selector(|| name.to_string())
+            .child(listing(self.name.clone(), Does::Focus(self.focus.clone())))
             .on_action(cx.listener(Self::run))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
             .cursor(CursorStyle::IBeam)

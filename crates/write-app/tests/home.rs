@@ -69,7 +69,7 @@ fn lists_of_colours_and_lines(cx: &mut TestAppContext) {
         ("Kinds of Underline", "Wave Underline", "<u val=\"wave\"/>", "No Underline"),
         ("Kinds of Underline", "Words Only", "<u val=\"words\"/>", "No Underline"),
         ("Highlight Colors", "Dark Blue", "<highlight val=\"darkBlue\"/>", "No Color"),
-        ("Font Colors", "00B050", "<color val=\"00B050\"/>", "Automatic"),
+        ("Font Colors", "Green", "<color val=\"00B050\"/>", "Automatic"),
     ];
     for (list, choice, props, none) in choices {
         app.tap(list);
@@ -83,7 +83,7 @@ fn lists_of_colours_and_lines(cx: &mut TestAppContext) {
     }
     // The buttons give again what was chosen last.
     app.tap("Font Colors");
-    app.tap("7030A0");
+    app.tap("Purple");
     app.keys("ctrl-space");
     app.tap("Font Color");
     assert_eq!(app.xml(), format!("<p>{}</p>", run("<color val=\"7030A0\"/>", "Tide")));
@@ -134,6 +134,14 @@ fn the_boxes_for_font_and_size(cx: &mut TestAppContext) {
     app.typed("13,5");
     app.keys("enter");
     assert!(app.xml().contains("<sz val=\"27\"/><szCs val=\"27\"/>"));
+    // Numbers are taken as they are, though 48 begins with this one.
+    app.tap("Font Size");
+    app.typed("4");
+    app.keys("enter");
+    assert!(app.xml().contains("<sz val=\"8\"/>"), "{}", app.xml());
+    app.tap("Font Size");
+    app.typed("13.5");
+    app.keys("enter");
     app.tap("Font Size list");
     app.keys("down down down enter");
     assert!(app.xml().contains("<sz val=\"20\"/>"), "{}", app.xml());

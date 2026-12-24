@@ -3,6 +3,7 @@ use crate::{
     act::{Act, Do},
     amount::Confirmed,
     field::{Field, Typed},
+    keytips::{Does, listing},
     kit::{boxed, icon},
     motion::{From, appear},
     theme::{floating, theme},
@@ -144,7 +145,9 @@ impl Combo {
                 let text = field.read(cx).text().to_string();
                 let begins = |o: &SharedString| o.get(..text.len()).is_some_and(|b| b.eq_ignore_ascii_case(&text));
                 let fits = self.options.iter().position(begins).filter(|_| !text.is_empty());
-                if let (Some(i), true) = (fits, *more) {
+                // Of numbers, what was typed is a value of its own.
+                let number = text.trim().parse::<f32>().is_ok();
+                if let (Some(i), true) = (fits, *more && !number) {
                     let rest = self.options[i].get(text.len()..).unwrap_or_default();
                     field.update(cx, |f, cx| f.complete(&format!("{text}{rest}"), cx));
                 }
@@ -255,6 +258,7 @@ impl Render for Combo {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         let open = self.open.is_some();
+        let list: SharedString = format!("{} list", self.field.read(cx).name()).into();
         boxed(self.focus_handle(cx).is_focused(w))
             .relative()
             .pr(px(4.0))
@@ -282,7 +286,8 @@ impl Render for Combo {
             .child(
                 div()
                     .id("unfold")
-                    .debug_selector(|| format!("{} list", self.field.read(cx).name()))
+                    .debug_selector(|| list.to_string())
+                    .relative()
                     .size(px(22.0))
                     .flex_none()
                     .flex()
@@ -302,7 +307,8 @@ impl Render for Combo {
                             }
                         }),
                     )
-                    .child(icon("caret-down", 12.0, t.quiet)),
+                    .child(icon("caret-down", 12.0, t.quiet))
+                    .child(listing(list.clone(), Does::Nothing)),
             )
             .when(open, |d| d.child(self.list(cx)))
     }

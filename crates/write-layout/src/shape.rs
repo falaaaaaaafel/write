@@ -108,6 +108,10 @@ pub struct Shaped {
     pub len: u32,
     /// Clusters of the list label at the start, which are not part of the text.
     pub label: usize,
+    /// What the list label says.
+    pub said: String,
+    /// What is shown in place of a character that has no text of its own, such as a page number.
+    pub stands: Vec<(u32, String)>,
     /// Whether the text depends on the page it is on.
     pub paged: bool,
     /// Nothing of it shows: the text and the mark are hidden.
@@ -158,6 +162,8 @@ struct Display {
     objects: Vec<Object>,
     anchors: Vec<(u32, Arc<Drawing>)>,
     notes: Vec<(u32, NoteRef)>,
+    /// The characters whose place a page number and the like takes.
+    replaced: Vec<u32>,
     paged: bool,
 }
 
@@ -243,6 +249,7 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
         objects: vec![],
         anchors: vec![],
         notes: vec![],
+        replaced: Vec::new(),
         paged: false,
     };
     let mut cache: Vec<(Props, Arc<CharFormat>)> = Vec::new();
@@ -291,6 +298,7 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
                 && !format.hidden
             {
                 d.text(&v, at, &format);
+                d.replaced.push(at);
             }
             if hidden {
                 continue;
@@ -634,6 +642,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     let hidden = d.shown.is_empty() && mark_format.hidden && d.anchors.is_empty();
     // The list label goes in front, as text that no character stands for.
     let mut label_len = 0;
+    let mut said = String::new();
     if let Some(label) = a.label {
         let f = Arc::new(a.formats.label(&format.style, a.cell, &p.props, label));
         let text = std::mem::take(&mut d.shown);
@@ -646,8 +655,11 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
             }
         }
         label_len = d.shown.len();
+        // Bullets are often signs that only mean something in their own font.
+        said = if label.bullet { "•".into() } else { label.text.clone() };
         d.shown.extend(text);
     }
+    let stands = stands(p, &d, label_len);
 
     let text: String = d.shown.iter().map(|s| s.c).collect();
     let breaks = break_places(&d.shown, &text, a.formats.mode);
@@ -717,6 +729,8 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
         mark: look(looks.fonts, &Arc::new(mark_format), Slot::Ascii, false)?,
         len: p.len() as u32,
         label: 0,
+        said,
+        stands,
         paged: d.paged,
         hidden,
     };
@@ -793,6 +807,26 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     out.looks = looks.list;
     out.objects = d.objects;
     Some(out)
+}
+
+/// The text that is shown for objects, and for a page number that was kept as it was elsewhere.
+fn stands(p: &Para, d: &Display, label: usize) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new();
+    if !p.text.contains(OBJECT) {
+        return out;
+    }
+    let chars: Vec<char> = p.text.chars().collect();
+    let text = d.shown[label..].iter().filter(|s| matches!(s.kind, Kind::Text | Kind::Space));
+    let other = |at: u32| chars.get(at as usize) == Some(&OBJECT) || d.replaced.contains(&at);
+    for s in text.filter(|s| other(s.at)) {
+        // A hyphen that holds words together is read like any other.
+        let c = if s.c == '\u{2011}' { '-' } else { s.c };
+        match out.last_mut() {
+            Some((at, text)) if *at == s.at => text.push(c),
+            _ => out.push((s.at, c.into())),
+        }
+    }
+    out
 }
 
 fn is_ignorable(c: char) -> bool {

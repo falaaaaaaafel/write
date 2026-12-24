@@ -113,7 +113,7 @@ fn fonts_sizes_and_colours_over_several_paragraphs() {
     assert_eq!((look.letter(|f| f.bold), look.letter(|f| f.size), look.para(|f| f.align)), (None, Some(10.0), None));
     s.format(&CharChange::Font("Georgia".into())).unwrap();
     s.format(&CharChange::Grow(true)).unwrap();
-    s.format(&CharChange::Color(Some(s.snapshot().theme.palette()[4][0]))).unwrap();
+    s.format(&CharChange::Color(Some(s.snapshot().theme.palette()[4][0].1))).unwrap();
     s.format(&CharChange::Highlight(Some("yellow"))).unwrap();
     let new = "<rFonts ascii=\"Georgia\" hAnsi=\"Georgia\" cs=\"Georgia\"/>";
     let more = "<color val=\"1F3FA8\"/><sz val=\"22\"/><szCs val=\"22\"/><highlight val=\"yellow\"/>";

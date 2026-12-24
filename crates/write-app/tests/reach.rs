@@ -3,7 +3,7 @@ mod util;
 use gpui::{TestAppContext, px, size};
 use std::time::Duration;
 use util::*;
-use write_app::act::Act;
+use write_app::{act::Act, window::Tab};
 
 fn small(app: &mut App) {
     app.cx.simulate_resize(size(px(720.0), px(480.0)));
@@ -101,4 +101,48 @@ fn a_recovered_document_is_not_thrown_away_at_once(cx: &mut TestAppContext) {
     app.tap("Discard Copy");
     assert_eq!((app.question(), copies()), (None, 0));
     assert!(!app.shows("Recover"));
+}
+
+#[gpui::test]
+fn arrows_lead_through_the_tabs_and_the_ribbon(cx: &mut TestAppContext) {
+    let mut app = start(None, cx);
+    app.typed("Tide");
+    app.keys("ctrl-a");
+    let tab = |app: &mut App| app.shell.read_with(&app.cx, |s, _| s.tab()).unwrap();
+    // The ends are not joined, so that one can tell where one is.
+    app.keys("f6 right right");
+    assert_eq!(tab(&mut app), Tab::Layout);
+    app.keys("right right");
+    assert_eq!(tab(&mut app), Tab::View);
+    app.keys("left left left");
+    assert_eq!(tab(&mut app), Tab::Home);
+    // Down to the first control that can be pressed, and along the others.
+    app.keys("down right");
+    app.press("enter");
+    assert_eq!(app.cx.read_from_clipboard().and_then(|c| c.text()), None, "that was Paste");
+    app.keys("f6 down right right");
+    app.press("enter");
+    app.cx.run_until_parked();
+    assert_eq!(app.text(), "", "that was Cut");
+    // All the tabs together are one stop on the way.
+    app.typed("Ebb");
+    app.keys("f6 tab tab");
+    app.press("enter");
+    app.cx.run_until_parked();
+    assert_eq!(app.text(), "EbbTide", "that was Paste");
+    // And back up to the tab.
+    app.keys("f6 down right up right");
+    assert_eq!(tab(&mut app), Tab::Insert);
+    // The arrows stay on the ribbon: at its end there is Select All, and at its start Undo.
+    app.keys("left down");
+    let many = |key: &str| [key; 60].join(" ");
+    app.keys(&many("right"));
+    app.press("enter");
+    app.cx.run_until_parked();
+    assert_eq!(app.chosen(), "EbbTide");
+    app.keys("f6 down");
+    app.keys(&many("left"));
+    app.press("enter");
+    app.cx.run_until_parked();
+    assert_eq!(app.text(), "Ebb");
 }

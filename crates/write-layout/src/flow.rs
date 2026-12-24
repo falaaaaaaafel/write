@@ -1821,12 +1821,13 @@ impl<'a> Flow<'a> {
         let Some((g, part)) = pick.as_ref().or(scene.separators[0].as_ref()) else {
             let border = Border { style: Default::default(), width: 0.5, space: 0.0, color: None };
             let line = y + SEPARATOR / 2.0;
-            out.push(Placed { area: Area::Note, what: What::Rule { from: (x, line), to: (x + 144.0, line), border } });
+            let area = Area::Separator;
+            out.push(Placed { area, what: What::Rule { from: (x, line), to: (x + 144.0, line), border } });
             return;
         };
         let at = Setting { part, cell: None, own_mark: None, values, ink: None, grid: None, modern: true };
         let s = self.e.stack(&g.kids, w, &at);
-        self.stack_items(&s, 0..s.atoms.len(), x, y, Area::Note, out);
+        self.stack_items(&s, 0..s.atoms.len(), x, y, Area::Separator, out);
     }
 }
 

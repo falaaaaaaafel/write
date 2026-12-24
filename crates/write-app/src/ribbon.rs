@@ -1,6 +1,7 @@
 //! The tabs of the ribbon and what is on them.
 use crate::{
     act::{Act, After},
+    keytips::{Part, part},
     kit::{big, group, icon, island, press, shelf, strong, tipped, toggle},
     spread::Zoom,
     theme::{floating, theme},
@@ -24,13 +25,17 @@ impl Shell {
         let strip = div()
             .id("ribbon")
             .role(Role::Toolbar)
+            .aria_label("Commands")
+            .key_context("Ribbon")
             .px(px(12.0))
             .pt(px(5.0))
             .pb(px(13.0))
             .flex()
             .overflow_x_scroll()
             .track_scroll(&self.strip)
-            .child(content);
+            .child(part(Some(Part::Ribbon)))
+            .child(content)
+            .child(part(None));
         // Whether there is more of it is known only once everything has its place.
         let me = cx.entity();
         let look = canvas(

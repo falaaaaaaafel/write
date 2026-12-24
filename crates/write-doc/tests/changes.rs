@@ -228,9 +228,9 @@ fn a_list_begins_again_at_a_number() {
 fn a_palette_from_the_theme_or_without_one() {
     let d = document();
     let plain = d.snapshot().theme.palette();
-    assert_eq!((plain.len(), plain[0][0].rgb), (10, Rgb(255, 255, 255)));
+    assert_eq!((plain.len(), plain[0][0].1.rgb), (10, Rgb(255, 255, 255)));
     assert_eq!(
-        run("Normal", "", &[Color(Some(plain[1][1]))]),
+        run("Normal", "", &[Color(Some(plain[1][1].1))]),
         "<w:color w:val=\"808080\"/>".replace("808080", "7F7F7F")
     );
     let mut p = Package::read(&d.save().unwrap()).unwrap();
@@ -253,11 +253,24 @@ fn a_palette_from_the_theme_or_without_one() {
     p.add_rel("word/document.xml", "theme", &part, false).unwrap();
     let d = Document::open(&p.write().unwrap()).unwrap();
     let themed = d.snapshot().theme.palette();
+    // The names are those of Word.
+    let names = [(0, 1), (1, 1), (4, 0), (4, 1), (4, 5), (9, 4)].map(|(i, k): (usize, usize)| themed[i][k].0.clone());
+    assert_eq!(
+        names,
+        [
+            "Background 1, Darker 5%",
+            "Text 1, Lighter 50%",
+            "Accent 1",
+            "Accent 1, Lighter 80%",
+            "Accent 1, Darker 50%",
+            "Accent 6, Darker 25%"
+        ]
+    );
     let f = Formats::new(d.snapshot());
-    let xml = f.change_run("Normal", None, &Props::default(), &Color(Some(themed[4][3])));
+    let xml = f.change_run("Normal", None, &Props::default(), &Color(Some(themed[4][3].1)));
     // Word writes 8EAADB for this one; its rounding differs by one step.
     assert_eq!(say(&xml), "<w:color w:val=\"8FAADC\" w:themeColor=\"accent1\" w:themeTint=\"99\"/>");
-    assert_eq!(f.run("Normal", None, &xml).color, Some(themed[4][3].rgb));
+    assert_eq!(f.run("Normal", None, &xml).color, Some(themed[4][3].1.rgb));
 }
 
 #[test]

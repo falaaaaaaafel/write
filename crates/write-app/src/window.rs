@@ -7,6 +7,7 @@ use crate::{
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
     home::{Home, style_name},
+    keytips::{Controls, Does, KeyTips, Part, listing, part, tab_key},
     kit::{FONT, Hushed, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped, zoom_slider},
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
@@ -19,15 +20,15 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity,
-    FocusHandle, Focusable, HitboxBehavior, Hsla, MouseButton, Pixels, Point, Render, ResizeEdge, Role, ScrollHandle,
-    SharedString, Size, Stateful, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
+    FocusHandle, Focusable, HitboxBehavior, Hsla, ModifiersChangedEvent, MouseButton, Pixels, Point, Render,
+    ResizeEdge, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use std::path::PathBuf;
 use write_session::{Session, recent::Recent};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Tab {
+pub enum Tab {
     File,
     Home,
     Insert,
@@ -52,7 +53,7 @@ const TABS: [(Tab, &str); 7] = [
 pub struct Shell {
     pub(crate) focus: FocusHandle,
     pub(crate) tab: Tab,
-    tabs: [FocusHandle; TABS.len()],
+    pub(crate) tabs: [FocusHandle; TABS.len()],
     /// The last of the tabs that are always there, to go back to when another one goes.
     back: Tab,
     /// Whether a header is being written, and whether a picture is selected.
@@ -69,6 +70,9 @@ pub struct Shell {
     pub(crate) problem: Option<SharedString>,
     pub(crate) question: Option<Question>,
     pub(crate) menu: Option<Menu>,
+    pub(crate) tips: Option<KeyTips>,
+    /// Whether Alt went down, and nothing else was done since.
+    alt: bool,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     /// The colours that the ground of the window had and has, and how often it changed.
     section: (usize, usize, usize),
@@ -114,6 +118,16 @@ pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<Win
 
 impl Shell {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Whatever Alt leads to in another window, this one has nothing to do with it.
+        cx.observe_window_activation(w, |me, w, cx| {
+            if !w.is_window_active() {
+                (me.alt, me.tips) = (false, None);
+                cx.notify();
+            }
+        })
+        .detach();
+        let id = w.window_handle().window_id();
+        cx.on_release(move |_, cx| Controls::forget(id, cx)).detach();
         Shell {
             home: Home::new(w, cx),
             boxes: Boxes::new(w, cx),
@@ -133,6 +147,8 @@ impl Shell {
             problem: None,
             question: None,
             menu: None,
+            tips: None,
+            alt: false,
             dialog: None,
             section: (0, 0, 0),
             saving: None,
@@ -148,6 +164,24 @@ impl Shell {
     /// The desk, for tests.
     pub fn desk(&self) -> Option<&Entity<Desk>> {
         self.desk.as_ref().map(|d| &d.0)
+    }
+
+    /// The tab that is open.
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub(crate) fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == Tab::File {
+            self.recent.refresh();
+        }
+        cx.notify();
+    }
+
+    /// Whether something lies over the window that has to go first.
+    pub(crate) fn covered(&self) -> bool {
+        self.question.is_some() || self.dialog.is_some() || self.menu.is_some()
     }
 
     /// What went wrong last, as shown to the user.
@@ -210,6 +244,15 @@ impl Shell {
         if self.opening.is_some() && !ways_out {
             return;
         }
+        let alt = std::mem::take(&mut self.alt);
+        if *act == Act::KeyTips(true) && !alt {
+            return;
+        }
+        let tips = self.tips.take();
+        if let Some(t) = tips.as_ref().filter(|_| *act == Act::Escape) {
+            // Back to the tabs from what is on one of them, and out from there.
+            return if t.deep() { self.show_tips(w, cx) } else { self.leave(w, cx) };
+        }
         let menu = self.menu.take();
         let open = menu.as_ref().and_then(|m| m.of);
         self.remember(act);
@@ -247,7 +290,22 @@ impl Shell {
                 w.focus_prev(cx);
                 return self.follow_focus(w, cx);
             }
-            Act::FocusRibbon => return self.tabs[self.tab as usize].focus(w, cx),
+            Act::Along(on) => {
+                let was = w.focused(cx);
+                if *on {
+                    w.focus_next(cx)
+                } else {
+                    w.focus_prev(cx)
+                };
+                let inside = w.context_stack().iter().any(|c| c.contains("Ribbon"));
+                if let Some(f) = was.filter(|_| !inside) {
+                    f.focus(w, cx);
+                }
+                return self.follow_focus(w, cx);
+            }
+            Act::KeyTips(_) if tips.is_none() => return self.show_tips(w, cx),
+            Act::TabBeside(on) => return self.tab_beside(*on, w, cx),
+            Act::ToTab => return self.tabs[self.tab as usize].focus(w, cx),
             Act::FocusPart => return self.next_part(w, cx),
             Act::New => self.another(None, cx),
             Act::Open => self.ask_for_file(w, cx),
@@ -289,6 +347,20 @@ impl Shell {
         cx.notify();
     }
 
+    fn show_tips(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.tabs[self.tab as usize].focus(w, cx);
+        self.tips = Some(KeyTips::on_tabs());
+        cx.notify();
+    }
+
+    fn tab_beside(&mut self, on: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let there: Vec<_> = TABS.into_iter().map(|t| t.0).filter(|t| self.offers(*t)).collect();
+        let now = there.iter().position(|t| *t == self.tab).unwrap_or(0);
+        let next = if on { (now + 1).min(there.len() - 1) } else { now.saturating_sub(1) };
+        self.show_tab(there[next], cx);
+        self.tabs[there[next] as usize].focus(w, cx);
+    }
+
     /// Leads the focus from one part of the window to the next.
     fn next_part(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let parts = self.desk.as_ref().map(|(d, n)| (d.focus_handle(cx), n.focus_handle(cx)));
@@ -300,15 +372,19 @@ impl Shell {
     }
 
     /// Scrolls the ribbon to the control that has the focus.
-    fn follow_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn follow_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = place_of_focus(w, cx) else { return };
-        let (view, now) = (self.strip.bounds(), self.strip.offset());
+        let view = self.strip.bounds();
         if view.top() <= at.top() && at.bottom() <= view.bottom() {
-            let room = px(40.0);
-            let by = (view.right() - room - at.right()).min(px(0.0)) + (view.left() + room - at.left()).max(px(0.0));
-            self.scroll_ribbon(by, cx);
-            debug_assert_eq!(now.y, px(0.0));
+            self.scroll_to(at, cx);
         }
+    }
+
+    /// Scrolls the ribbon so far that a place on it is in sight, with some room beside it.
+    pub(crate) fn scroll_to(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let (view, room) = (self.strip.bounds(), px(40.0));
+        let by = (view.right() - room - at.right()).min(px(0.0)) + (view.left() + room - at.left()).max(px(0.0));
+        self.scroll_ribbon(by, cx);
     }
 
     pub(crate) fn scroll_ribbon(&mut self, by: Pixels, cx: &mut Context<Self>) {
@@ -451,8 +527,9 @@ impl Shell {
                 .role(Role::Tab)
                 .aria_label(name)
                 .aria_selected(on)
+                .aria_keyshortcuts(tab_key(name))
                 .debug_selector(|| format!("{name} tab"))
-                .track_focus(&self.tabs[tab as usize].clone().tab_stop(true))
+                .track_focus(&self.tabs[tab as usize].clone().tab_stop(on))
                 .px(px(18.0))
                 .py(px(6.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
@@ -462,12 +539,9 @@ impl Shell {
                     cx.stop_propagation();
                 })
                 .on_click(cx.listener(move |me, _, _, cx| {
-                    me.tab = tab;
-                    if tab == Tab::File {
-                        me.recent.refresh();
-                    }
-                    cx.notify();
+                    me.show_tab(tab, cx);
                 }))
+                .child(listing(format!("{name} tab"), Does::Show(tab)))
                 .child(name)
         };
         let control = |name: &'static str, image: &'static str, close: bool, f: fn(&mut Window, &mut App)| {
@@ -513,7 +587,7 @@ impl Shell {
         let there: Vec<_> = TABS.into_iter().filter(|(t, _)| self.offers(*t)).collect();
         let on = there.iter().position(|(t, _)| *t == self.tab);
         let parts = there.into_iter().map(|(t, name)| tab(t, name, cx)).collect();
-        let tabs = segments("tabs", on, parts, w, cx).role(Role::TabList);
+        let tabs = segments("tabs", on, parts, w, cx).role(Role::TabList).key_context("Tabs");
         div()
             .id("title-bar")
             .relative()
@@ -529,6 +603,7 @@ impl Shell {
                     if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }
                 },
             )
+            .child(part(Some(Part::Top)))
             .child(
                 div()
                     .flex_1()
@@ -540,6 +615,7 @@ impl Shell {
                     .child(island(18.0).child(bare("floppy-disk", t.blue, "Save", save, self.desk.is_some()))),
             )
             .child(tabs)
+            .child(part(None))
             .child(
                 div()
                     .flex_1()
@@ -797,7 +873,17 @@ impl Render for Shell {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::run))
-            .capture_any_mouse_down(cx.listener(|me, _, w, cx| me.settle_boxes(w, cx)))
+            .on_key_down(cx.listener(Self::on_letter))
+            .on_modifiers_changed(cx.listener(|me, e: &ModifiersChangedEvent, _, _| {
+                me.alt = e.modifiers.alt && e.modifiers.number_of_modifiers() == 1;
+            }))
+            .capture_any_mouse_down(cx.listener(|me, _, w, cx| {
+                me.alt = false;
+                if me.tips.take().is_some() {
+                    cx.notify();
+                }
+                me.settle_boxes(w, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -812,6 +898,7 @@ impl Render for Shell {
             .child(self.ribbon(window, cx))
             .children(self.banners(cx))
             .child(work)
+            .children(self.tips.as_ref().map(|t| t.show(self.strip.clone())))
             .children(menu)
             .children(dialog)
             .children(self.question.as_ref().map(|q| q.show(rounded(div().id("veil"), window))));

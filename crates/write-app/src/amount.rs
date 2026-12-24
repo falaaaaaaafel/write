@@ -1,6 +1,7 @@
 //! A box for a number with its unit, such as “1.27 cm”.
 use crate::{
     field::{Field, Typed},
+    keytips::{Does, listing},
     kit::{boxed, icon},
     theme::theme,
 };
@@ -217,8 +218,12 @@ impl Render for Amount {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         let arrow = |up: bool, cx: &mut Context<Self>| {
+            let name: SharedString =
+                format!("{} {}", self.field.read(cx).name(), if up { "up" } else { "down" }).into();
             div()
                 .id(if up { "more" } else { "less" })
+                .debug_selector(|| name.to_string())
+                .relative()
                 .w(px(20.0))
                 .h(px(13.0))
                 .flex()
@@ -233,6 +238,7 @@ impl Render for Amount {
                 })
                 .on_click(cx.listener(move |a, _, _, cx| a.step(up, cx)))
                 .child(icon(if up { "caret-up" } else { "caret-down" }, 9.0, t.quiet))
+                .child(listing(name, Does::Nothing))
         };
         boxed(self.focus_handle(cx).is_focused(w))
             .pr(px(6.0))

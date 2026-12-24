@@ -238,8 +238,8 @@ impl Render for StyleForm {
                 .on_click(cx.listener(move |f, _, w, cx| f.press(&what.change(!on), w, cx)))
                 .child(icon(image, 18.0, if on { t.accent } else { t.text }))
         });
-        let ink = |i: usize, paint: Option<Paint>, cx: &mut Context<Self>| {
-            let name: SharedString = paint.map_or("Automatic".into(), |p| hex(p.rgb).into());
+        let ink = |i: usize, paint: Option<(String, Paint)>, cx: &mut Context<Self>| {
+            let (name, paint) = paint.map_or(("Automatic".into(), None), |(n, p)| (SharedString::from(n), Some(p)));
             let (label, on) = (name.clone(), letters.color == paint.map(|p| p.rgb));
             div()
                 .id(("ink", i))
@@ -269,7 +269,7 @@ impl Render for StyleForm {
                 })
         };
         let inks: Vec<_> = std::iter::once(None)
-            .chain(palette.iter().map(|c| Some(c[0])))
+            .chain(palette.iter().map(|c| Some(c[0].clone())))
             .enumerate()
             .map(|(i, p)| ink(i, p, cx))
             .collect();

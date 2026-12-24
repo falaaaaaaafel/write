@@ -49,6 +49,8 @@ pub enum Area {
     Note,
     /// Text inside a shape.
     Shape,
+    /// The line above footnotes. It is a paragraph, but nobody writes in it on a page.
+    Separator,
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +189,13 @@ impl Layout {
         self.index.get(&id).and_then(|v| v.first()).map(|(p, _)| *p)
     }
 
-    /// A paragraph as it is laid out, unless it does not show.
+    /// A paragraph as it is laid out, unless it does not show. One that shows more than once can differ,
+    /// as a header does with the page number in it: it counts as it is on the page `near`.
+    pub fn shown_near(&self, id: NodeId, near: usize) -> Option<&Arc<ParaBox>> {
+        self.places(id, near).first().map(|p| self.text(*p).0)
+    }
+
+    /// A paragraph as it is laid out where it shows first, unless it does not show.
     pub fn shown(&self, id: NodeId) -> Option<&Arc<ParaBox>> {
         self.index.get(&id)?.first().map(|p| self.text(*p).0)
     }

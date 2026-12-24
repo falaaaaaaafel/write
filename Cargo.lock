@@ -7197,6 +7197,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "log",
+ "serde_json",
  "skrifa 0.50.0",
  "unicode-segmentation",
  "write-doc",

@@ -40,7 +40,7 @@ struct Stop {
 
 /// The places in a paragraph where the caret can stand: between two characters as a reader sees
 /// them, and not inside what does not show, such as the code of a field.
-struct Stops(Vec<Stop>);
+pub(crate) struct Stops(Vec<Stop>);
 
 impl Stops {
     fn new(p: &Para, shown: &ParaBox) -> Stops {
@@ -94,7 +94,7 @@ impl Stops {
         self.0.partition_point(|s| s.from <= at).saturating_sub(1)
     }
     /// The place for the caret that comes down to `at`.
-    fn snap(&self, at: usize) -> usize {
+    pub(crate) fn snap(&self, at: usize) -> usize {
         self.0[self.index(at)].at
     }
     fn before(&self, at: usize) -> Option<usize> {
@@ -103,22 +103,26 @@ impl Stops {
     fn after(&self, at: usize) -> Option<usize> {
         self.0.get(self.index(at) + 1).map(|s| s.at)
     }
-    fn first(&self) -> usize {
+    pub(crate) fn first(&self) -> usize {
         self.0[0].at
     }
-    fn last(&self) -> usize {
+    pub(crate) fn last(&self) -> usize {
         self.0[self.0.len() - 1].at
     }
 }
 
 /// A paragraph with what is needed to move around in it.
-struct Around {
-    para: Arc<Para>,
-    shown: Arc<ParaBox>,
-    stops: Stops,
+pub(crate) struct Around {
+    pub para: Arc<Para>,
+    pub shown: Arc<ParaBox>,
+    pub stops: Stops,
 }
 
 impl Around {
+    pub(crate) fn new(para: Arc<Para>, shown: Arc<ParaBox>) -> Around {
+        let stops = Stops::new(&para, &shown);
+        Around { para, shown, stops }
+    }
     fn at(&self, at: usize) -> Pos {
         Pos { para: self.para.id, at }
     }
@@ -144,7 +148,7 @@ impl Around {
     }
 
     /// Splits the text into words with the space around them, or into sentences.
-    fn pieces(&self, unit: Unit) -> Vec<(Range<usize>, bool)> {
+    pub(crate) fn pieces(&self, unit: Unit) -> Vec<(Range<usize>, bool)> {
         let (text, places) = self.text();
         let end = self.stops.last();
         let mut out: Vec<(Range<usize>, bool)> = Vec::new();
@@ -183,6 +187,12 @@ impl Session {
     /// Whether something is selected.
     pub fn any_selected(&self) -> bool {
         !self.selection.is_caret()
+    }
+
+    /// Whether the caret is at the end of a full line and not at the start of the next, which is the
+    /// same place in the text.
+    pub fn ends_line(&self) -> bool {
+        self.at_end
     }
 
     pub fn caret(&self) -> Option<Caret> {
@@ -236,11 +246,9 @@ impl Session {
         Vec::new()
     }
 
-    fn around(&self, id: NodeId) -> Option<Around> {
+    pub(crate) fn around(&self, id: NodeId) -> Option<Around> {
         let para = self.snapshot().para(id)?.clone();
-        let shown = self.layout.shown(id)?.clone();
-        let stops = Stops::new(&para, &shown);
-        Some(Around { para, shown, stops })
+        Some(Around::new(para, self.layout.shown_near(id, self.near)?.clone()))
     }
 
     /// The next paragraph that shows, or the one before.
@@ -440,9 +448,14 @@ impl Session {
 
     /// Selects from `anchor` to `head`, or as near to them as the caret can stand.
     pub fn select(&mut self, anchor: Pos, head: Pos) {
+        self.select_to(anchor, head, false);
+    }
+
+    /// The same, and with `at_end` the caret is at the end of a full line there.
+    pub fn select_to(&mut self, anchor: Pos, head: Pos, at_end: bool) {
         self.doc.break_typing();
         let (anchor, head) = (self.snap(anchor), self.snap(head));
-        self.stand(anchor, head, false);
+        self.stand(anchor, head, at_end);
     }
 
     pub fn select_all(&mut self) {

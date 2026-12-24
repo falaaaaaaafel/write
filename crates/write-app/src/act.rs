@@ -156,9 +156,16 @@ pub enum Act {
     /// Leads through the controls of the window.
     FocusNext,
     FocusPrevious,
+    /// To the next control of the ribbon or the one before, and not out of it.
+    Along(bool),
     /// To the row below in a menu, or above.
     FocusRow(bool),
-    FocusRibbon,
+    /// Shows the letters that press the controls of the ribbon. With the flag it is Alt that asks,
+    /// which counts only when nothing else was done while it was held down.
+    KeyTips(bool),
+    /// To the tab after the one that is open, or before it, and up to it from the ribbon.
+    TabBeside(bool),
+    ToTab,
     /// From the text to the ribbon, to the list of pages, and back to the text.
     FocusPart,
     /// Leaves a menu, a question or the ribbon.
@@ -179,6 +186,8 @@ pub struct Put(pub Act);
 type Place = Option<&'static str>;
 const DESK: Place = Some("Desk");
 const LIST: Place = Some("List");
+const TABS: Place = Some("Tabs");
+const RIBBON: Place = Some("Ribbon");
 /// Wherever text is written, on a page or in a box.
 const TEXT: Place = Some("Desk and Field");
 
@@ -219,12 +228,19 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("tab", FocusNext, None),
         ("shift-tab", FocusPrevious, None),
         ("f6", FocusPart, None),
-        ("f10", FocusRibbon, None),
+        ("alt", KeyTips(true), None),
+        ("f10", KeyTips(false), None),
         ("escape", Escape, None),
         ("down", FocusRow(true), LIST),
         ("up", FocusRow(false), LIST),
         ("right", FocusNext, LIST),
         ("left", FocusPrevious, LIST),
+        ("right", TabBeside(true), TABS),
+        ("left", TabBeside(false), TABS),
+        ("down", FocusNext, TABS),
+        ("right", Along(true), RIBBON),
+        ("left", Along(false), RIBBON),
+        ("up", ToTab, RIBBON),
         ("shift-f10", Menu, DESK),
         ("menu", Menu, DESK),
         ("enter", Enter, TEXT),

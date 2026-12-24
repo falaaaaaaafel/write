@@ -3,6 +3,7 @@ use crate::{
     act::{Act, Do, Drop, key_name},
     assets::has_icon,
     home::{Spots, spotted},
+    keytips::{Does, listing},
     motion::{SPRING, Slide},
     theme::{between, floating, knob, raised, theme, tile_ground},
 };
@@ -137,6 +138,7 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, 
     // The lower edge, so that the tip never covers what it is about.
     let (place, below) = (Rc::new(Cell::new(Bounds::default())), px(8.));
     let selector = name.clone();
+    let list = listing(name.clone(), if on { Does::Act(act.clone()) } else { Does::Nothing });
     let button = div()
         .id(id)
         .role(Role::Button)
@@ -145,6 +147,7 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, 
         .when_some(key_name(&act), |d, k| d.aria_keyshortcuts(k))
         .border_1()
         .border_color(gpui::transparent_black())
+        .child(list)
         // Pressing a button must not take the caret away from the text.
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
             w.prevent_default();
@@ -182,7 +185,8 @@ pub fn opener(image: &'static str, tone: Hsla, name: &'static str, of: Drop, spo
 
 /// A switch in the ribbon.
 pub fn flag(name: &'static str, on: bool, act: Act) -> Stateful<Div> {
-    switch(name, Some(on)).on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
+    let list = listing(name, Does::Act(act.clone()));
+    switch(name, Some(on)).child(list).on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
 }
 
 /// A small button: a picture next to its name.

@@ -558,9 +558,19 @@ impl ParaBox {
 
     /// The line that shows the caret before character `at`. At the end of a wrapped line the caret
     /// goes to the start of the next one, unless `end` asks for the line that was left.
+    ///
+    /// What does not show between two lines, such as the beginning of a link, goes with the next one.
     pub fn line_of(&self, at: u32, end: bool) -> usize {
         let n = self.lines.partition_point(|l| l.chars.start <= at).saturating_sub(1);
-        if end && n > 0 && self.lines[n].chars.start == at && self.lines[n - 1].force.is_none() { n - 1 } else { n }
+        let next = n + usize::from(self.lines.get(n + 1).is_some_and(|l| at >= self.shown_before(l)));
+        let Some(l) = self.lines.get(next).filter(|_| end && next > 0) else { return next };
+        if at <= l.chars.start && self.lines[next - 1].force.is_none() { next - 1 } else { next }
+    }
+
+    /// Where the text ends that shows before a line.
+    fn shown_before(&self, l: &Line) -> u32 {
+        let before = self.shaped.clusters[self.shaped.label.min(l.from)..l.from].iter().rfind(|c| c.len > 0);
+        before.map_or(0, |c| c.at + u32::from(c.len))
     }
 
     /// Calls `f` with every cluster of an item, in reading order, and its left and right edge.
@@ -611,14 +621,18 @@ impl ParaBox {
                 }
             });
         }
-        let start = l.pieces.first().map_or(0.0, |p| if self.format.bidi { p.x + p.width } else { p.x });
-        found.or(best.map(|b| b.1)).or(end.map(|e| e.1)).unwrap_or(start + self.label_width(l))
+        found.or(best.map(|b| b.1)).or(end.map(|e| e.1)).unwrap_or_else(|| match (self.label(line), self.format.bidi) {
+            (Some((left, _)), true) => left,
+            (Some((_, right)), false) => right,
+            (None, bidi) => l.pieces.first().map_or(0.0, |p| if bidi { p.x + p.width } else { p.x }),
+        })
     }
 
-    /// Width of the list label and what follows it, when the line starts with one.
-    fn label_width(&self, l: &Line) -> f32 {
-        let items = l.pieces.iter().flat_map(|p| &p.items);
-        items.filter(|i| i.clusters.start < self.shaped.label).map(|i| i.width).sum()
+    /// From where to where the list label is with what follows it, when the line has one.
+    pub fn label(&self, line: usize) -> Option<(f32, f32)> {
+        let items = self.lines[line].pieces.iter().flat_map(|p| &p.items);
+        let own = items.filter(|i| i.clusters.start < self.shaped.label);
+        own.map(|i| (i.x, i.x + i.width)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     /// The character boundary on `line` nearest to `x`, and whether it is the end of the line.

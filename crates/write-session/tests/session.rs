@@ -911,3 +911,33 @@ fn a_name_for_a_new_file() {
     assert_eq!(s.file_name(), write_session::session_name(&file));
     std::fs::remove_file(file).unwrap();
 }
+
+/// A link or a page number that begins a wrapped line does not hold the caret back: where a reader
+/// sees the line begin, the caret is on that line, and at the end of the line above it stays there.
+#[test]
+fn lines_that_begin_with_a_link() {
+    let words = "tide ".repeat(18);
+    let run = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let link = format!("<w:hyperlink w:anchor=\"a\">{}</w:hyperlink>", run(&format!("{}ebb", "x".repeat(60))));
+    for (before, after) in [(link.clone(), run(" end")), (run(&"y".repeat(60)), link)] {
+        let mut s = open(&format!("<w:p>{}{before} {after}</w:p>", run(&words)));
+        let id = s.snapshot().body().paras()[0].id;
+        let tops: Vec<f32> = s.layout().lines(id, 0).iter().map(|l| l.top).collect();
+        assert!(tops.len() > 1);
+        s.go(Motion::Start, false);
+        for top in &tops {
+            assert_eq!(s.caret().unwrap().top, *top);
+            s.go(Motion::LineEnd, false);
+            let end = s.caret().unwrap();
+            assert_eq!(end.top, *top);
+            s.go(Motion::LineStart, false);
+            let start = s.caret().unwrap();
+            assert!(start.top == *top && start.x < end.x, "{start:?} {end:?}");
+            s.go(Motion::Down, false);
+        }
+        for top in tops.iter().rev() {
+            assert_eq!(s.caret().unwrap().top, *top);
+            s.go(Motion::Up, false);
+        }
+    }
+}
