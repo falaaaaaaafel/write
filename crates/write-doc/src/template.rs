@@ -1,5 +1,9 @@
 //! The package behind File > New: plain styles that Word and Write show the same way.
-use crate::{Result, package::Package, xml::namespace};
+use crate::{
+    Result,
+    package::Package,
+    xml::{El, namespace, parse_fragment},
+};
 
 const TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
 
@@ -55,13 +59,19 @@ pub fn blank(paper: Paper) -> Result<Package> {
         "styles",
         "styles",
         "word/document.xml",
-        format!("{head}<w:styles{w}>{}</w:styles>", styles()),
+        format!("{head}<w:styles{w}>{}</w:styles>", sheet()),
     )?;
     part("word/settings.xml", "settings", "settings", "word/document.xml", settings)?;
     Ok(p)
 }
 
-fn styles() -> String {
+/// The styles of an empty document, one by one.
+pub fn styles() -> Vec<El> {
+    let all = parse_fragment(&format!("<x>{}</x>", sheet())).expect("the built-in styles are valid");
+    all.els().cloned().collect()
+}
+
+fn sheet() -> String {
     let mut s = String::from(
         "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/>\
          <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/><w:lang w:val=\"en-US\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/></w:rPr></w:rPrDefault>\
@@ -74,10 +84,13 @@ fn styles() -> String {
     );
     let mut para = |id: &str, name: &str, order: u32, next: &str, ppr: &str, rpr: &str| {
         let next = if next.is_empty() { String::new() } else { format!("<w:next w:val=\"{next}\"/>") };
+        // The last ones are for places of their own and not for the gallery.
+        let quick = if order < 99 { "<w:qFormat/>" } else { "" };
         s.push_str(&format!(
-            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/>{next}<w:uiPriority w:val=\"{order}\"/><w:qFormat/><w:pPr>{ppr}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>"
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/>{next}<w:uiPriority w:val=\"{order}\"/>{quick}<w:pPr>{ppr}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>"
         ));
     };
+    para("NoSpacing", "No Spacing", 1, "", "<w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>", "");
     for (n, (size, before, color, more)) in [
         (36, 360, "1F3FA8", ""),
         (28, 240, "1F3FA8", ""),
@@ -153,8 +166,9 @@ fn styles() -> String {
         "",
     );
     let mut chr = |id: &str, name: &str, order: u32, rpr: &str| {
+        let quick = if order < 99 { "<w:qFormat/>" } else { "" };
         s.push_str(&format!(
-            "<w:style w:type=\"character\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"DefaultParagraphFont\"/><w:uiPriority w:val=\"{order}\"/><w:qFormat/><w:rPr>{rpr}</w:rPr></w:style>"
+            "<w:style w:type=\"character\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"DefaultParagraphFont\"/><w:uiPriority w:val=\"{order}\"/>{quick}<w:rPr>{rpr}</w:rPr></w:style>"
         ));
     };
     chr("Strong", "Strong", 22, "<w:b/><w:bCs/>");

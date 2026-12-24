@@ -786,6 +786,7 @@ impl<'a> Flow<'a> {
             para: p.para.clone(),
             shaped: p.shaped.clone(),
             format: p.format.clone(),
+            cell: p.cell.clone(),
             lines,
             width: w,
             height,

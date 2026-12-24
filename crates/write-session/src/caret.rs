@@ -286,9 +286,13 @@ impl Session {
 
     /// Selects from `anchor` to `head`.
     pub(crate) fn stand(&mut self, anchor: Pos, head: Pos, at_end: bool) {
+        // With nothing to see between them, nothing is selected.
+        let same = anchor != head && anchor.para == head.para && self.snap(anchor) == self.snap(head);
+        let anchor = if same { head } else { anchor };
         self.selection = Selection { anchor, head };
         self.at_end = at_end;
         self.goal = None;
+        self.pending = None;
     }
 
     /// Where a motion leads from the caret, and whether it is at the end of a wrapped line there.
@@ -469,6 +473,13 @@ impl Session {
                 (start, next.map_or(Pos { at: a.para.len(), ..start }, |n| Pos { para: n.id, at: 0 }))
             }
         }
+    }
+
+    /// The word that the caret is in the middle of.
+    pub(crate) fn word_around(&self) -> Option<Range<usize>> {
+        let head = self.selection.head;
+        let words = self.around(head.para)?.pieces(Unit::Word);
+        words.into_iter().find(|(r, space)| !space && r.start < head.at && head.at < r.end).map(|w| w.0)
     }
 
     /// Whether two paragraphs that follow each other are in the same cell, or both in the text.

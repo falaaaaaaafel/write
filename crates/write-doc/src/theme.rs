@@ -1,5 +1,9 @@
 //! Fonts and colours that a document takes from its theme.
-use crate::{format::Rgb, package::Package, xml::parse_part};
+use crate::{
+    format::Rgb,
+    package::Package,
+    xml::{El, parse_part},
+};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +61,95 @@ impl Theme {
             (_, Some(s)) => with_lightness(base, |l| l * s),
             _ => base,
         })
+    }
+}
+
+/// A colour to give to something, which may follow the theme of the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Paint {
+    pub rgb: Rgb,
+    theme: Option<(&'static str, Option<Mix>)>,
+}
+
+/// How far a theme colour is mixed with white or black, out of 255. Less is further.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Mix {
+    White(u8),
+    Black(u8),
+}
+
+impl Paint {
+    pub fn plain(rgb: Rgb) -> Paint {
+        Paint { rgb, theme: None }
+    }
+    /// The colour as an element, with its value under `attr`.
+    pub(crate) fn element(&self, name: &str, attr: &str) -> El {
+        let e = El::new(name).with(attr, format!("{:02X}{:02X}{:02X}", self.rgb.0, self.rgb.1, self.rgb.2));
+        let Some((theme, mix)) = self.theme else { return e };
+        let e = e.with("w:themeColor", theme);
+        match mix {
+            Some(Mix::White(n)) => e.with("w:themeTint", format!("{n:02X}")),
+            Some(Mix::Black(n)) => e.with("w:themeShade", format!("{n:02X}")),
+            None => e,
+        }
+    }
+}
+
+/// The colours of a document without a theme.
+const PLAIN: [Rgb; 10] = [
+    Rgb(0xFF, 0xFF, 0xFF),
+    Rgb(0x00, 0x00, 0x00),
+    Rgb(0xE8, 0xEC, 0xF6),
+    Rgb(0x1B, 0x2A, 0x52),
+    Rgb(0x1F, 0x3F, 0xA8),
+    Rgb(0x0B, 0x7A, 0xA6),
+    Rgb(0x0C, 0x7A, 0x5B),
+    Rgb(0xC9, 0x6A, 0x0A),
+    Rgb(0xC8, 0x1E, 0x4D),
+    Rgb(0x6A, 0x3F, 0xBF),
+];
+
+impl Theme {
+    /// Colours to choose from: ten columns, each with the colour itself and five lighter or darker
+    /// ones. Those of the theme change with it.
+    pub fn palette(&self) -> Vec<[Paint; 6]> {
+        const NAMES: [&str; 10] = [
+            "background1",
+            "text1",
+            "background2",
+            "text2",
+            "accent1",
+            "accent2",
+            "accent3",
+            "accent4",
+            "accent5",
+            "accent6",
+        ];
+        let own: Option<Vec<Rgb>> = NAMES.iter().map(|n| self.color(n, None, None)).collect();
+        let colors = own.clone().unwrap_or(PLAIN.to_vec());
+        let column = |(name, base): (&'static str, Rgb)| {
+            use Mix::{Black, White};
+            let (max, min) = (base.0.max(base.1).max(base.2), base.0.min(base.1).min(base.2));
+            let light = (f32::from(max) + f32::from(min)) / 510.0;
+            let mixes = match light {
+                l if l > 0.99 => [0xF2, 0xD9, 0xBF, 0xA6, 0x80].map(Black),
+                l if l < 0.01 => [0x80, 0xA6, 0xBF, 0xD9, 0xF2].map(White),
+                l if l >= 0.8 => [0xE6, 0xBF, 0x80, 0x40, 0x1A].map(Black),
+                l if l <= 0.2 => [0x1A, 0x40, 0x80, 0xBF, 0xE6].map(White),
+                _ => [White(0x33), White(0x66), White(0x99), Black(0xBF), Black(0x80)],
+            };
+            let all: [Option<Mix>; 6] = std::array::from_fn(|i| i.checked_sub(1).map(|i| mixes[i]));
+            all.map(|mix| {
+                let part = |n: u8| f32::from(n) / 255.0;
+                let rgb = match mix {
+                    None => base,
+                    Some(White(n)) => with_lightness(base, |l| l * part(n) + 1.0 - part(n)),
+                    Some(Black(n)) => with_lightness(base, |l| l * part(n)),
+                };
+                Paint { rgb, theme: own.is_some().then_some((name, mix)) }
+            })
+        };
+        NAMES.into_iter().zip(colors).map(column).collect()
     }
 }
 

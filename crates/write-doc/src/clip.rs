@@ -2,6 +2,7 @@
 use crate::{
     Document, Editor, Pos, Result, Selection, Snapshot,
     edit::deletable,
+    lists::free_number,
     model::*,
     package::Package,
     store::{self, Item},
@@ -250,11 +251,6 @@ struct Graft<'a, 'b> {
     taken: HashSet<(&'static str, String)>,
 }
 
-/// The number after `prefix` in the keys of a sheet, one higher than any there is.
-fn free_number(keys: impl Iterator<Item = String>) -> i64 {
-    keys.filter_map(|k| k.split(':').nth(1)?.trim_end_matches('+').parse::<i64>().ok()).max().unwrap_or(0) + 1
-}
-
 impl<'a, 'b> Graft<'a, 'b> {
     fn new(to: &'a mut Editor<'b>, near: NodeId, clip: &'a Clip) -> Self {
         let here = to.snapshot().clone();
@@ -474,11 +470,8 @@ impl<'a, 'b> Graft<'a, 'b> {
             return Ok(n);
         }
         let taken = self.lists.len() as i64;
-        let free = |what: &str| {
-            let prefix = format!("{what}:");
-            free_number(self.here.numbering.keys().filter(|k| k.starts_with(&prefix)).map(str::to_string)) + taken
-        };
-        let (new, new_kind) = (free("num").to_string(), free("abstractNum").to_string());
+        let free = |prefix: &str| (free_number(self.here.numbering.keys(), prefix) + taken).to_string();
+        let (new, new_kind) = (free("num:"), free("abstractNum:"));
         self.lists.insert(id.into(), new.clone());
         kind.set("w:abstractNumId", &new_kind);
         num.set("w:numId", &new);

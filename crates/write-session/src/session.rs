@@ -22,6 +22,10 @@ pub enum Error {
     Changed(String),
     #[error("“{0}” could not be saved: {1}")]
     NotSaved(String, std::io::Error),
+    #[error("There is already a style called “{0}”. Choose another name.")]
+    Named(String),
+    #[error("A style needs a name.")]
+    NoName,
     #[error("{0}")]
     Edit(write_doc::Error),
 }
@@ -42,6 +46,11 @@ pub struct Session {
     /// How many words a selection had when that was last asked.
     chosen: RefCell<Option<(usize, Selection, Arc<Snapshot>)>>,
 
+    /// How the selection looked when that was last asked, what was found, and which styles there are.
+    pub(crate) seen: RefCell<Option<crate::look::Seen>>,
+    pub(crate) hits: RefCell<Option<crate::find::Hits>>,
+    pub(crate) choices: RefCell<Option<crate::format::Choices>>,
+
     pub(crate) selection: Selection,
     /// The caret is at the end of a wrapped line and not at the start of the next.
     pub(crate) at_end: bool,
@@ -50,6 +59,8 @@ pub struct Session {
     /// What the mouse took hold of when its button went down.
     pub(crate) grab: Option<(crate::Unit, (Pos, Pos))>,
     pub(crate) composed: Option<(Pos, Pos)>,
+    /// The formatting for what is typed next, when it was chosen without selecting anything.
+    pub(crate) pending: Option<Props>,
     /// Characters typed since the last step for undo began.
     pub(crate) typed: usize,
     pub(crate) was_space: bool,
@@ -116,11 +127,15 @@ impl Session {
             words: words(&snapshot.body().blocks),
             counted: snapshot,
             chosen: RefCell::new(None),
+            seen: RefCell::new(None),
+            hits: RefCell::new(None),
+            choices: RefCell::new(None),
             selection: nowhere,
             at_end: false,
             goal: None,
             grab: None,
             composed: None,
+            pending: None,
             typed: 0,
             was_space: false,
             last: crate::typing::Step::Other,

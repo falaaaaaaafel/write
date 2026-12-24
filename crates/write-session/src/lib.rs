@@ -2,6 +2,9 @@
 //! passes on what the user does, so all of it can be tested without one.
 mod caret;
 mod file;
+mod find;
+mod format;
+mod look;
 pub mod recent;
 mod safety;
 mod session;
@@ -9,5 +12,8 @@ mod typing;
 
 pub use caret::{Motion, Unit};
 pub use file::{Saved, Saving, with_extension};
+pub use find::Query;
+pub use format::{Numbers, StyleChoice};
+pub use look::{Look, Toggle};
 pub use safety::{Lost, Safety};
 pub use session::{Error, Session, session_name};

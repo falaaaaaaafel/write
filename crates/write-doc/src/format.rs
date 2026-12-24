@@ -294,6 +294,8 @@ pub struct StyleInfo {
     pub kind: StyleKind,
     pub next: Option<Arc<str>>,
     pub based_on: Option<Arc<str>>,
+    /// The character style that goes with a paragraph style, for a part of a paragraph.
+    pub link: Option<Arc<str>>,
     pub quick: bool,
     pub hidden: bool,
     pub priority: u32,
@@ -406,6 +408,13 @@ fn lay(into: &mut Map, over: &Map) {
     for (k, e) in over {
         merge(into, k, e);
     }
+}
+
+/// One set of properties laid over another.
+pub(crate) fn over(base: &Props, more: &Props) -> Props {
+    let mut m = direct(base);
+    lay(&mut m, &direct(more));
+    m.into_iter().map(|(k, e)| (k, e.to_string())).collect()
 }
 
 fn read(e: Option<&El>) -> Map {
@@ -521,6 +530,10 @@ impl Formats {
         named.filter(|id: &Arc<str>| self.styles.contains_key(id)).unwrap_or_else(|| self.default_para.clone())
     }
 
+    pub fn default_style(&self) -> &Arc<str> {
+        &self.default_para
+    }
+
     fn color(&self, e: &El, attr: &str) -> Option<Rgb> {
         let theme = match attr {
             "w:fill" => ("w:themeFill", "w:themeFillTint", "w:themeFillShade"),
@@ -599,17 +612,21 @@ impl Formats {
     }
 
     pub fn para(&self, p: &Props, cell: Option<&CellText>) -> ParaFormat {
-        let style = self.style_of(p);
-        let mut m = self.para_base(&style, cell);
+        self.para_over(&self.style_of(p), cell, p)
+    }
+
+    /// Formatting of a paragraph whose properties are laid over this style, whatever they name.
+    pub fn para_over(&self, style: &str, cell: Option<&CellText>, p: &Props) -> ParaFormat {
+        let mut m = self.para_base(style, cell);
         let own = direct(p);
         // ST-02 and ST-03: the list goes over the style, unless the style that brings the list
         // also sets the indent.
         let list =
-            self.numbering.level_of(own.get("numPr"), self.styles.get(&style).and_then(|s| s.ppr.get("numPr")), &style);
+            self.numbering.level_of(own.get("numPr"), self.styles.get(style).and_then(|s| s.ppr.get("numPr")), style);
         if let Some((num, level)) = list
             && let Some(l) = self.numbering.level(num, level)
         {
-            let by_style = !own.contains_key("numPr") && self.styles.get(&style).is_some_and(|s| s.list_indent);
+            let by_style = !own.contains_key("numPr") && self.styles.get(style).is_some_and(|s| s.list_indent);
             for (k, e) in l.ppr.els().map(|e| (key_of(&e.name), e)) {
                 if (k == "ind" && !by_style) || k == "tabs" {
                     merge(&mut m, &k, e);
@@ -667,7 +684,7 @@ impl Formats {
         };
         let edge = self.edges(m.get("pBdr"));
         let outline = m.get("outlineLvl").and_then(|e| e.val()?.parse().ok()).filter(|l| *l < 9);
-        let heading = self.info(&style).and_then(|s| heading_level(&s.name));
+        let heading = self.info(style).and_then(|s| heading_level(&s.name));
         let mut tabs: Vec<Tab> = m.get("tabs").into_iter().flat_map(El::els).filter_map(tab).collect();
         tabs.sort_by(|a, b| a.at.total_cmp(&b.at));
         let get = |k: &str| on(m.get(k));
@@ -701,7 +718,7 @@ impl Formats {
             bidi,
             snap_to_grid: get("snapToGrid").unwrap_or(true),
             hyphenate: self.auto_hyphenate && !get("suppressAutoHyphens").unwrap_or(false),
-            style,
+            style: style.into(),
         }
     }
 
@@ -1097,6 +1114,7 @@ fn style_info(e: &El) -> Option<StyleInfo> {
         },
         next: text("w:next"),
         based_on: text("w:basedOn"),
+        link: text("w:link"),
         quick: on(e.get("w:qFormat")).unwrap_or(false),
         hidden: on(e.get("w:semiHidden")).unwrap_or(false) || on(e.get("w:hidden")).unwrap_or(false),
         priority: e.get("w:uiPriority").and_then(|p| p.val()?.parse().ok()).unwrap_or(0),

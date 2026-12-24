@@ -2,7 +2,7 @@
 use crate::shape::{Cluster, Force, Kind, Object, Shaped};
 use std::{ops::Range, sync::Arc};
 use write_doc::{
-    format::{Align, LineHeight, ParaFormat, TabAlign},
+    format::{Align, CellText, LineHeight, ParaFormat, TabAlign},
     model::Para,
 };
 
@@ -12,6 +12,8 @@ pub struct ParaBox {
     pub para: Arc<Para>,
     pub shaped: Arc<Shaped>,
     pub format: Arc<ParaFormat>,
+    /// What the table around it adds to its look.
+    pub cell: Option<Arc<CellText>>,
     pub lines: Vec<Line>,
     pub width: f32,
     pub height: f32,
@@ -547,6 +549,7 @@ impl ParaBox {
             para: self.para.clone(),
             shaped: self.shaped.clone(),
             format: Arc::new(format),
+            cell: self.cell.clone(),
             lines: self.lines.iter().take(1).map(line).collect(),
             width: self.width,
             height: 0.0,

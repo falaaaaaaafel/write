@@ -158,6 +158,10 @@ pub struct Para {
 }
 
 impl Para {
+    /// The properties of the mark at its end.
+    pub fn mark(&self) -> Props {
+        self.props.el("rPr").map_or_else(Props::default, |e| crate::edit::props_of(&e))
+    }
     /// Length in characters, objects included.
     pub fn len(&self) -> usize {
         self.runs.iter().map(|r| r.len).sum()

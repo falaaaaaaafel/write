@@ -16,7 +16,8 @@ pub struct Level {
     pub align: String,
     pub ppr: El,
     pub rpr: El,
-    style: Option<String>,
+    /// The paragraph style that goes with this level.
+    pub(crate) style: Option<String>,
     restart: Option<usize>,
     legal: bool,
 }

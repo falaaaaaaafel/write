@@ -295,6 +295,7 @@ impl Engine {
             para: p.clone(),
             shaped: e.shaped.clone(),
             format: e.format.clone(),
+            cell: e.cell.clone(),
             lines,
             width,
             height,

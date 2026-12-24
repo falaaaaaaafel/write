@@ -1,67 +1,11 @@
 //! Writing in an open document: the caret, the keyboard, the clipboard and the file.
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
-use write_doc::{Document, Paper, Pos, model::*, package::Package, xml::namespace};
-use write_layout::fonts::Fonts;
-use write_session::{Error, Motion, Motion::*, Safety, Session, Unit, with_extension};
+use write_doc::{CharChange, Document, ParaChange, Pos, format::*, lists::ListKind, model::*, theme::Paint};
+use write_session::{Error, Look, Motion, Motion::*, Query, Safety, Session, Unit, with_extension};
 
-fn fonts() -> Fonts {
-    Fonts::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"), false)
-}
-
-const STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:sz w:val=\"20\"/></w:rPr></w:rPrDefault></w:docDefaults>\
-    <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
-    <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:next w:val=\"Normal\"/><w:rPr><w:b/></w:rPr></w:style>";
-const LIST: &str = "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
-
-fn document(body: &str) -> Document {
-    let mut p = Package::read(&Document::new(Paper::A4).save().unwrap()).unwrap();
-    let ns = ["w", "r"].map(|p| format!(" xmlns:{p}=\"{}\"", namespace(p).unwrap())).concat();
-    p.set("word/styles.xml", format!("<w:styles{ns}>{STYLES}</w:styles>").into_bytes());
-    let list = p
-        .add_part(
-            "word/numbering",
-            "xml",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
-            vec![],
-        )
-        .unwrap();
-    p.set(&list, format!("<w:numbering{ns}>{LIST}</w:numbering>").into_bytes());
-    p.add_rel("word/document.xml", "numbering", &list, false).unwrap();
-    p.set("word/document.xml", format!("<w:document{ns}><w:body>{body}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr></w:body></w:document>").into_bytes());
-    Document::open(&p.write().unwrap()).unwrap()
-}
-
-fn open(body: &str) -> Session {
-    Session::of(document(body), fonts())
-}
-
-fn p(text: &str) -> String {
-    format!("<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
-}
-
-/// The text with `|` where the caret is and, when something is selected, `<` or `>` at the other end.
-fn see(s: &Session) -> String {
-    let sel = s.selection();
-    let after = s.snapshot().ordered(sel).is_some_and(|(a, _)| a == sel.anchor);
-    let mut out = String::new();
-    for p in s.snapshot().body().paras() {
-        for (i, c) in p.text.chars().chain(['¶']).enumerate() {
-            let here = Pos { para: p.id, at: i };
-            if here == sel.anchor && here != sel.head {
-                out.push(if after { '<' } else { '>' });
-            }
-            if here == sel.head {
-                out.push('|');
-            }
-            if c != OBJECT {
-                out.push(c);
-            }
-        }
-    }
-    out.pop();
-    out
-}
+mod util;
+use util::*;
 
 fn go(s: &mut Session, all: &[Motion]) -> String {
     all.iter().for_each(|m| s.go(*m, false));
@@ -522,6 +466,16 @@ enum Op {
     Undo,
     Redo,
     Click(f32, f32, Unit, bool),
+    Letters(CharChange),
+    Paras(ParaChange),
+    List(Option<ListKind>),
+    Restart(i32),
+    Continue,
+    Style(usize),
+    NewStyle,
+    Match,
+    Clear,
+    Replace(String, String),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -529,7 +483,48 @@ fn op() -> impl Strategy<Value = Op> {
         Left, Right, WordLeft, WordRight, Up, Down, LineStart, LineEnd, ParaUp, ParaDown, Start, End,
     ]);
     let unit = prop::sample::select(vec![Unit::Char, Unit::Word, Unit::Sentence, Unit::Line, Unit::Para]);
+    let on = any::<bool>;
+    let letters = prop_oneof![
+        on().prop_map(CharChange::Bold),
+        on().prop_map(CharChange::Italic),
+        on().prop_map(|b| CharChange::Underline(b.then_some("wave"))),
+        on().prop_map(|b| CharChange::Baseline(if b { Baseline::Super } else { Baseline::Normal })),
+        on().prop_map(|b| CharChange::Font(if b { "Arial" } else { "Georgia" }.into())),
+        (2u8..90).prop_map(|n| CharChange::Size(f32::from(n) / 2.0)),
+        on().prop_map(CharChange::Grow),
+        on().prop_map(|b| CharChange::Color(b.then(|| Paint::plain(Rgb(200, 0, 0))))),
+        on().prop_map(|b| CharChange::Highlight(b.then_some("yellow"))),
+        Just(CharChange::Clear),
+    ];
+    let align = prop::sample::select(vec![Align::Left, Align::Center, Align::Right, Align::Justify]);
+    let paras = prop_oneof![
+        align.prop_map(ParaChange::Align),
+        (0u8..100).prop_map(|n| ParaChange::Left(f32::from(n))),
+        (0u8..100).prop_map(|n| ParaChange::First(f32::from(n) - 50.0)),
+        (0u8..50).prop_map(|n| ParaChange::After(f32::from(n))),
+        (4u8..12).prop_map(|n| ParaChange::Line(LineHeight::Multiple(f32::from(n) / 4.0))),
+        on().prop_map(ParaChange::PageBreakBefore),
+        on().prop_map(ParaChange::Deeper),
+        Just(ParaChange::Tabs(vec![Tab { at: 100.0, align: TabAlign::Right, leader: Some('.') }])),
+        Just(ParaChange::Clear),
+    ];
+    let list = prop_oneof![
+        Just(None),
+        (0..8usize).prop_map(|n| Some(ListKind::bullet(n))),
+        (0..7usize).prop_map(|n| Some(ListKind::number(n))),
+        (0..3usize).prop_map(|n| Some(ListKind::Outline(n))),
+    ];
     prop_oneof![
+        4 => letters.prop_map(Op::Letters),
+        3 => paras.prop_map(Op::Paras),
+        3 => list.prop_map(Op::List),
+        1 => (1..20i32).prop_map(Op::Restart),
+        1 => Just(Op::Continue),
+        2 => any::<usize>().prop_map(Op::Style),
+        1 => Just(Op::NewStyle),
+        1 => Just(Op::Match),
+        1 => Just(Op::Clear),
+        1 => ("[a-z ]{1,2}", "[a-z ]{0,3}").prop_map(|(q, w)| Op::Replace(q, w)),
         8 => (motion.clone(), any::<bool>()).prop_map(|(m, e)| Op::Go(m, e)),
         3 => "[a-z ,é\u{5d0}👩]{1,3}".prop_map(Op::Input),
         2 => Just(Op::Enter),
@@ -555,6 +550,21 @@ fn mixed() -> String {
 fn config() -> ProptestConfig {
     let cases = std::env::var("CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(60);
     ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
+}
+
+/// Whether the selection looks as this change asks for.
+fn took(look: &Look, c: &CharChange) -> bool {
+    match c {
+        CharChange::Bold(on) => look.letter(|f| f.bold) == Some(*on),
+        CharChange::Italic(on) => look.letter(|f| f.italic) == Some(*on),
+        CharChange::Underline(kind) => look.letter(|f| f.underline.is_some()) == Some(kind.is_some()),
+        CharChange::Baseline(b) => look.letter(|f| f.baseline) == Some(*b),
+        CharChange::Font(name) => look.letter(|f| f.ascii.clone()).as_ref() == Some(name),
+        CharChange::Size(n) => look.letter(|f| f.size) == Some(*n),
+        CharChange::Color(p) => look.letter(|f| f.color) == Some(p.map(|p| p.rgb)),
+        CharChange::Highlight(h) => look.letter(|f| f.highlight.is_some()) == Some(h.is_some()),
+        _ => true,
+    }
 }
 
 proptest! {
@@ -586,13 +596,58 @@ proptest! {
                 Op::Undo => s.undo().unwrap(),
                 Op::Redo => s.redo().unwrap(),
                 Op::Click(x, y, u, e) => s.press(0, x, y, u, e),
+                Op::Letters(c) => {
+                    s.format(&c).unwrap();
+                    prop_assert!(took(&s.look(), &c), "{} is not to be seen: {}", what, see(&s));
+                }
+                Op::Paras(c) => {
+                    let deeper = matches!(c, ParaChange::Deeper(_));
+                    s.format_paras(std::slice::from_ref(&c)).unwrap();
+                    if let ParaChange::Align(a) = c {
+                        prop_assert_eq!(s.look().para(|f| f.align), Some(a));
+                    } else if !deeper {
+                        let (undo, look) = (s.can_undo(), s.snapshot().clone());
+                        s.format_paras(&[c]).unwrap();
+                        prop_assert!(undo == s.can_undo() && look.same(s.snapshot()), "twice is once");
+                    }
+                }
+                Op::List(k) => {
+                    s.set_list(k.as_ref()).unwrap();
+                    prop_assert!(k.is_some() || s.look().para(|f| f.list) == Some(None));
+                }
+                Op::Restart(n) => s.restart_numbers(n).unwrap(),
+                Op::Continue => s.continue_numbers().unwrap(),
+                Op::Style(n) => {
+                    let all = s.styles();
+                    s.use_style(&all[n % all.len()].draft).unwrap();
+                }
+                Op::NewStyle => s.keep_style(&s.new_style(), true).unwrap(),
+                Op::Match => {
+                    if let Some(id) = s.look().para(|f| f.style.clone()) {
+                        s.match_style(&id).unwrap();
+                    }
+                }
+                Op::Clear => s.clear().unwrap(),
+                Op::Replace(text, with) => {
+                    s.replace_all(&Query { text, case: true, whole: false }, &with).unwrap();
+                }
             }
             prop_assert!(s.caret().is_some(), "no caret after {}: {}", what, see(&s));
             let count: usize = s.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum();
             prop_assert_eq!(s.words(), count);
         }
         let again = Document::open(&s.draft().save().unwrap()).unwrap();
-        let say = |d: &write_doc::Snapshot| d.body().paras().iter().map(|p| p.plain()).collect::<Vec<_>>();
+        // The text, and all that is said about how it looks.
+        let say = |d: &write_doc::Snapshot| {
+            let f = Formats::new(d);
+            let labels = f.labels(d.body());
+            let para = |p: &&std::sync::Arc<Para>| {
+                let format = f.para(&p.props, None);
+                let runs: Vec<_> = p.runs.iter().map(|r| f.run(&format.style, None, &r.props)).collect();
+                (p.plain(), labels.get(&p.id).map(|l| l.text.clone()), format!("{format:?}{runs:?}"))
+            };
+            d.body().paras().iter().map(para).collect::<Vec<_>>()
+        };
         prop_assert_eq!(say(again.snapshot()), say(s.snapshot()));
         while s.can_undo() {
             s.undo().unwrap();

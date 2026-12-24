@@ -104,6 +104,12 @@ impl El {
             Node::Text(_) => None,
         })
     }
+    pub fn els_mut(&mut self) -> impl Iterator<Item = &mut El> {
+        self.kids.iter_mut().filter_map(|n| match n {
+            Node::El(e) => Some(e),
+            Node::Text(_) => None,
+        })
+    }
     pub fn get(&self, name: &str) -> Option<&El> {
         self.els().find(|e| e.name == name)
     }

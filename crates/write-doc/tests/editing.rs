@@ -265,7 +265,7 @@ proptest! {
                 }
                 Op::Format(p, a, b, on) => {
                     let (x, y) = (pos(&d, p, a), pos(&d, p, b));
-                    d.edit(None, |e| e.format(x.para, x.at.min(y.at)..x.at.max(y.at), "b", on.then_some("<w:b/>")).map(|_| None)).unwrap();
+                    d.edit(None, |e| e.restyle(x.para, x.at.min(y.at)..x.at.max(y.at), |r| r.props.with("b", on.then_some("<w:b/>"))).map(|_| None)).unwrap();
                 }
                 Op::Align(p, on) => { let at = pos(&d, p, 0); d.edit(None, |e| e.set_prop(at.para, "jc", on.then_some("<w:jc w:val=\"right\"/>")).map(|_| None)).unwrap(); }
                 Op::Paste(p, a, q, b, r, c) => {

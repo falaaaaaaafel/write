@@ -143,6 +143,12 @@ impl Layout {
         self.index.get(&id)?.first().map(|p| self.text(*p).0)
     }
 
+    /// The kind of place that a paragraph shows in.
+    pub fn area_of(&self, id: NodeId) -> Option<Area> {
+        let (page, item) = *self.index.get(&id)?.first()?;
+        Some(self.pages[page].items[item].area)
+    }
+
     /// The lines of a paragraph in order. One that shows more than once, such as a table heading,
     /// counts where it shows first.
     pub fn lines(&self, id: NodeId) -> Vec<LineAt> {

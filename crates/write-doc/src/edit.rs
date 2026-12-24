@@ -470,18 +470,44 @@ impl Editor<'_> {
         Ok(Pos { para: id, at: start - (before - self.para(id)?.len()).min(start) })
     }
 
-    /// Sets one character property on a range, or clears it with `None`.
-    pub fn format(&mut self, id: NodeId, range: Range<usize>, key: &str, xml: Option<&str>) -> Result<()> {
-        let end = range.end.min(self.para(id)?.len());
-        if range.start >= end {
-            return Ok(());
+    /// Gives the letters in a range new properties, made from those they have. Objects that stand
+    /// between letters, such as bookmarks, are passed over.
+    pub fn restyle(&mut self, id: NodeId, range: Range<usize>, mut f: impl FnMut(&Run) -> Props) -> Result<()> {
+        let p = self.para(id)?;
+        // Letters side by side that change in the same way are changed in one go.
+        let mut steps: Vec<(Range<usize>, String, Option<String>)> = Vec::new();
+        for (at, r) in p.spans() {
+            let part = at.max(range.start)..(at + r.len).min(range.end);
+            if part.is_empty() || r.obj.as_ref().is_some_and(|o| o.kind != ObjKind::InRun) {
+                continue;
+            }
+            let new = f(r);
+            let gone = r.props.iter().filter(|(k, _)| !new.has(k)).map(|(k, _)| (k, None));
+            let set = new.iter().filter(|(k, v)| r.props.get(k) != Some(v)).map(|(k, v)| (k, Some(v)));
+            for (k, v) in gone.chain(set) {
+                let before = steps.iter_mut().rev().find(|s| s.0.end == part.start && s.1 == k && s.2.as_deref() == v);
+                match before {
+                    Some(s) => s.0.end = part.end,
+                    None => steps.push((part.clone(), k.into(), v.map(str::to_string))),
+                }
+            }
         }
         let text = self.text(id)?;
-        match xml {
-            Some(x) => text.mark(range.start..end, key, x)?,
-            None => text.unmark(range.start..end, key)?,
+        for (range, key, value) in steps {
+            match value {
+                Some(v) => text.mark(range, &key, v)?,
+                None => text.unmark(range, &key)?,
+            }
         }
         Ok(())
+    }
+
+    /// Gives the mark at the end of a paragraph new properties, made from those it has. They set how
+    /// its number looks, and how text looks that is typed when there is none.
+    pub fn restyle_mark(&mut self, id: NodeId, f: impl FnOnce(&Props) -> Props) -> Result<()> {
+        let old = store::meta_props(&self.meta(id)?).el("rPr").map_or_else(Props::default, |e| props_of(&e));
+        let new = f(&old);
+        if new == old { Ok(()) } else { self.set_prop(id, "rPr", mark_props(&new).as_deref()) }
     }
 
     /// Sets one property of a paragraph, table, row or cell, or clears it with `None`.
@@ -581,10 +607,14 @@ pub fn typing_props(p: &Para, at: usize) -> Props {
         }
     }
     match before.or_else(|| p.spans().map(|(_, r)| r).find(|r| wide(r))) {
-        // Text after a link should not look like part of it.
-        Some(r) if left_link => r.props.with("rStyle", None).with("u", None).with("color", None),
+        // Text after a link should not look like part of it, but like what follows.
+        Some(r) if left_link => {
+            let next = p.spans().skip_while(|(s, r)| s + r.len <= at).map(|(_, r)| r);
+            let next = next.take_while(|r| r.obj.as_ref().is_none_or(|o| o.kind != ObjKind::Open)).find(|r| wide(r));
+            next.map_or_else(|| r.props.with("rStyle", None).with("u", None).with("color", None), |n| n.props.clone())
+        }
         Some(r) => r.props.clone(),
-        None => p.props.el("rPr").map_or_else(Props::default, |e| props_of(&e)),
+        None => p.mark(),
     }
 }
 

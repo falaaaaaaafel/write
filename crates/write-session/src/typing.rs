@@ -1,7 +1,7 @@
 //! What the keyboard does to the text.
-use crate::{Error, Motion, Session};
+use crate::{Error, Motion, Session, look::shows};
 use std::sync::Arc;
-use write_doc::{Clip, Editor, Pos, Selection, model::*};
+use write_doc::{Clip, Editor, ParaChange, Pos, Selection, model::*};
 
 /// What a change is for undo. Steps of one kind that follow each other can be taken back together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,8 +13,6 @@ pub(crate) enum Step {
 
 /// After this many characters, a new word begins a new step for undo.
 const STRETCH: usize = 30;
-
-const NO_LIST: &str = "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>";
 
 impl Session {
     /// Runs one change of the document and shows its result. `f` gets the caret and returns where it
@@ -54,7 +52,7 @@ impl Session {
     }
 
     /// Lays out what changed and puts the caret in its place.
-    fn show(&mut self, selection: Option<Selection>) {
+    pub(crate) fn show(&mut self, selection: Option<Selection>) {
         self.update();
         if let Some(s) = selection {
             self.stand(s.anchor, s.head, false);
@@ -65,12 +63,21 @@ impl Session {
         }
     }
 
-    /// The formatting for text that replaces the selection, which is that of its first letter.
+    /// What is done next is a step of its own for undo.
+    pub(crate) fn settle_typing(&mut self) {
+        self.doc.break_typing();
+        (self.last, self.typed) = (Step::Other, 0);
+    }
+
+    /// The formatting for text that replaces the selection, which is that of its first letter, or the
+    /// one that was chosen for what is typed next.
     fn letters(&self) -> Option<Props> {
+        if self.pending.is_some() {
+            return self.pending.clone();
+        }
         let (from, to) = self.snapshot().ordered(self.selection).filter(|(a, b)| a != b)?;
         let p = self.snapshot().para(from.para)?;
         let end = if from.para == to.para { to.at } else { p.len() };
-        let shows = |r: &Run| r.obj.as_ref().is_none_or(|o| o.kind == ObjKind::InRun);
         p.spans().find(|(at, r)| at + r.len > from.at && *at < end && shows(r)).map(|(_, r)| r.props.clone())
     }
 
@@ -143,23 +150,6 @@ impl Session {
         }
     }
 
-    /// Takes the paragraph out of its list, as pressing Enter twice does.
-    fn leave_list(&mut self, id: NodeId) -> Result<(), Error> {
-        self.change(|e, at| {
-            let p = e.para(id)?;
-            // A list that comes with the style needs to be told that it does not count here.
-            let own = p.props.has("numPr");
-            e.set_prop(id, "numPr", None)?;
-            if !own || p.props.has("pStyle") {
-                e.set_prop(id, "numPr", Some(NO_LIST))?;
-            }
-            if own {
-                e.set_prop(id, "ind", None)?;
-            }
-            Ok(at)
-        })
-    }
-
     fn in_list(&self, id: NodeId) -> bool {
         self.layout.shown(id).is_some_and(|b| b.shaped.label > 0)
     }
@@ -171,16 +161,23 @@ impl Session {
         let (first, last) = self.edges(here);
         let lone = !self.any_selected();
         if lone && first && last && self.in_list(here.para) {
-            return self.leave_list(here.para);
+            // An empty item goes back one level at a time, and out of the list at last.
+            let deep = self.layout.shown(here.para).and_then(|b| b.format.list).is_some_and(|l| l.1 > 0);
+            return self.format_paras(&[if deep { ParaChange::Deeper(false) } else { ParaChange::List(None) }]);
         }
+        let letters = self.pending.clone();
         let next = lone.then_some(last && !first).filter(|n| *n).and_then(|_| self.next_style(here.para));
         self.change(|e, at| {
             let new = e.split(at)?;
-            if let Some(style) = next {
+            if let Some(style) = &next {
                 let sect = e.para(new.para)?.props.get("sectPr").map(str::to_string);
                 let props = Props::default().with("sectPr", sect.as_deref());
                 let name = format!("<w:pStyle w:val=\"{style}\"/>");
                 e.set_props(new.para, &props.with("pStyle", (!style.is_empty()).then_some(&name)))?;
+            }
+            // What was chosen for the next letters holds in the new paragraph too.
+            if let Some(l) = letters.filter(|_| next.is_none() && last) {
+                e.restyle_mark(new.para, |_| l)?;
             }
             Ok(new)
         })
@@ -201,10 +198,12 @@ impl Session {
     /// A new line in the same paragraph.
     pub fn line_break(&mut self) -> Result<(), Error> {
         self.spare_mark();
-        self.change(|e, at| e.insert_text(at, "\n", None))
+        let letters = self.letters();
+        self.change(|e, at| e.insert_text(at, "\n", letters.as_ref()))
     }
 
-    /// A tab, or in a table a step to the next cell.
+    /// A tab, or in a table a step to the next cell. At the start of an item, and with several
+    /// paragraphs selected, it moves them in or out.
     pub fn tab(&mut self, back: bool) -> Result<(), Error> {
         let here = self.selection.head.para;
         if self.cell_of(here).is_some() {
@@ -213,6 +212,10 @@ impl Session {
                 self.stand(a, z, false);
             }
             return Ok(());
+        }
+        let item = self.edges(self.selection.head).0 && !self.any_selected() && self.in_list(here);
+        if item || self.selected().len() > 1 {
+            return self.format_paras(&[ParaChange::Deeper(!back)]);
         }
         if back { Ok(()) } else { self.input("\t") }
     }
@@ -258,7 +261,7 @@ impl Session {
         let back = matches!(motion, Motion::Left | Motion::WordLeft | Motion::LineStart);
         if (back && first) || (!back && last) {
             if back && self.in_list(here.para) {
-                return self.leave_list(here.para);
+                return self.format_paras(&[ParaChange::List(None)]);
             }
             let Some(p) = self.neighbour(here.para, !back) else { return Ok(()) };
             if !self.beside(here.para, p.id) {
