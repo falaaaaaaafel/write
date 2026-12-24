@@ -49,7 +49,9 @@ pub enum Act {
     Abandon,
     /// Opens the copy that was left behind when Write stopped, or throws it away.
     Recover,
+    /// Asks whether the copy that was left behind may go, or throws it away.
     Discard,
+    DiscardNow,
 
     ZoomIn,
     ZoomOut,
@@ -157,6 +159,8 @@ pub enum Act {
     /// To the row below in a menu, or above.
     FocusRow(bool),
     FocusRibbon,
+    /// From the text to the ribbon, to the list of pages, and back to the text.
+    FocusPart,
     /// Leaves a menu, a question or the ribbon.
     Escape,
 }
@@ -214,7 +218,7 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-shift-v", PasteText, None),
         ("tab", FocusNext, None),
         ("shift-tab", FocusPrevious, None),
-        ("f6", FocusRibbon, None),
+        ("f6", FocusPart, None),
         ("f10", FocusRibbon, None),
         ("escape", Escape, None),
         ("down", FocusRow(true), LIST),

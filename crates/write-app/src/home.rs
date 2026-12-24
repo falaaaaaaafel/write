@@ -385,7 +385,7 @@ impl Shell {
             .child(match cards {
                 0 => group("Styles", styles),
                 // As wide as there is room for, whatever the names in it are.
-                n => group("Styles", styles).flex_1().min_w(px(n as f32 * (CARD + 6.0) + 38.0)),
+                n => group("Styles", styles).w(px(n as f32 * (CARD + 6.0) + 38.0)).flex_grow(1.0),
             })
             .child(group("Editing", editing))
             .into_any_element()

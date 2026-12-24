@@ -1,12 +1,12 @@
 //! The tabs of the ribbon and what is on them.
 use crate::{
     act::{Act, After},
-    kit::{big, group, icon, press, shelf, strong, toggle},
+    kit::{big, group, icon, island, press, shelf, strong, tipped, toggle},
     spread::Zoom,
-    theme::theme,
+    theme::{floating, theme},
     window::{Shell, Tab},
 };
-use gpui::{AnyElement, App, Context, IntoElement, Role, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, MouseButton, Role, Window, canvas, div, prelude::*, px};
 use std::path::Path;
 use write_session::session_name;
 
@@ -21,16 +21,76 @@ impl Shell {
             Tab::Picture => self.picture_tab(cx),
             Tab::View => self.view_tab(cx),
         };
-        div()
+        let strip = div()
             .id("ribbon")
             .role(Role::Toolbar)
-            .flex_none()
             .px(px(12.0))
             .pt(px(5.0))
             .pb(px(13.0))
             .flex()
             .overflow_x_scroll()
-            .child(content)
+            .track_scroll(&self.strip)
+            .child(content);
+        // Whether there is more of it is known only once everything has its place.
+        let me = cx.entity();
+        let look = canvas(
+            move |_, _, cx| {
+                me.update(cx, |me, cx| {
+                    let (at, end) = (me.strip.offset().x, -me.strip.max_offset().x);
+                    let more = [at < px(-0.5), at > end + px(0.5)];
+                    if me.more != more {
+                        me.more = more;
+                        let me = cx.entity_id();
+                        cx.defer(move |cx| cx.notify(me));
+                    }
+                })
+            },
+            |_, _, _, _| (),
+        );
+        let [left, right] = self.more;
+        div()
+            .relative()
+            .flex_none()
+            .child(strip)
+            .child(look.absolute().size_0())
+            .when(left, |d| d.child(self.further(false, cx)))
+            .when(right, |d| d.child(self.further(true, cx)))
+    }
+
+    /// The button that scrolls to the part of the ribbon that does not fit. The keys need none, as the
+    /// ribbon follows the focus.
+    fn further(&self, right: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme();
+        let (name, image) = match right {
+            true => ("Commands to the Right", "caret-right"),
+            false => ("Commands to the Left", "caret-left"),
+        };
+        let button = island(15.0)
+            .id(name)
+            .role(Role::Button)
+            .aria_label(name)
+            .debug_selector(|| name.into())
+            .size(px(30.0))
+            .bg(t.surface)
+            .shadow(floating())
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|s| s.bg(t.sheet))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(move |me, _, _, cx| {
+                let far = me.strip.bounds().size.width * 0.7;
+                me.scroll_ribbon(if right { -far } else { far }, cx);
+            }))
+            .child(icon(image, 14.0, t.quiet));
+        div()
+            .absolute()
+            .top(px(5.0))
+            .bottom(px(13.0))
+            .map(|d| if right { d.right(px(6.0)) } else { d.left(px(6.0)) })
+            .flex()
+            .items_center()
+            .child(tipped(button, name.into()))
     }
 
     fn file_tab(&self) -> AnyElement {

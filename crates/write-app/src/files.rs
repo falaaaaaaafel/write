@@ -455,6 +455,15 @@ impl Shell {
         .detach();
     }
 
+    /// Asks before what was left behind is thrown away, as nothing can bring it back.
+    pub(crate) fn ask_to_discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = lost(cx).map(|l| l.name.clone()) else { return };
+        let title = format!("Discard the unsaved copy of “{name}”?");
+        let answers = vec![("Discard Copy", Act::DiscardNow, Weight::Other), ("Keep Copy", Act::Escape, Weight::Main)];
+        self.question = Some(Question::new(title, "It can’t be brought back after that.", answers, w, cx));
+        cx.notify();
+    }
+
     /// Throws away what was left behind.
     pub(crate) fn discard(&mut self, cx: &mut Context<Self>) {
         if cx.has_global::<Left>() && !cx.global::<Left>().0.is_empty() {

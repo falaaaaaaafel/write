@@ -2,7 +2,7 @@
 use crate::{
     act::{Act, Put},
     clipboard::{self, Taken},
-    kit::Blink,
+    kit::{Blink, placed},
     theme::theme,
 };
 use gpui::{
@@ -11,7 +11,7 @@ use gpui::{
     Role, ShapedLine, SharedString, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas,
     div, fill, point, prelude::*, px, size,
 };
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use write_session::Motion;
 
@@ -304,8 +304,7 @@ impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (me, him) = (cx.entity(), cx.entity());
         let name = self.name.clone();
-        div()
-            .id("field")
+        placed(div().id("field"), &Rc::default())
             .key_context("Field")
             .track_focus(&self.focus)
             .role(Role::TextInput)

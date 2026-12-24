@@ -7,8 +7,8 @@ use crate::{
     theme::{floating, theme},
 };
 use gpui::{
-    AnyElement, App, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, App, BoxShadow, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    Role, ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -282,8 +282,10 @@ impl Menu {
                         .debug_selector(|| name.to_string())
                         .h(px(34.0))
                         .flex_none()
-                        .px(px(11.0))
+                        .px(px(10.0))
                         .rounded(px(13.0))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -296,7 +298,7 @@ impl Menu {
                     let act = act.clone();
                     row.hover(|s| s.bg(t.hover))
                         .track_focus(focus())
-                        .focus(|s| s.bg(t.chosen))
+                        .focus(|s| s.bg(t.chosen).border_color(t.chosen_edge))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
                         .into_any_element()
@@ -304,15 +306,18 @@ impl Menu {
                 Item::Row(p) => choice(p, focus())
                     .min_h(px(34.0))
                     .flex_none()
-                    .pl(px(9.0))
-                    .pr(px(14.0))
+                    .pl(px(8.0))
+                    .pr(px(13.0))
                     .rounded(px(13.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .when(p.on, |d| d.bg(t.chosen))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
                     .hover(|s| s.bg(t.hover))
-                    .focus(|s| s.bg(t.chosen))
+                    // Another look than that of the choice that holds now.
+                    .focus(|s| s.bg(t.chosen).border_color(t.chosen_edge))
                     .child(div().size(px(16.0)).flex_none().when(p.on, |d| d.child(icon("check", 16.0, t.accent))))
                     .child((p.face)())
                     .into_any_element(),
@@ -327,7 +332,10 @@ impl Menu {
                             .when(p.on, |d| d.bg(t.chosen))
                             .overflow_hidden()
                             .hover(|s| s.border_color(t.chosen_edge))
-                            .focus(|s| s.border_color(t.accent))
+                            .focus(|s| {
+                                let ring = BoxShadow::new(px(0.0), px(0.0), t.chosen_edge).spread_radius(px(1.0));
+                                s.border_color(t.chosen_edge).shadow(vec![ring])
+                            })
                             .child((p.face)())
                     });
                     div()

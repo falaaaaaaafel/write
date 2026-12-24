@@ -15,7 +15,7 @@ macro_rules! icons {
 icons! {
     "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
     "arrow-u-up-left" "arrow-u-up-right" "arrows-clockwise" "arrows-down-up" "arrows-horizontal"
-    "arrows-horizontal-fill" "arrows-vertical" "bring-forward" "caret-down" "caret-up" "check" "clipboard"
+    "arrows-horizontal-fill" "arrows-vertical" "bring-forward" "caret-down" "caret-left" "caret-right" "caret-up" "check" "clipboard"
     "clipboard-fill" "clipboard-text" "columns-fill" "copy" "copy-simple" "eraser" "file" "file-doc"
     "file-fill" "file-plus" "file-plus-fill" "file-text-fill" "first-aid-kit" "floppy-disk" "floppy-disk-back"
     "floppy-disk-back-fill" "floppy-disk-fill" "folder-open" "folder-open-fill" "hash" "highlighter"

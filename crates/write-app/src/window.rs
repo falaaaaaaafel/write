@@ -7,7 +7,7 @@ use crate::{
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
     home::{Home, style_name},
-    kit::{FONT, Hushed, bare, icon, island, press, segments, strong, tile, tiny, zoom_slider},
+    kit::{FONT, Hushed, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped, zoom_slider},
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
     page_form::{NumberForm, PageForm},
@@ -19,9 +19,9 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity,
-    FocusHandle, Focusable, HitboxBehavior, Hsla, MouseButton, Pixels, Point, Render, ResizeEdge, Role, SharedString,
-    Size, Stateful, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle,
-    WindowOptions, canvas, div, point, prelude::*, px, size,
+    FocusHandle, Focusable, HitboxBehavior, Hsla, MouseButton, Pixels, Point, Render, ResizeEdge, Role, ScrollHandle,
+    SharedString, Size, Stateful, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use std::path::PathBuf;
 use write_session::{Session, recent::Recent};
@@ -59,6 +59,9 @@ pub struct Shell {
     in_margin: bool,
     on_picture: bool,
     pub(crate) show_nav: bool,
+    /// How far the ribbon is scrolled, and whether there is more of it to the left and to the right.
+    pub(crate) strip: ScrollHandle,
+    pub(crate) more: [bool; 2],
     pub(crate) desk: Option<(Entity<Desk>, Entity<Nav>)>,
     /// The name of the file that is being opened.
     pub(crate) opening: Option<SharedString>,
@@ -120,6 +123,8 @@ impl Shell {
             in_margin: false,
             on_picture: false,
             show_nav: true,
+            strip: ScrollHandle::new(),
+            more: [false; 2],
             desk: None,
             opening: None,
             work: None,
@@ -222,9 +227,16 @@ impl Shell {
         }
         match act {
             Act::Drop(of) if open != Some(*of) => self.unfold(*of, w, cx),
-            Act::FocusNext => return w.focus_next(cx),
-            Act::FocusPrevious => return w.focus_prev(cx),
+            Act::FocusNext => {
+                w.focus_next(cx);
+                return self.follow_focus(w, cx);
+            }
+            Act::FocusPrevious => {
+                w.focus_prev(cx);
+                return self.follow_focus(w, cx);
+            }
             Act::FocusRibbon => return self.tabs[self.tab as usize].focus(w, cx),
+            Act::FocusPart => return self.next_part(w, cx),
             Act::New => self.another(None, cx),
             Act::Open => self.ask_for_file(w, cx),
             Act::OpenFile(f) => self.open(f.clone(), w, cx),
@@ -239,7 +251,8 @@ impl Shell {
             }
             Act::Abandon => return w.remove_window(),
             Act::Recover => self.recover(w, cx),
-            Act::Discard => self.discard(cx),
+            Act::Discard => self.ask_to_discard(w, cx),
+            Act::DiscardNow => self.discard(cx),
             Act::ToggleNav => self.show_nav = !self.show_nav,
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
             Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
@@ -258,6 +271,34 @@ impl Shell {
         if self.question.is_none() && self.menu.is_none() && self.dialog.is_none() {
             self.leave(w, cx);
         }
+        cx.notify();
+    }
+
+    /// Leads the focus from one part of the window to the next.
+    fn next_part(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let parts = self.desk.as_ref().map(|(d, n)| (d.focus_handle(cx), n.focus_handle(cx)));
+        match parts {
+            Some((desk, _)) if desk.contains_focused(w, cx) => self.tabs[self.tab as usize].focus(w, cx),
+            Some((_, nav)) if self.show_nav && !nav.contains_focused(w, cx) => nav.focus(w, cx),
+            _ => self.leave(w, cx),
+        }
+    }
+
+    /// Scrolls the ribbon to the control that has the focus.
+    fn follow_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = place_of_focus(w, cx) else { return };
+        let (view, now) = (self.strip.bounds(), self.strip.offset());
+        if view.top() <= at.top() && at.bottom() <= view.bottom() {
+            let room = px(40.0);
+            let by = (view.right() - room - at.right()).min(px(0.0)) + (view.left() + room - at.left()).max(px(0.0));
+            self.scroll_ribbon(by, cx);
+            debug_assert_eq!(now.y, px(0.0));
+        }
+    }
+
+    pub(crate) fn scroll_ribbon(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        let to = (self.strip.offset().x + by).clamp(-self.strip.max_offset().x, px(0.0));
+        self.strip.set_offset(point(to, px(0.0)));
         cx.notify();
     }
 
@@ -434,10 +475,12 @@ impl Shell {
                         .group_hover(name, move |s| s.text_color(if close { t.on_accent } else { t.text })),
                 )
         };
+        let mut path = SharedString::default();
         let (name, edited): (SharedString, bool) = match (&self.opening, &self.desk) {
             (Some(n), _) => (n.clone(), false),
             (_, Some((d, _))) => {
                 let s = d.read(cx).session().borrow();
+                path = s.path().map_or(s.name().into(), |p| p.display().to_string().into());
                 (s.name().into(), s.modified())
             }
             _ => ("".into(), false),
@@ -487,7 +530,7 @@ impl Shell {
                     .justify_end()
                     .items_baseline()
                     .gap(px(8.0))
-                    .child(strong(div()).min_w_0().truncate().child(name))
+                    .child(tipped(strong(div()).id("name").min_w_0().truncate().child(name), path))
                     .children(state.map(|s| div().flex_none().text_size(px(12.0)).text_color(t.quiet).child(s))),
             )
             .when(own, |d| {
@@ -560,12 +603,13 @@ impl Shell {
     }
 
     /// Where the user is in the document, on an island that floats over the foot of the pages.
-    fn status(&self, desk: &Entity<Desk>, cx: &App) -> Stateful<Div> {
+    fn status(&self, desk: &Entity<Desk>, room: Pixels, cx: &App) -> Stateful<Div> {
         let d = desk.read(cx);
         let s = d.session().borrow();
         let (page, layout) = (d.current(), s.layout());
         let mut texts = vec![format!("Page {} of {}", page + 1, layout.pages.len())];
         if layout.sections.len() > 1
+            && room > px(480.0)
             && let Some(p) = layout.pages.get(page)
         {
             texts.push(format!("Section {} of {}", p.section + 1, layout.sections.len()));
@@ -584,21 +628,26 @@ impl Shell {
     }
 
     /// The zoom, across from it.
-    fn zoom(&self, desk: &Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn zoom(&self, desk: &Entity<Desk>, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let scale = desk.read(cx).scale();
+        let slider = (room > px(600.0)).then(|| zoom_slider(scale, LEAST, MOST, window, cx));
         island(17.0)
+            .debug_selector(|| "Zoom".into())
             .px(px(5.0))
             .gap(px(2.0))
-            .child(tiny("minus", "Smaller", Act::ZoomOut, true).size(px(26.0)))
-            .child(zoom_slider(scale, LEAST, MOST, window, cx))
-            .child(tiny("plus", "Larger", Act::ZoomIn, true).size(px(26.0)))
+            .child(tiny("minus", "Zoom Out", Act::ZoomOut, true).size(px(26.0)))
+            .children(slider)
+            .child(tiny("plus", "Zoom In", Act::ZoomIn, true).size(px(26.0)))
             .child(div().w(px(42.0)).pr(px(6.0)).text_right().child(format!("{:.0}%", scale * 100.0)))
     }
 
     /// The strip over the foot of the pages. Only what lies on it takes the mouse.
     fn foot(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let (desk, _) = self.desk.clone()?;
-        let (status, zoom) = (self.status(&desk, cx), self.zoom(&desk, window, cx));
+        // In a narrow window there is room for what matters most.
+        let beside = if self.show_nav { px(nav::WIDTH + 12.0) } else { px(0.0) };
+        let room = window.viewport_size().width - beside - px(28.0);
+        let (status, zoom) = (self.status(&desk, room, cx), self.zoom(&desk, room, window, cx));
         let on = |d: Div| d.h(px(34.0)).flex().items_center().occlude();
         let row = div()
             .absolute()

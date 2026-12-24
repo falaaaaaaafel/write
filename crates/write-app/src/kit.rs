@@ -98,21 +98,50 @@ impl Render for Tip {
     }
 }
 
+/// Shows the whole of a text that may be cut off.
+pub fn tipped(d: Stateful<Div>, text: SharedString) -> Stateful<Div> {
+    d.when(!text.is_empty(), |d| {
+        d.tooltip(move |_, cx| cx.new(|_| Tip { text: text.clone(), key: None, drop: px(14.) }).into())
+    })
+}
+
+/// Asks what has the focus where it is.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = write, no_json)]
+struct Where;
+
+struct There(Option<Bounds<Pixels>>);
+
+impl Global for There {}
+
+/// Keeps where a control is, and lets it tell so when it has the focus.
+pub fn placed(d: Stateful<Div>, place: &Rc<Cell<Bounds<Pixels>>>) -> Stateful<Div> {
+    let (place, seen) = (place.clone(), place.clone());
+    d.relative()
+        .on_action(move |_: &Where, _, cx| cx.set_global(There(Some(place.get()))))
+        .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| ()).absolute().inset_0())
+}
+
+/// Where the control is that has the focus, if it is one that tells.
+pub fn place_of_focus(w: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+    cx.set_global(There(None));
+    w.focused(cx)?.dispatch_action(&Where, w, cx);
+    cx.global::<There>().0
+}
+
 /// Something to press. It says what it is to everyone: by its name, its tip and its key. While `on`
 /// is not set, there is nothing for it to do.
 pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, on: bool) -> Stateful<Div> {
     let name = name.into();
     let (tip, key) = (name.clone(), key_name(&act));
     // The lower edge, so that the tip never covers what it is about.
-    let (foot, below) = (Rc::new(Cell::new(px(0.))), px(8.));
-    let seen = foot.clone();
+    let (place, below) = (Rc::new(Cell::new(Bounds::default())), px(8.));
     let selector = name.clone();
-    div()
+    let button = div()
         .id(id)
         .role(Role::Button)
         .aria_label(name)
         .debug_selector(|| selector.to_string())
-        .relative()
         .when_some(key_name(&act), |d, k| d.aria_keyshortcuts(k))
         .border_1()
         .border_color(gpui::transparent_black())
@@ -126,12 +155,12 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, 
             d.tab_index(0)
                 .focus_visible(|s| s.border_color(theme().chosen_edge))
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
-        })
-        .tooltip(move |w, cx| {
-            let drop = (foot.get() - w.mouse_position().y + below).max(px(14.));
-            cx.new(|_| Tip { text: tip.clone(), key: key.clone(), drop }).into()
-        })
-        .child(canvas(move |b, _, _| seen.set(b.bottom()), |_, _, _, _| ()).absolute().inset_0())
+        });
+    let of = place.clone();
+    placed(button, &place).tooltip(move |w, cx| {
+        let drop = (of.get().bottom() - w.mouse_position().y + below).max(px(14.));
+        cx.new(|_| Tip { text: tip.clone(), key: key.clone(), drop }).into()
+    })
 }
 
 /// A large button: a picture above its name.
@@ -280,8 +309,7 @@ pub fn switch(name: &'static str, on: Option<bool>) -> Stateful<Div> {
         .justify_center()
         .when(on.is_none(), |d| d.child(icon("minus", 10., t.quiet)))
         .with_spring("knob", SpringAnimation::new(SPRING).to(place), |d, at| d.left(px(1. + 14. * at)));
-    div()
-        .id(name)
+    placed(div().id(name), &Rc::default())
         .role(Role::Switch)
         .aria_label(name)
         .aria_toggled(match on {
@@ -513,7 +541,7 @@ pub fn island(round: f32) -> Div {
 
 /// The islands of a tab, next to each other.
 pub fn shelf() -> Div {
-    div().flex_1().min_w_0().flex().gap(px(7.))
+    div().flex_none().min_w_full().flex().gap(px(7.))
 }
 
 /// Commands that belong together on an island, with their name below.

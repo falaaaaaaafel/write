@@ -6,8 +6,8 @@ use crate::{
     theme::{Tint, theme},
 };
 use gpui::{
-    AnyElement, App, Context, Corners, Entity, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription,
-    Window, canvas, div, fill, prelude::*, px,
+    AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable, KeyDownEvent, Render, Role, ScrollDelta,
+    ScrollEvent, SharedString, Subscription, Window, canvas, div, fill, prelude::*, px,
 };
 use std::{ops::Range, sync::Arc};
 use write_doc::model::IdMap;
@@ -35,6 +35,7 @@ enum Row {
 }
 
 pub struct Nav {
+    focus: FocusHandle,
     desk: Entity<Desk>,
     rows: Vec<Row>,
     /// The layout the rows were made from.
@@ -96,6 +97,7 @@ impl Nav {
     pub fn new(desk: Entity<Desk>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&desk, |nav, _, cx| nav.refresh(cx));
         let mut nav = Nav {
+            focus: cx.focus_handle().tab_stop(true),
             desk,
             rows: vec![],
             layout: None,
@@ -140,6 +142,21 @@ impl Nav {
         let from = if matches!(self.rows[i - 1], Row::Head(_)) { i - 1 } else { i };
         let (top, bottom) = (self.tops[from] - 6.0, self.tops[i + 1] + 6.0);
         self.scroll_to(self.scroll.max(bottom - self.view).min(top));
+    }
+
+    /// The arrows go from page to page while the list has the focus.
+    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let last = self.layout.as_ref().map_or(0, |l| l.pages.len().saturating_sub(1));
+        let to = match e.keystroke.key.as_str() {
+            _ if e.keystroke.modifiers.modified() => return,
+            "up" | "left" => self.current.saturating_sub(1),
+            "down" | "right" => (self.current + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.desk.update(cx, |d, cx| d.go_to_page(to, cx));
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -276,6 +293,12 @@ impl Nav {
     }
 }
 
+impl Focusable for Nav {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Nav {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
@@ -315,6 +338,12 @@ impl Render for Nav {
             .id("pages")
             .role(Role::Navigation)
             .aria_label("Pages")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(px(22.0))
+            .focus_visible(|s| s.border_color(theme().chosen_edge))
             .relative()
             .size_full()
             .flex()
