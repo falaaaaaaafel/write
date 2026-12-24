@@ -7,10 +7,11 @@ use crate::{
     kit::{bare, big, flag, group, icon, opener, shelf, small},
     page_form::{Sheet, paper_name},
     popup::{Item, Pick},
+    size::px,
     theme::theme,
     window::Shell,
 };
-use gpui::{AnyElement, Context, Div, Entity, Focusable, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, IntoElement, SharedString, Window, div, prelude::*};
 use std::rc::Rc;
 use write_doc::{
     PageChange, ParaChange, Which,

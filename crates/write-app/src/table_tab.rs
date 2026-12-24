@@ -10,12 +10,13 @@ use crate::{
     paint::ink,
     popup::{Item, Pick},
     ribbon::room,
+    size::px,
     theme::{on_page, page_color, theme, window_color},
     window::Shell,
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
-    Render, SharedString, Subscription, Toggled, Window, canvas, div, fill, point, prelude::*, px, size,
+    Render, SharedString, Subscription, Toggled, Window, canvas, div, fill, point, prelude::*, size,
 };
 use std::rc::Rc;
 use write_doc::{

@@ -8,13 +8,13 @@ use crate::{
     kit::{big, framed, group, shelf, small},
     pages::{column, row_of},
     popup::{Item, Pick},
+    size::px,
     theme::theme,
     window::Shell,
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, PathBuilder,
-    PathPromptOptions, Pixels, Render, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, px,
-    size,
+    PathPromptOptions, Pixels, Render, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, size,
 };
 use std::rc::Rc;
 use write_doc::{

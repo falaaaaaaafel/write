@@ -1,6 +1,6 @@
 //! A dark window, with white pages or dark ones.
 mod util;
-use gpui::{Hsla, TestAppContext};
+use gpui::{Hsla, TestAppContext, px, size};
 use util::*;
 use write_app::{act::Act, theme};
 use write_doc::format::Rgb;
@@ -57,4 +57,27 @@ fn a_pdf_stays_as_the_document_is(cx: &mut TestAppContext) {
     app.run(Act::Appearance(Appearance::Dark));
     app.run(Act::DarkPage);
     assert_eq!(made(&mut app).bytes.len(), bright.bytes.len());
+}
+
+#[gpui::test]
+fn larger_words_leave_the_pages_as_they_are(cx: &mut TestAppContext) {
+    let mut app = start(Some(sample()), cx);
+    app.cx.simulate_resize(size(px(1500.0), px(960.0)));
+    app.run(Act::Rulers);
+    let page = |app: &mut App| app.desk(|d| d.scale());
+    let (before, save) = (page(&mut app), app.place("Save").size);
+    app.run(Act::Resize(Some(150)));
+    assert_eq!(page(&mut app), before);
+    assert_eq!(app.place("Save").size, save.map(|n| n * 1.5));
+    // The mouse still finds what lies on the pages and on the ruler.
+    let at = app.desk(|d| d.in_window(0, 100.0, 300.0));
+    app.click(at, gpui::MouseButton::Left, 2, Default::default());
+    assert!(!app.chosen().is_empty());
+    app.tap("Horizontal Ruler");
+    assert!(app.session(|s| s.modified()), "a tab stop");
+    // A small window keeps every button within reach, and a larger one gets the size back.
+    app.cx.simulate_resize(size(px(720.0), px(480.0)));
+    assert_eq!(app.place("Save").size, save);
+    app.cx.simulate_resize(size(px(1500.0), px(960.0)));
+    assert_eq!(app.place("Save").size, save.map(|n| n * 1.5));
 }

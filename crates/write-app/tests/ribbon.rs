@@ -614,6 +614,21 @@ fn view(cx: &mut TestAppContext) {
         h.press(choice);
         assert_eq!(theme().dark, dark, "{choice}");
     }
+    let high = |h: &mut Hands| f32::from(h.app.place("Structure").size.height);
+    h.app.cx.simulate_resize(size(px(2400.0), px(1300.0)));
+    let usual = high(&mut h);
+    for (choice, much) in [
+        ("Appearance > 110 Percent", 1.1),
+        ("Appearance > 125 Percent", 1.25),
+        ("Appearance > 150 Percent", 1.5),
+        ("Appearance > 175 Percent", 1.75),
+        ("Appearance > 200 Percent", 2.0),
+        ("Appearance > 100 Percent", 1.0),
+        ("Appearance > As in System", 1.0),
+    ] {
+        h.press(choice);
+        assert!((high(&mut h) / usual - much).abs() < 0.02, "{choice}");
+    }
     h.press("Appearance > Dark");
     h.press("Dark Page");
     assert!(on_page().dark);

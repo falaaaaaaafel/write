@@ -5,9 +5,10 @@ use crate::{
     kit::icon,
     paint::stroke,
     popup::{Item, Pick},
+    size::px,
     theme::{on_page, page_color, theme},
 };
-use gpui::{AnyElement, Pixels, Window, div, prelude::*, px};
+use gpui::{AnyElement, Pixels, Window, div, prelude::*};
 use std::rc::Rc;
 use write_doc::{
     Edge, Line,

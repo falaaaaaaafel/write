@@ -2,6 +2,7 @@
 use crate::{
     desk::Desk,
     paint::{Painter, View},
+    size::{self, ratio},
     theme::on_page,
 };
 use gpui::{App, Bounds, Div, Entity, Pixels, Role, Stateful, Window, canvas, div, point, prelude::*, px};
@@ -31,10 +32,10 @@ pub fn preview(
         .role(Role::Image)
         .aria_label(name)
         .debug_selector(|| name.to_string())
-        .h(px(104.0))
+        .h(size::px(104.0))
         .flex_none()
-        .p(px(AIR))
-        .rounded(px(16.0))
+        .p(size::px(AIR))
+        .rounded(size::px(16.0))
         .bg(on_page().paper)
         .overflow_hidden()
         .child(canvas(|_, _, _| (), draw).size_full())
@@ -43,10 +44,10 @@ pub fn preview(
 fn show(sample: &Sample, painter: &Rc<RefCell<Painter>>, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
     let r = sample.rect;
     let room = |have: Pixels, need: f32| f32::from(have) / need.max(1.0);
-    let scale = (4.0f32 / 3.0).min(room(b.size.width, r.w)).min(room(b.size.height, r.h));
+    let scale = (4.0 / 3.0 * ratio()).min(room(b.size.width, r.w)).min(room(b.size.height, r.h));
     let origin = b.center() - point(px((r.x + r.w / 2.0) * scale), px((r.y + r.h / 2.0) * scale));
     let (selected, found) = (Marked::default(), IdMap::default());
-    let clip = b.dilate(px(AIR));
+    let clip = b.dilate(size::px(AIR));
     let view = View {
         layout: &sample.layout,
         page: 0,

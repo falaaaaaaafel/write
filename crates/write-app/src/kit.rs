@@ -5,13 +5,14 @@ use crate::{
     home::{Spots, spotted},
     keytips::{Does, listing},
     motion::{SPRING, Slide},
+    size::{px, usual},
     theme::{between, floating, knob, raised, theme, tile_ground},
 };
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Bounds, BoxShadow, Context, Corners, Div, ElementId, FontWeight, Global,
     Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
     ScrollHandle, SharedString, SpringAnimation, Stateful, StyleRefinement, Svg, Task, Toggled, Window, canvas, div,
-    fill, point, prelude::*, px, size, svg,
+    fill, point, prelude::*, size, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -562,7 +563,7 @@ pub fn segments(
         move |b, (), w, cx| {
             let Some((i, p)) = on.and_then(|i| Some((i, *seen.borrow().get(i)?))) else { return };
             let (time, still) = (cx.background_executor().now(), cx.reduce_motion());
-            let to = [f32::from(p.left() - b.left()), f32::from(p.size.width)];
+            let to = [usual(p.left() - b.left()), usual(p.size.width)];
             let ([x, wide], more) = slide.update(cx, |s, _| s.at(i, to, time, still));
             if more {
                 w.request_animation_frame();
@@ -759,7 +760,7 @@ pub fn scroll_bar(
     let bar = canvas(
         |_, _, _| (),
         move |b, (), w, _| {
-            let track = f32::from(b.size.height) - 8.0;
+            let track = usual(b.size.height) - 8.0;
             let long = (track * view / total).max(36.0).min(track);
             let top = 4.0 + (track - long) * (at / (total - view)).clamp(0.0, 1.0);
             let over = b.contains(&w.mouse_position()) || held;
@@ -776,7 +777,7 @@ pub fn scroll_bar(
             w.paint_quad(fill(thumb, ink).corner_radii(px(wide / 2.0)));
 
             let place = move |y: Pixels, hold: Pixels| {
-                f32::from(y - b.top() - hold - px(4.0)) / (track - long).max(1.0) * (total - view)
+                usual(y - b.top() - hold - px(4.0)) / (track - long).max(1.0) * (total - view)
             };
             let (g, s) = (grip.clone(), set.clone());
             w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
@@ -841,16 +842,16 @@ pub fn zoom_slider(scale: f32, least: f32, most: f32, window: &mut Window, cx: &
                 |_, _, _| (),
                 move |b, (), w, _| {
                     let t = theme();
-                    const KNOB: Pixels = px(18.0);
-                    let (left, long) = (b.left() + KNOB / 2.0, b.size.width - KNOB);
+                    let round = px(9.0);
+                    let (left, long) = (b.left() + round, b.size.width - round * 2.0);
                     let y = b.center().y;
                     let line = Bounds::new(point(left, y - px(2.0)), size(long, px(4.0)));
                     w.paint_quad(fill(line, t.press).corner_radii(px(2.0)));
                     let done = Bounds::new(line.origin, size(long * at, px(4.0)));
                     w.paint_quad(fill(done, t.chosen_edge).corner_radii(px(2.0)));
-                    let knob = Bounds::centered_at(point(left + long * at, y), size(KNOB, KNOB));
-                    w.paint_drop_shadows(knob, Corners::all(KNOB / 2.0), &crate::theme::knob());
-                    w.paint_quad(fill(knob, gpui::white()).corner_radii(KNOB / 2.0));
+                    let knob = Bounds::centered_at(point(left + long * at, y), size(round * 2.0, round * 2.0));
+                    w.paint_drop_shadows(knob, Corners::all(round), &crate::theme::knob());
+                    w.paint_quad(fill(knob, gpui::white()).corner_radii(round));
                     let read = move |x: Pixels| scale_at(f32::from(x - left) / f32::from(long));
                     let g = grip.clone();
                     w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {

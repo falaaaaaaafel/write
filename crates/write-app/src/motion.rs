@@ -1,9 +1,8 @@
 //! Movement in the window. It is short, it shows where something comes from, and there is none for those
 //! who asked their system for less of it. Text and the caret never move this way.
+use crate::size::px;
 use crate::theme::theme;
-use gpui::{
-    Animation, AnimationElement, AnimationExt, App, ElementId, IntoElement, SpringConfig, SpringState, Styled, px,
-};
+use gpui::{Animation, AnimationElement, AnimationExt, App, ElementId, IntoElement, SpringConfig, SpringState, Styled};
 use std::time::{Duration, Instant};
 
 /// How long it takes the ground of the window to get another colour.

@@ -5,11 +5,12 @@ use crate::{
     desk::Desk,
     dialog::{Deed, Form},
     kit::{card, icon, line, pair, radio, segments, switch_line},
+    size::px,
     theme::theme,
 };
 use gpui::{
     AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, Render,
-    Role, SharedString, Subscription, Window, div, prelude::*, px,
+    Role, SharedString, Subscription, Window, div, prelude::*,
 };
 use write_session::{Sort, SortAs, SortKey, Sortable};
 

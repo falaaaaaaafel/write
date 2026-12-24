@@ -4,11 +4,12 @@ use crate::{
     combo::{Combo, Leaving},
     kit::{button, card, icon, labelled, line, pair, radio, segments, switch_line},
     shift::Shift,
+    size::{px, usual},
     theme::theme,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render,
-    Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, px, size,
+    Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, size,
 };
 use write_doc::{
     ParaChange,
@@ -358,8 +359,8 @@ impl ParaForm {
         let align = self.align.unwrap_or_default();
         let draw = move |b: Bounds<gpui::Pixels>, w: &mut Window| {
             // As wide as the text of a page of A4 with margins of an inch.
-            let scale = (f32::from(b.size.width) - 32.0) / 451.0;
-            let mut y = f32::from(b.top()) + 10.0;
+            let scale = (usual(b.size.width) - 32.0) / 451.0;
+            let mut y = usual(b.top()) + 10.0;
             let mut line = |from: f32, to: f32, part: f32, high: f32, dark: bool| {
                 let long = (to - from).max(0.0) * part;
                 let x = match align {

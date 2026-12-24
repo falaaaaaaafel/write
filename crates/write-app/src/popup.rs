@@ -5,11 +5,12 @@ use crate::{
     keytips::{Does, Part, listing, part},
     kit::{button, framed, icon, strong},
     motion::{From, appear, dim},
+    size::px,
     theme::{floating, on, theme},
 };
 use gpui::{
     AnyElement, App, BoxShadow, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    Role, ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, canvas, deferred, div, prelude::*, px,
+    Role, ScrollHandle, SharedString, Stateful, Toggled, Window, anchored, canvas, deferred, div, prelude::*,
 };
 use std::{cell::Cell, rc::Rc};
 

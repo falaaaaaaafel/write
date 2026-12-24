@@ -4,13 +4,14 @@ use crate::{
     clipboard::{self, Taken},
     keytips::{Does, listing},
     kit::{Blink, placed},
+    size::px,
     theme::theme,
 };
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
     Role, ShapedLine, SharedString, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas,
-    div, fill, point, prelude::*, px, size,
+    div, fill, point, prelude::*, size,
 };
 use std::{ops::Range, rc::Rc};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};

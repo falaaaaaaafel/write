@@ -5,11 +5,12 @@ use crate::{
     dialog::{Deed, Form},
     files::kind,
     kit::{card, line, pair, radio, segments, switch_line},
+    size::px,
     window::Shell,
 };
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, Render, Role, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    KeyDownEvent, Render, Role, SharedString, Subscription, Task, Window, div, prelude::*,
 };
 use std::path::PathBuf;
 use write_session::{Error, MadePdf, PdfWishes, session_name};

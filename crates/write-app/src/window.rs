@@ -23,6 +23,7 @@ use crate::{
     picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
     rulers::{ROOM, Rulers},
+    size::{self, px},
     sort_form::SortForm,
     spread::{LEAST, MOST},
     table_tab::{CountForm, Making, table_menu},
@@ -32,7 +33,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity,
     FocusHandle, Focusable, HitboxBehavior, Hsla, ModifiersChangedEvent, MouseButton, Pixels, Point, Render,
     ResizeEdge, Role, SharedString, Size, Stateful, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
+    WindowDecorations, WindowHandle, WindowOptions, canvas, div, point, prelude::*, size,
 };
 use std::path::PathBuf;
 use write_doc::table::TableChange;
@@ -124,7 +125,7 @@ pub struct Shell {
 
 /// Opens a window with a file or, without one, an empty document.
 pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<WindowHandle<Shell>>> {
-    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    let bounds = Bounds::centered(None, size(gpui::px(1440.0), gpui::px(900.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -134,7 +135,7 @@ pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<Win
         }),
         window_decorations: Some(WindowDecorations::Client),
         window_background: gpui::WindowBackgroundAppearance::Transparent,
-        window_min_size: Some(size(px(720.0), px(480.0))),
+        window_min_size: Some(size(gpui::px(size::LEAST.0), gpui::px(size::LEAST.1))),
         app_id: Some("write-app".into()),
         ..Default::default()
     };
@@ -389,6 +390,7 @@ impl Shell {
             Act::Signs => choose(cx, |s| s.signs = !s.signs),
             Act::Rulers => choose(cx, |s| s.rulers = !s.rulers),
             Act::Appearance(to) => choose(cx, |s| s.appearance = *to),
+            Act::Resize(to) => choose(cx, |s| s.size = *to),
             Act::DarkPage => choose(cx, |s| s.dark_page = !s.dark_page),
             Act::NextTabKind => self.rulers.iter().for_each(|r| r.update(cx, Rulers::next_kind)),
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
@@ -938,6 +940,7 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        size::follow(settings(cx).size, window, cx);
         self.show_look(window, cx);
         self.show_numbers(cx);
         cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some()));
@@ -1045,8 +1048,8 @@ impl Render for Shell {
 
 // --- The frame that Write draws itself when the desktop leaves that to it -----------------------
 
-const SHADOW: Pixels = px(12.0);
-const ROUND: Pixels = px(18.0);
+const SHADOW: Pixels = gpui::px(12.0);
+const ROUND: Pixels = gpui::px(18.0);
 
 /// Gives something as large as the window the corners that the window has.
 fn rounded(d: Stateful<Div>, window: &Window) -> Stateful<Div> {

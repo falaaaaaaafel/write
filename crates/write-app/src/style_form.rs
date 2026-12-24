@@ -7,11 +7,12 @@ use crate::{
     home::{dressed, font_choices, read_size, size_name, style_name, typeface},
     inks::{Inks, Row},
     kit::{card, framed, line, mark_box},
+    size::px,
     theme::theme,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 use std::sync::Arc;
 use write_doc::{

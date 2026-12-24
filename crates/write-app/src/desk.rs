@@ -11,7 +11,8 @@ use crate::{
     paint::{Painter, View, stroke},
     pictures::Pictures,
     reader::Telling,
-    spread::{FOOT, LEAST, MOST, Spread, Zoom},
+    size::{self, ratio},
+    spread::{LEAST, MOST, Spread, Zoom, foot},
     structure::{self, Room},
     theme::{deep, on_page, paper, theme},
     window::Tab,
@@ -480,7 +481,7 @@ impl Desk {
             at.max(to + edge - room).min(from - edge - cover)
         };
         self.scroll.0 = near(self.scroll.0, r.x, r.right(), self.room.0, EDGE.0, 0.0);
-        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1 - FOOT, EDGE.1, self.cover);
+        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1 - foot(), EDGE.1, self.cover);
         self.keep_inside();
     }
 
@@ -508,7 +509,7 @@ impl Desk {
     pub(crate) fn go_far<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
         let out = self.show(false, cx, f);
         if let Some((_, r)) = self.focus_at() {
-            let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - FOOT - EDGE.1);
+            let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - foot() - EDGE.1);
             if r.y < top || r.bottom() > bottom {
                 self.scroll.1 = r.y - self.cover - (self.room.1 - self.cover) * 0.35;
                 self.keep_inside();
@@ -1087,12 +1088,13 @@ impl Desk {
         };
         let (k, several) = (self.spread.factor(), session.layout().sections.len() > 1);
         const HIGH: f32 = 24.0;
+        let z = ratio();
         let chip = |footer: bool| {
             let m = session.margin_of(now.page, footer)?;
             let on = footer == now.footer;
             let name = margin_name(&m);
             let edge = if footer { page.body.bottom() } else { page.body.y };
-            let y = r.y + edge * k - self.scroll.1 + if footer { -HIGH } else { 0.0 };
+            let y = (r.y + edge * k - self.scroll.1) / z + if footer { -HIGH } else { 0.0 };
             let more = several.then(|| {
                 let same = if m.shared() { "  ·  Same as Previous" } else { "" };
                 format!("Section {}{same}", m.section + 1)
@@ -1105,15 +1107,15 @@ impl Desk {
             };
             let chip = chip
                 .absolute()
-                .left(px(r.x - self.scroll.0 + 6.0))
-                .top(px(y))
-                .h(px(HIGH))
-                .px(px(9.0))
+                .left(size::px((r.x - self.scroll.0) / z + 6.0))
+                .top(size::px(y))
+                .h(size::px(HIGH))
+                .px(size::px(9.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .map(|d| if footer { d.rounded_t(px(8.0)) } else { d.rounded_b(px(8.0)) })
-                .text_size(px(12.0))
+                .gap(size::px(6.0))
+                .map(|d| if footer { d.rounded_t(size::px(8.0)) } else { d.rounded_b(size::px(8.0)) })
+                .text_size(size::px(12.0))
                 .bg(if on { deep(t.rose) } else { t.surface })
                 .text_color(if on { t.on_accent } else { t.rose })
                 .when(!on, |d| d.border_color(t.rose.opacity(0.55)).hover(|s| s.bg(t.hover)))
@@ -1137,6 +1139,7 @@ impl Desk {
         }
         let session = self.session.borrow();
         let (layout, writing) = (session.layout(), session.margin().map(|m| m.page));
+        let z = ratio();
         let beside = |page: usize| {
             let r = self.spread.pages[page];
             // Pages next to this one keep half of what is between them.
@@ -1144,10 +1147,10 @@ impl Desk {
             let left = row.clone().filter(|p| p.right() <= r.x).map(|p| (p.right() + r.x) / 2.0).reduce(f32::max);
             let right = row.filter(|p| p.x >= r.right()).map(|p| (p.x + r.right()) / 2.0).reduce(f32::min);
             let room = Room {
-                paper: Rect::new(r.x - self.scroll.0, r.y - self.scroll.1, r.w, r.h),
-                left: left.map_or(4.0, |x| x - self.scroll.0),
-                right: right.map_or(self.room.0 - 16.0, |x| x - self.scroll.0),
-                factor: self.spread.factor(),
+                paper: Rect::new((r.x - self.scroll.0) / z, (r.y - self.scroll.1) / z, r.w / z, r.h / z),
+                left: left.map_or(4.0, |x| (x - self.scroll.0) / z),
+                right: right.map_or(self.room.0 / z - 16.0, |x| (x - self.scroll.0) / z),
+                factor: self.spread.factor() / z,
                 scale: self.spread.scale,
             };
             structure::signs(layout, page, &layout.structure(page), &room)
@@ -1175,20 +1178,25 @@ impl Desk {
             (o.page, (b.middle().0, b.bottom()), text)
         };
         let r = self.spread.pages.get(page)?;
-        let (x, y) = (r.x + x * k - self.scroll.0, r.y + y * k - self.scroll.1 + 12.0);
+        let z = ratio();
+        let (x, y) = ((r.x + x * k - self.scroll.0) / z, (r.y + y * k - self.scroll.1) / z + 12.0);
         const WIDE: f32 = 200.0;
         let chip = div()
             .debug_selector(|| "size".into())
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(9.0))
+            .px(size::px(10.0))
+            .py(size::px(4.0))
+            .rounded(size::px(9.0))
             .bg(t.chip)
             .text_color(t.on_chip)
-            .text_size(px(12.0))
-            .line_height(px(16.0))
+            .text_size(size::px(12.0))
+            .line_height(size::px(16.0))
             .whitespace_nowrap()
             .child(text);
-        let place = div().absolute().left(px(x - WIDE / 2.0)).top(px(y.min(self.room.1 - 34.0))).w(px(WIDE));
+        let place = div()
+            .absolute()
+            .left(size::px(x - WIDE / 2.0))
+            .top(size::px(y.min(self.room.1 / z - 34.0)))
+            .w(size::px(WIDE));
         Some(place.flex().justify_center().child(chip).into_any_element())
     }
 

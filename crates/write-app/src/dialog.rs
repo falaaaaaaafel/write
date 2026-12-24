@@ -5,12 +5,13 @@ use crate::{
     desk::Desk,
     kit::{button, card, line, segments, strong},
     para_form::{ParaForm, Part},
+    size::px,
     style_form::{Rebased, StyleForm},
     theme::{floating, theme},
 };
 use gpui::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use std::rc::Rc;
 use write_doc::StyleDraft;

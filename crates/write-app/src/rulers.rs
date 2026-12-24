@@ -8,12 +8,13 @@ use crate::{
     files::paper,
     kit::{FONT, press},
     paint::{stroke, trace},
+    size::{px, ratio, usual},
     theme::theme,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, Hitbox, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, Role, SharedString, Subscription, TextAlign,
-    TextRun, Window, canvas, div, fill, font, point, prelude::*, px, size,
+    TextRun, Window, canvas, div, fill, font, point, prelude::*, size,
 };
 use write_doc::format::{LineStyle, Tab, TabAlign};
 use write_layout::object::Step;
@@ -131,7 +132,8 @@ impl Rulers {
     fn find(&self, down: bool, b: Bounds<Pixels>, p: Point<Pixels>, cx: &App) -> Option<(Ruler, Option<Grip>)> {
         let (r, k) = (self.now(cx)?, self.desk.read(cx).factor());
         let (x, y) = self.paper(&r, p, cx);
-        let grip = if down { Self::beside(&r, y, k) } else { self.above(&r, x, f32::from(p.y - b.top()), k) };
+        let k = k / ratio();
+        let grip = if down { Self::beside(&r, y, k) } else { self.above(&r, x, usual(p.y - b.top()), k) };
         Some((r, grip))
     }
 
@@ -265,7 +267,7 @@ impl Rulers {
     fn paint_above(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let Some(r) = self.now(cx) else { return };
         let (at, k) = self.scale(&r, cx);
-        let x = |v: f32| at.x + px(v * k);
+        let x = |v: f32| at.x + gpui::px(v * k);
         let (top, foot) = (b.top() + px(BAND.0), b.top() + px(BAND.1));
         let sides = [Side::Left, Side::Right].map(|s| x(self.at(&r, Grip::Margin(s))));
         let whole = Bounds::from_corners(point(x(0.0), top), point(x(r.paper.0), foot));
@@ -273,7 +275,7 @@ impl Rulers {
         band(whole, inside, w);
         let zero = r.place(0.0);
         let measure = Measure::with(paper(cx));
-        for (v, mark) in marks(-zero, r.paper.0 - zero, k, measure) {
+        for (v, mark) in marks(-zero, r.paper.0 - zero, k / ratio(), measure) {
             // Counted from where the text begins, on either side.
             let v = if r.back { -v } else { v };
             let on = point(x(zero + v), whole.center().y);
@@ -314,12 +316,12 @@ impl Rulers {
     fn paint_beside(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let Some(r) = self.now(cx) else { return };
         let (at, k) = self.scale(&r, cx);
-        let y = |v: f32| at.y + px(v * k);
+        let y = |v: f32| at.y + gpui::px(v * k);
         let (left, right) = (b.left() + px(BAND.0), b.left() + px(BAND.1));
         let sides = [Side::Top, Side::Bottom].map(|s| y(self.at(&r, Grip::Margin(s))));
         let whole = Bounds::from_corners(point(left, y(0.0)), point(right, y(r.paper.1)));
         band(whole, Bounds::from_corners(point(left, sides[0]), point(right, sides[1])), w);
-        for (v, mark) in marks(-r.body.y, r.paper.1 - r.body.y, k, Measure::with(paper(cx))) {
+        for (v, mark) in marks(-r.body.y, r.paper.1 - r.body.y, k / ratio(), Measure::with(paper(cx))) {
             let on = point(whole.center().x, y(r.body.y + v));
             if on.y > whole.top() + px(3.0) && on.y < whole.bottom() - px(3.0) {
                 scale_mark(on, mark, true, w, cx);
@@ -338,11 +340,11 @@ impl Rulers {
         let (Some(d), Some(r)) = (self.drag.as_ref().filter(|d| d.moved && !d.off), self.now(cx)) else { return };
         let (at, k) = self.scale(&r, cx);
         let (a, z) = if matches!(d.grip, Grip::Margin(Side::Top | Side::Bottom)) {
-            let y = at.y + px(d.to * k);
-            (point(at.x.max(b.left()), y), point((at.x + px(r.paper.0 * k)).min(b.right()), y))
+            let y = at.y + gpui::px(d.to * k);
+            (point(at.x.max(b.left()), y), point((at.x + gpui::px(r.paper.0 * k)).min(b.right()), y))
         } else {
-            let x = at.x + px(d.to * k);
-            (point(x, at.y.max(b.top())), point(x, (at.y + px(r.paper.1 * k)).min(b.bottom())))
+            let x = at.x + gpui::px(d.to * k);
+            (point(x, at.y.max(b.top())), point(x, (at.y + gpui::px(r.paper.1 * k)).min(b.bottom())))
         };
         if b.contains(&a) || b.contains(&z) {
             stroke(a, z, px(1.0), LineStyle::Dashed, theme().accent, w);
@@ -374,9 +376,9 @@ impl Rulers {
         const WIDE: f32 = 200.0;
         let down = matches!(d.grip, Grip::Margin(Side::Top | Side::Bottom));
         let (x, y) = if down {
-            (px(ROOM.1 + 8.0), at.y - origin.y + px(d.to * k + ROOM.0 - 12.0))
+            (px(ROOM.1 + 8.0), at.y - origin.y + gpui::px(d.to * k) + px(ROOM.0 - 12.0))
         } else {
-            (at.x - origin.x + px(d.to * k + ROOM.1 - WIDE / 2.0), px(ROOM.0 + 6.0))
+            (at.x - origin.x + gpui::px(d.to * k) + px(ROOM.1 - WIDE / 2.0), px(ROOM.0 + 6.0))
         };
         let chip = div()
             .debug_selector(|| "size".into())

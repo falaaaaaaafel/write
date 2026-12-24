@@ -3,11 +3,12 @@ use crate::{
     desk::Desk,
     kit::{scroll_bar, strong, tile},
     paint::View,
+    size::{px, ratio, usual},
     theme::{Tint, on_page, theme},
 };
 use gpui::{
     AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable, KeyDownEvent, Render, Role, ScrollDelta,
-    ScrollEvent, SharedString, Subscription, Window, canvas, div, fill, prelude::*, px,
+    ScrollEvent, SharedString, Subscription, Window, canvas, div, fill, prelude::*,
 };
 use std::{ops::Range, sync::Arc};
 use write_doc::model::IdMap;
@@ -162,7 +163,7 @@ impl Nav {
 
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let by = match e.delta {
-            ScrollDelta::Pixels(d) => f32::from(d.y),
+            ScrollDelta::Pixels(d) => usual(d.y),
             ScrollDelta::Lines(d) => d.y * 40.0,
         };
         self.scroll_to(self.scroll - by);
@@ -202,7 +203,7 @@ impl Nav {
                     _ => "file",
                 };
                 let bar = div()
-                    .h(px(HEAD))
+                    .flex_1()
                     .px(px(10.0))
                     .flex()
                     .items_center()
@@ -211,13 +212,13 @@ impl Nav {
                     .rounded_t(px(14.0))
                     .child(tile(sign, t.strong, 20.0))
                     .child(head);
-                div().when(i > 0, |d| d.pt(px(APART))).child(bar).into_any_element()
+                div().size_full().flex().flex_col().when(i > 0, |d| d.pt(px(APART))).child(bar).into_any_element()
             }
             Row::Pages(section, pages, end) => {
                 let t = tint(section);
                 let thumbs: Vec<_> = pages.map(|n| self.thumb(n, &layout, t, cx)).collect();
                 div()
-                    .h(px(self.tops[i + 1] - self.tops[i]))
+                    .size_full()
                     .bg(t.soft)
                     .flex()
                     .gap(px(GAP))
@@ -245,7 +246,7 @@ impl Nav {
                     layout: &layout,
                     page: n,
                     origin: b.origin,
-                    scale,
+                    scale: scale * ratio(),
                     clip,
                     selected: &none,
                     found: &nothing,
@@ -308,14 +309,15 @@ impl Render for Nav {
         let rows: Vec<_> = (0..self.rows.len())
             .filter(seen)
             .map(|i| {
-                let top = px((self.tops[i] - self.scroll).round());
-                div().absolute().left_0().right_0().top(top).child(self.row(i, cx))
+                // Whole pixels, or a line would show between the parts of a card.
+                let [top, end] = [i, i + 1].map(|n| px(self.tops[n] - self.scroll).round());
+                div().absolute().left_0().right_0().top(top).h(end - top).child(self.row(i, cx))
             })
             .collect();
         let measure = canvas(
             move |b, _, cx| {
                 me.update(cx, |nav, cx| {
-                    let view = f32::from(b.size.height);
+                    let view = usual(b.size.height);
                     if nav.view != view {
                         nav.view = view;
                         nav.reveal(nav.current);

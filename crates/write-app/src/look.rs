@@ -3,9 +3,10 @@ use crate::{
     act::Act,
     choices::settings,
     popup::{Item, Pick},
+    size::{SIZES, px},
     theme::{Theme, ground, theme_of},
 };
-use gpui::{AnyElement, App, Bounds, ContentMask, Pixels, Window, canvas, div, fill, point, prelude::*, px, size};
+use gpui::{AnyElement, App, Bounds, ContentMask, Pixels, Window, canvas, div, fill, point, prelude::*, size};
 use std::rc::Rc;
 use write_session::Appearance;
 
@@ -22,7 +23,28 @@ pub(crate) fn look_items(cx: &App) -> Vec<Item> {
         on: now.appearance == look,
         face: Rc::new(move || face(name, look)),
     };
-    vec![Item::Head("Window"), Item::Grid(3, (108.0, 94.0), 6.0, LOOKS.map(pick).into())]
+    // What everything gets in a window with room for it.
+    let size = |to: Option<u16>| {
+        let name = to.map_or("As in System".into(), |n| format!("{n} Percent"));
+        let words = to.map_or("System".into(), |n| format!("{n}%"));
+        Pick {
+            name: name.into(),
+            act: Act::Resize(to),
+            more: None,
+            on: now.size == to,
+            face: Rc::new(move || {
+                let middle = div().size_full().flex().items_center().justify_center();
+                middle.child(words.clone()).into_any_element()
+            }),
+        }
+    };
+    let sizes = [None].into_iter().chain(SIZES.map(Some)).map(size).collect();
+    vec![
+        Item::Head("Window"),
+        Item::Grid(3, (108.0, 94.0), 6.0, LOOKS.map(pick).into()),
+        Item::Head("Size of Words and Buttons"),
+        Item::Grid(4, (79.0, 34.0), 6.0, sizes),
+    ]
 }
 
 /// A small window, half bright and half dark when that is up to the desktop.

@@ -3,11 +3,12 @@ use crate::{
     field::{Field, Typed},
     keytips::{Does, listing},
     kit::{boxed, icon},
+    size::px,
     theme::theme,
 };
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Window, div, prelude::*,
 };
 use write_doc::Paper;
 

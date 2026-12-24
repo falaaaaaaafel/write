@@ -5,11 +5,12 @@ use crate::{
     desk::Desk,
     field::{Field, Typed},
     kit::{framed, icon, press, strong, switch, tiny},
+    size::px,
     theme::{floating, theme},
 };
 use gpui::{
     Context, Div, Entity, Focusable, IntoElement, MouseButton, Render, Role, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 use write_doc::Selection;
 use write_session::Query;

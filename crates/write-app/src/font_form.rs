@@ -9,10 +9,11 @@ use crate::{
     kit::{card, line, mark_box, pair, switch, switch_line},
     preview::preview,
     shift::Shift,
+    size::px,
 };
 use gpui::{
     AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Window, div, prelude::*,
 };
 use std::sync::Arc;
 use write_doc::{CharChange, SIZE_RANGE, SIZES, format::LineStyle};

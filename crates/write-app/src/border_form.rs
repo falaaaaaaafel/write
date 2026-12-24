@@ -8,11 +8,12 @@ use crate::{
     home::drawn_line,
     inks::{Inks, Row},
     kit::{card, icon, line, mark_box, radio, segments},
+    size::px,
     theme::{on_page, page_color, theme},
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
-    Render, Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, px, size,
+    Render, Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, size,
 };
 use write_doc::{
     Edge, Line,

@@ -3,12 +3,13 @@
 use crate::{
     act::Act,
     kit::strong,
+    size::px,
     theme::{floating, theme},
     window::{Shell, Tab},
 };
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, FocusHandle, Global, IntoElement, KeyDownEvent, Pixels,
-    ScrollHandle, SharedString, Window, WindowId, canvas, div, point, prelude::*, px,
+    ScrollHandle, SharedString, Window, WindowId, canvas, div, point, prelude::*,
 };
 use std::collections::HashMap;
 

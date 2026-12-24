@@ -11,6 +11,7 @@ impl Global for Chosen {}
 pub fn load(cx: &mut App) {
     if !cx.has_global::<Chosen>() {
         cx.set_global(Chosen(Settings::load(state_folder(cx).as_deref())));
+        cx.on_text_scale_factor_change(|cx| cx.refresh_windows()).detach();
         show(cx);
     }
 }

@@ -4,18 +4,19 @@ use crate::{
     choices::settings,
     keytips::{Part, part},
     kit::{big, group, icon, press, shelf, strong, toggle},
+    size::{px, usual},
     spread::Zoom,
     theme::theme,
     window::{Shell, Tab},
 };
-use gpui::{AnyElement, App, Context, IntoElement, Role, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, IntoElement, Role, Window, div, prelude::*};
 use std::path::Path;
 use write_session::session_name;
 
 /// The width that there is for a tab.
 pub(crate) fn room(w: &Window) -> f32 {
     let own_frame = matches!(w.window_decorations(), gpui::Decorations::Client { .. });
-    f32::from(w.viewport_size().width) - if own_frame { 48.0 } else { 24.0 }
+    usual(w.viewport_size().width) - if own_frame { 48.0 } else { 24.0 }
 }
 
 impl Shell {

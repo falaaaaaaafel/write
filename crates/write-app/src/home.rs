@@ -13,12 +13,13 @@ use crate::{
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
     ribbon::room,
+    size::px,
     theme::{color, theme, window_color},
     window::Shell,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, Pixels, SharedString,
-    Window, canvas, div, prelude::*, px,
+    Window, canvas, div, prelude::*,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use write_doc::{

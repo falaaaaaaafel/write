@@ -6,11 +6,12 @@ use crate::{
     keytips::{Does, listing},
     kit::{boxed, icon},
     motion::{From, appear},
+    size::px,
     theme::{floating, theme},
 };
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
+    SharedString, Subscription, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, uniform_list,
 };
 use std::rc::Rc;
 

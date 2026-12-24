@@ -5,11 +5,12 @@ use crate::{
     field::{Field, Typed},
     home::{STANDARD, hex, swatch},
     kit::{framed, icon},
+    size::px,
     theme::theme,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role, SharedString,
-    Subscription, Toggled, Window, div, prelude::*, px,
+    Subscription, Toggled, Window, div, prelude::*,
 };
 use write_doc::{format::Rgb, theme::Paint};
 

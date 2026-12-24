@@ -163,6 +163,8 @@ pub enum Act {
     Signs,
     /// A dark window or a bright one.
     Appearance(Appearance),
+    /// How large the words and buttons are, in percent. Without a number, as the desktop has them.
+    Resize(Option<u16>),
     /// Dark pages in a dark window, or no longer.
     DarkPage,
     /// Shows the rulers, or no longer.

@@ -4,11 +4,12 @@ use crate::{
     combo::{Combo, Leaving},
     dialog::{Deed, Form},
     kit::{card, icon, labelled, line, pair, radio, segments, switch_line},
+    size::{px, usual},
     theme::theme,
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
-    Render, Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, px, size,
+    Render, Role, SharedString, Subscription, Window, canvas, div, fill, point, prelude::*, size,
 };
 use std::sync::Arc;
 use write_doc::{
@@ -35,7 +36,7 @@ impl Sheet {
     /// Draws the page as large as there is room for.
     pub fn draw(self, b: Bounds<Pixels>, w: &mut Window) {
         let t = theme();
-        let k = (f32::from(b.size.width) / self.size.0).min(f32::from(b.size.height) / self.size.1);
+        let k = (usual(b.size.width) / self.size.0).min(usual(b.size.height) / self.size.1);
         let (wide, high) = (self.size.0 * k, self.size.1 * k);
         let corner = b.center() - point(px(wide / 2.0), px(high / 2.0));
         let at = |x: f32, y: f32| corner + point(px(x * k), px(y * k));
@@ -55,10 +56,10 @@ impl Sheet {
         let body = area(left, m.top.abs(), inner, tall);
         w.paint_quad(fill(body, t.accent.opacity(0.07)));
         // Text as bars: a paragraph of four lines, and then another one.
-        let (bar, pitch) = ((f32::from(b.size.height) / 60.0).clamp(1.2, 3.5), (high / 17.0).max(3.0));
+        let (bar, pitch) = ((usual(b.size.height) / 60.0).clamp(1.2, 3.5), (high / 17.0).max(3.0));
         let mut y = pitch * 0.4;
         let mut i = 0;
-        while y + bar <= f32::from(body.size.height) {
+        while y + bar <= usual(body.size.height) {
             let long = body.size.width * [0.98, 0.94, 1.0, 0.55][i % 4];
             let line = Bounds::new(body.origin + point(px(0.0), px(y)), size(long, px(bar)));
             w.paint_quad(fill(line, t.accent.opacity(0.45)).corner_radii(px(bar / 2.0)));

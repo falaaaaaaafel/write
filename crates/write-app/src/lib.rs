@@ -39,6 +39,7 @@ mod ribbon;
 mod rulers;
 mod shift;
 mod signs;
+pub mod size;
 mod sort_form;
 pub mod spread;
 mod structure;

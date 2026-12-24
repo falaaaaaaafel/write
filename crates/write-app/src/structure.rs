@@ -5,6 +5,7 @@ use crate::{
     kit::{icon, strong, tipped},
     pages::margin_name,
     paint::{View, stroke, trace},
+    size,
     theme::{on_page, raised, theme},
 };
 use gpui::{
@@ -120,7 +121,7 @@ fn tie(text: &[Rect], p: Rect) -> Option<Tie> {
 
 // --- Beside the page ----------------------------------------------------------------------------------
 
-/// Where a page is on the desk, and how far signs may go on either side of it.
+/// Where a page is on the desk, and how far signs may go on either side of it, in pixels of the usual size.
 pub struct Room {
     pub paper: Rect,
     pub left: f32,
@@ -272,7 +273,7 @@ impl Side {
             let named = named.into_iter().map(|a| a.sign(layout, page).name).collect();
             let id = (ElementId::from((self.name, page)), n.to_string());
             let sign = show(id.into(), about.sign(layout, page), about.high(words), (named, count), words);
-            let place = div().absolute().left(px(self.from)).w(px(wide)).top(px(y)).flex();
+            let place = div().absolute().left(size::px(self.from)).w(size::px(wide)).top(size::px(y)).flex();
             place.when(left, |d| d.justify_end()).child(sign).into_any_element()
         };
         out.into_iter().enumerate().map(one).collect()
@@ -309,16 +310,16 @@ fn show(id: ElementId, s: Sign, high: f32, (others, count): (Vec<SharedString>, 
         })
         .flex_none()
         .max_w_full()
-        .h(px(high))
-        .min_w(px(HIGH))
+        .h(size::px(high))
+        .min_w(size::px(HIGH))
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .rounded(px(HIGH / 2.0))
+        .gap(size::px(6.0))
+        .rounded(size::px(HIGH / 2.0))
         .bg(s.ground)
         .shadow(raised())
-        .text_size(px(12.0))
-        .line_height(px(15.0))
+        .text_size(size::px(12.0))
+        .line_height(size::px(15.0))
         .text_color(t.text)
         .cursor_default();
     let more = s.more.clone().map(|m| {
@@ -327,8 +328,8 @@ fn show(id: ElementId, s: Sign, high: f32, (others, count): (Vec<SharedString>, 
     });
     let rest = (count > 0).then(|| div().flex_none().text_color(t.quiet).child(format!("+{count}")));
     let sign = if words {
-        sign.pl(px(8.0))
-            .pr(px(11.0))
+        sign.pl(size::px(8.0))
+            .pr(size::px(11.0))
             .child(icon(s.image, 14.0, s.ink))
             .child(div().min_w_0().flex().flex_col().child(strong(div()).truncate().child(name)).children(more))
             .children(rest)
