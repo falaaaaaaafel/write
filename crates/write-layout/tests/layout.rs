@@ -459,3 +459,21 @@ fn typing_only_shapes_what_changed_and_ends_up_the_same() {
         assert_eq!(lines(&l), lines(&lay(&d)));
     }
 }
+
+#[test]
+fn dr_shapes_of_strict_files_are_shapes_too() {
+    let pale = "<a:schemeClr val=\"accent1\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>";
+    let usual = float("<wp:wrapNone/>", 100, 100, 150, 60).replace("<a:srgbClr val=\"FF0000\"/>", pale);
+    let strict = usual.replace("wps:", "wp:").replace("0000\"/>", "0%\"/>");
+    assert!(strict.contains("\"20%\""));
+    let art = |xml: &str| {
+        let l = lay(&open(&format!("<w:p>{xml}</w:p>")));
+        l.pages[0].items.iter().find_map(|i| match &i.what {
+            What::Art { art, .. } => Some(format!("{art:?}")),
+            _ => None,
+        })
+    };
+    assert_ne!(usual, strict);
+    assert!(art(&usual).unwrap().starts_with("Shape"));
+    assert_eq!(art(&strict), art(&usual));
+}

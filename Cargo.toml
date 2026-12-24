@@ -18,6 +18,7 @@ all = { level = "warn", priority = -1 }
 
 [profile.dev]
 debug = "line-tables-only"
+opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
@@ -25,3 +26,10 @@ debug = false
 
 [profile.release]
 lto = "thin"
+
+# Nearly as fast as release, and built in seconds. For trying things out.
+[profile.quick]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256

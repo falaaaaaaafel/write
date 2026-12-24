@@ -1,0 +1,15 @@
+[package]
+name = "write-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Everything Write does with an open document, without a window"
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2"
+write-doc = { path = "../write-doc" }
+write-layout = { path = "../write-layout" }

@@ -543,8 +543,8 @@ impl ParaBox {
         if end && n > 0 && self.lines[n].chars.start == at && self.lines[n - 1].force.is_none() { n - 1 } else { n }
     }
 
-    /// Calls `f` with every cluster of an item and its left and right edge.
-    fn each(&self, item: &Item, mut f: impl FnMut(&Cluster, f32, f32)) {
+    /// Calls `f` with every cluster of an item, in reading order, and its left and right edge.
+    pub fn each<'a>(&'a self, item: &Item, mut f: impl FnMut(&'a Cluster, f32, f32)) {
         let mut x = if item.rtl { item.x + item.width } else { item.x };
         let tab = item.clusters.len() == 1 && self.shaped.clusters[item.clusters.start].glyphs.is_empty();
         for i in item.clusters.clone() {

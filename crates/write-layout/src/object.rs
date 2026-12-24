@@ -5,7 +5,7 @@ use write_doc::{
     format::{Edges, LineStyle, Rgb, VAlign},
     model::Block,
     theme::with_lightness,
-    xml::El,
+    xml::{El, Node},
 };
 
 /// A rectangle in points, measured from the top left.
@@ -205,6 +205,55 @@ pub fn read_drawing(e: &El, snap: &Snapshot, part: &str) -> Option<Drawing> {
     }
 }
 
+/// Whether a drawing is written the way of strict files: with shapes in the namespace of drawings, and with
+/// parts of a whole as `20%` where other files say `20000`.
+fn is_strict(e: &El) -> bool {
+    matches!(e.name.as_str(), "wp:wsp" | "wp:wgp" | "wp:wpc")
+        || e.attrs.iter().any(|(_, v)| part(v).is_some())
+        || e.kids.iter().any(|k| match k {
+            Node::El(k) => k.name != "w:txbxContent" && is_strict(k),
+            Node::Text(t) => part(t).is_some(),
+        })
+}
+
+/// `20%` as thousandths of a percent.
+fn part(v: &str) -> Option<String> {
+    let n: f64 = v.trim().strip_suffix('%')?.parse().ok()?;
+    Some(format!("{:.0}", n * 1000.0))
+}
+
+/// The same drawing, written the way of other files.
+fn unstrict(e: &El, data: bool) -> El {
+    let mut e = e.clone();
+    if let Some(name) = e.name.strip_prefix("wp:").filter(|_| data) {
+        let space = match name {
+            "wgp" | "grpSp" | "cNvGrpSpPr" | "grpSpPr" => "wpg",
+            "wpc" | "bg" | "whole" => "wpc",
+            _ => "wps",
+        };
+        e.name = format!("{space}:{name}");
+    }
+    for (_, v) in &mut e.attrs {
+        if let Some(n) = part(v) {
+            *v = n;
+        }
+    }
+    let data = data || e.name == "a:graphicData";
+    for k in &mut e.kids {
+        match k {
+            // Text in a shape can hold drawings, which come here by themselves.
+            Node::El(k) if k.name != "w:txbxContent" => *k = unstrict(k, data),
+            Node::Text(t) => {
+                if let Some(n) = part(t) {
+                    *t = n;
+                }
+            }
+            _ => {}
+        }
+    }
+    e
+}
+
 struct Ctx<'a> {
     snap: &'a Snapshot,
     part: &'a str,
@@ -212,6 +261,8 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn drawing(&self, h: &El) -> Option<Drawing> {
+        let usual = is_strict(h).then(|| unstrict(h, false));
+        let h = usual.as_ref().unwrap_or(h);
         let ext = h.get("wp:extent")?;
         let size = (emu(ext, "cx")?, emu(ext, "cy")?);
         let data = h.path(&["a:graphic", "a:graphicData"])?;
@@ -250,10 +301,8 @@ impl Ctx<'_> {
         };
         let props = e.get("pic:spPr");
         let xfrm = props.and_then(|p| p.get("a:xfrm"));
-        let cut = |a: &str| {
-            fill.get("a:srcRect").and_then(|r| r.attr(a)?.trim_end_matches('%').parse::<f32>().ok()).unwrap_or(0.0)
-                / 100_000.0
-        };
+        let cut =
+            |a: &str| fill.get("a:srcRect").and_then(|r| r.attr(a)?.parse::<f32>().ok()).unwrap_or(0.0) / 100_000.0;
         Some(Art::Image {
             part,
             crop: Edges { top: cut("t"), left: cut("l"), bottom: cut("b"), right: cut("r") },

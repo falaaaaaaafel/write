@@ -3,9 +3,15 @@
 An open-source word processor in Rust that opens and saves `.docx` natively, keeps the
 ribbon people already know, and shows the parts of a document that are usually hidden.
 
-![Mockup of the main window with the structure layer on](docs/desain/maket-visual/maket-B-bidang-warna.png)
+![Write showing a page with a picture, two columns and the pages of each section](docs/gambar/tahap-2-halaman.png)
 
-> **Status: planning.** The image above is a mockup. There is no application yet.
+> **Status: early.** Write opens and shows `.docx` files. Editing them comes next.
+
+Try it (Linux, with [Rust](https://rustup.rs) and the headers of `libxkbcommon`, `libxkbcommon-x11` and `libxcb`):
+
+```bash
+cargo run --release -p write-app -- samples/coastal-restoration-handbook.docx
+```
 
 - Decisions so far: [docs/keputusan.md](docs/keputusan.md) (Indonesian)
 - First milestone: [docs/gelombang-1.md](docs/gelombang-1.md) (Indonesian)
@@ -13,5 +19,5 @@ ribbon people already know, and shows the parts of a document that are usually h
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). Write is not affiliated with Microsoft. The mockups use
+[GPL-3.0-or-later](LICENSE). Write is not affiliated with Microsoft. It uses
 [Phosphor Icons](https://phosphoricons.com) (MIT) and fonts under the SIL Open Font License.

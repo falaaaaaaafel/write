@@ -7,7 +7,7 @@ use crate::{
     Error, Result,
     model::*,
     order,
-    xml::{El, Parsed, escape_text},
+    xml::{El, Node, Parsed, escape_text},
 };
 use loro::{ExpandType, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, StyleConfig, TextDelta, TreeID, TreeParentId};
 use std::{
@@ -214,10 +214,21 @@ pub fn import_blocks(
     src: &Parsed,
     seen: &mut impl FnMut(TreeID, &El),
 ) -> Result<()> {
-    let kids: Vec<&El> = parent.els().collect();
-    for (n, &e) in kids.iter().enumerate() {
+    let heads = |n: usize| parent.kids[..n].iter().filter_map(|k| if let Node::El(e) = k { Some(e) } else { None });
+    for (n, kid) in parent.kids.iter().enumerate() {
+        let e = match kid {
+            Node::El(e) => e,
+            Node::Text(t) if t.trim().is_empty() => continue,
+            // No text belongs here and Word does not show it, but it was in the file.
+            Node::Text(t) => {
+                let mut xml = String::new();
+                escape_text(t, &mut xml);
+                raw(&tree.get_meta(tree.create(at)?)?, "raw", &xml)?;
+                continue;
+            }
+        };
         // Only the first of its kind describes the parent. A stray second one is kept as it is.
-        if HEADS.contains(&e.name.as_str()) && !kids[..n].iter().any(|k| k.name == e.name) {
+        if HEADS.contains(&e.name.as_str()) && !heads(n).any(|k| k.name == e.name) {
             continue;
         }
         let id = tree.create(at)?;
@@ -723,7 +734,16 @@ pub fn write_block<'a>(b: &Block, verbatim: &impl Fn(&Block) -> Option<&'a str>,
             g.tail.clone()
         }
     };
-    for k in &g.kids {
+    // Second properties of a table stood before its grid.
+    let stray = |k: &&Block| matches!(k, Block::Raw(r) if g.kind == GroupKind::Table && r.xml.starts_with("<w:tblPr"));
+    let strays = g.kids.iter().take_while(stray).count();
+    if strays > 0 {
+        let at = out.len() - g.shell.len();
+        let grid = out.split_off(at);
+        g.kids[..strays].iter().for_each(|k| write_block(k, verbatim, out));
+        out.push_str(&grid);
+    }
+    for k in &g.kids[strays..] {
         write_block(k, verbatim, out);
     }
     out.push_str(&close);

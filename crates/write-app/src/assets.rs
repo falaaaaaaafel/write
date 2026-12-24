@@ -1,0 +1,109 @@
+//! Icons and fonts that come with Write.
+use gpui::{App, AssetSource, SharedString};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
+
+macro_rules! icons {
+    ($($name:literal)*) => {
+        const ICONS: &[(&str, &[u8])] =
+            &[$((concat!($name, ".svg"), include_bytes!(concat!("../../../assets/icons/", $name, ".svg")))),*];
+    };
+}
+
+icons! {
+    "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check"
+    "file-plus-duo" "folder-open-duo" "file-doc-duo" "sidebar-simple-duo" "magnifying-glass-plus-duo"
+    "magnifying-glass-minus-duo" "file-duo" "squares-four-duo" "arrows-horizontal-duo" "warning-circle-duo"
+}
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS.iter().find(|(n, _)| *n == path).map(|(_, data)| Cow::Borrowed(*data)))
+    }
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(ICONS.iter().map(|(n, _)| (*n).into()).collect())
+    }
+}
+
+/// The folder with the fonts that come with Write.
+pub fn font_folder() -> PathBuf {
+    if let Some(p) = std::env::var_os("WRITE_FONTS") {
+        return p.into();
+    }
+    let installed =
+        std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("share/write-app/fonts")));
+    installed.filter(|p| p.is_dir()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"))
+}
+
+/// The window system runs the hinting of this font wrongly: full stops land up to a pixel too high.
+/// It gets a copy without hinting, under a name that an installed version of the font does not have.
+const SHAKY: (&str, &str) = ("Carlito", "Carlit-");
+
+/// The name under which the window system knows a font.
+pub fn known_as(family: &str) -> &str {
+    if family == SHAKY.0 { SHAKY.1 } else { family }
+}
+
+fn steady(mut font: Vec<u8>) -> Vec<u8> {
+    let number = |d: &[u8], at: usize, len: usize| {
+        d.get(at..at + len).map_or(0, |b| b.iter().fold(0usize, |n, b| n << 8 | usize::from(*b)))
+    };
+    for at in (0..number(&font, 4, 2)).map(|i| 12 + i * 16) {
+        let (start, len) = (number(&font, at + 8, 4), number(&font, at + 12, 4));
+        match font.get(at..at + 4) {
+            // Tables nobody looks for. The order of the names stays right.
+            Some(b"fpgm") => font[at..at + 4].copy_from_slice(b"fpgn"),
+            Some(b"prep") => font[at..at + 4].copy_from_slice(b"preq"),
+            Some(b"name") if start + len <= font.len() => {
+                let wide = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+                let forms = [(wide(SHAKY.0), wide(SHAKY.1)), (SHAKY.0.into(), SHAKY.1.into())];
+                for (old, new) in forms {
+                    for i in start..(start + len).saturating_sub(old.len() - 1) {
+                        if font[i..].starts_with(&old) {
+                            font[i..i + new.len()].copy_from_slice(&new);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    font
+}
+
+/// Makes the fonts that come with Write known to the window system.
+pub fn load_fonts(cx: &App) {
+    let files = std::fs::read_dir(font_folder()).into_iter().flatten().flatten().map(|e| e.path());
+    let fonts = files.filter(|p| p.extension().is_some_and(|e| e == "ttf")).filter_map(|p| {
+        let shaky = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(SHAKY.0));
+        std::fs::read(p).ok().map(|f| if shaky { steady(f) } else { f })
+    });
+    if let Err(e) = cx.text_system().add_fonts(fonts.map(Cow::Owned).collect()) {
+        eprintln!("The fonts that come with Write could not be loaded: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skrifa::{FontRef, MetadataProvider, raw::TableProvider, string::StringId};
+
+    #[test]
+    fn a_font_without_its_hinting() {
+        let before = std::fs::read(font_folder().join("Carlito-Regular.ttf")).unwrap();
+        let after = steady(before.clone());
+        let family = |d: &[u8]| {
+            let f = FontRef::new(d).unwrap();
+            f.localized_strings(StringId::FAMILY_NAME).english_or_first().unwrap().to_string()
+        };
+        assert_eq!(family(&before), "Carlito");
+        assert_eq!(family(&after), known_as("Carlito"));
+        let (a, b) = (FontRef::new(&before).unwrap(), FontRef::new(&after).unwrap());
+        assert!(a.fpgm().is_ok() && b.fpgm().is_err() && b.data_for_tag(skrifa::Tag::new(b"prep")).is_none());
+        assert_eq!(a.charmap().map('g'), b.charmap().map('g'));
+    }
+}

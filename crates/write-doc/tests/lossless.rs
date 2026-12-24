@@ -72,6 +72,13 @@ fn tables_and_content_controls_survive() {
 }
 
 #[test]
+fn what_does_not_belong_there_survives_in_its_place() {
+    survives(
+        "<w:tbl><w:tblPr><w:jc w:val=\"left\"/></w:tblPr><w:tblPr><w:jc w:val=\"right\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr>a &amp; b<w:tc><w:p/></w:tc></w:tr></w:tbl>",
+    );
+}
+
+#[test]
 fn neighbouring_equal_objects_stay_separate() {
     survives("<w:p><w:r><w:drawing/><w:drawing/><w:cr/><w:cr/></w:r></w:p>");
     let doc = Document::open(&docx("<w:p><w:r><w:cr/><w:cr/><w:t>\u{FFFC}</w:t></w:r></w:p>")).unwrap();
