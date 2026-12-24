@@ -19,7 +19,7 @@ use skrifa::{
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use write_doc::{
     format::{Border, CharFormat, LineStyle, Rgb},
-    model::NodeId,
+    model::IdMap,
 };
 use write_layout::{
     Area, Layout, What,
@@ -40,7 +40,7 @@ pub struct View<'a> {
     /// What is outside is not drawn.
     pub clip: Bounds<Pixels>,
     /// Selected characters by paragraph.
-    pub selected: &'a HashMap<NodeId, Range<u32>>,
+    pub selected: &'a IdMap<Range<u32>>,
 }
 
 impl View<'_> {

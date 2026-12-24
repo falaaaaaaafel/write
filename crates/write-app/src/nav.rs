@@ -9,7 +9,8 @@ use gpui::{
     AnyElement, App, Context, Corners, Entity, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription,
     Window, canvas, div, fill, prelude::*, px,
 };
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
+use write_doc::model::IdMap;
 use write_layout::Layout;
 
 pub const WIDTH: f32 = 236.0;
@@ -206,7 +207,7 @@ impl Nav {
         let picture = canvas(
             |_, _, _| (),
             move |b, (), w, cx| {
-                let none = HashMap::new();
+                let none = IdMap::default();
                 let clip = b.intersect(&w.content_mask().bounds);
                 let v = View { layout: &layout, page: n, origin: b.origin, scale, clip, selected: &none };
                 w.paint_quad(fill(b, t.surface).corner_radii(Corners::all(px(4.0))));

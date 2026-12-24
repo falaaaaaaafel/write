@@ -203,13 +203,13 @@ impl Snapshot {
         let first = if s.anchor.para == s.head.para {
             s.anchor.at <= s.head.at
         } else {
-            let hit = |p: &&Arc<Para>| p.id == s.anchor.para || p.id == s.head.para;
-            self.stories.iter().find_map(|st| st.paras().into_iter().find(hit).map(|p| p.id == s.anchor.para))?
+            let hit = |p: &Arc<Para>| (p.id == s.anchor.para || p.id == s.head.para).then_some(p.id == s.anchor.para);
+            self.stories.iter().find_map(|st| st.find_para(hit))?
         };
         Some(if first { (s.anchor, s.head) } else { (s.head, s.anchor) })
     }
     pub fn para(&self, id: NodeId) -> Option<&Arc<Para>> {
-        self.stories.iter().find_map(|s| s.paras().into_iter().find(|p| p.id == id))
+        self.stories.iter().find_map(|s| s.para(id))
     }
 }
 
@@ -376,7 +376,7 @@ impl Editor<'_> {
             return Ok(Pos { at: from.at.min(self.para(from.para)?.len()), ..from });
         }
         let snap = self.snapshot().clone();
-        let story = snap.stories.iter().find(|s| s.paras().iter().any(|p| p.id == from.para)).cloned();
+        let story = snap.stories.iter().find(|s| s.para(from.para).is_some()).cloned();
         let story = story.ok_or_else(|| Error::Edit("the selection is outside the document".into()))?;
         let mut state = Sweep { from: from.para, to: to.para, inside: false, remove: vec![], clear: vec![] };
         state.walk(&story.blocks);

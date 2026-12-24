@@ -43,8 +43,9 @@ impl Render for Tip {
     }
 }
 
-/// Something to press. It says what it is to everyone: by its name, its tip and its key.
-pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act) -> Stateful<Div> {
+/// Something to press. It says what it is to everyone: by its name, its tip and its key. While `on`
+/// is not set, there is nothing for it to do.
+pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, on: bool) -> Stateful<Div> {
     let (name, key) = (name.into(), key_name(&act));
     let tip = (name.clone(), key.clone());
     // The lower edge, so that the tip never covers what it is about.
@@ -56,13 +57,19 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act) 
         .aria_label(name)
         .relative()
         .when_some(key, |d, k| d.aria_keyshortcuts(k))
-        .tab_index(0)
-        .focus_visible(|s| s.border_color(theme().accent))
         .border_1()
         .border_color(gpui::transparent_black())
         // Pressing a button must not take the caret away from the text.
-        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-        .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
+        .when(!on, |d| d.opacity(0.38).aria_description("Not available now"))
+        .when(on, |d| {
+            d.tab_index(0)
+                .focus_visible(|s| s.border_color(theme().accent))
+                .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
+        })
         .tooltip(move |w, cx| {
             let drop = (foot.get() - w.mouse_position().y + below).max(px(14.));
             cx.new(|_| Tip { text: tip.0.clone(), key: tip.1.clone(), drop }).into()
@@ -75,6 +82,33 @@ pub fn big(image: &'static str, tone: Hsla, name: &'static str, act: Act) -> Sta
     face(image, tone, name, act).hover(|s| s.bg(theme().hover))
 }
 
+/// A small button: a picture next to its name.
+pub fn small(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    press(name, name, act, on)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(28.))
+        .pl(px(7.))
+        .pr(px(10.))
+        .rounded(px(8.))
+        .when(on, |d| d.hover(|s| s.bg(theme().hover)).active(|s| s.bg(theme().press)))
+        .child(icon(image, 18., tone))
+        .child(name)
+}
+
+/// A button that is only a picture.
+pub fn bare(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    press(name, name, act, on)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(34.))
+        .rounded(px(9.))
+        .when(on, |d| d.hover(|s| s.bg(theme().hover)).active(|s| s.bg(theme().press)))
+        .child(icon(image, 20., tone))
+}
+
 /// A large button that stays down while what it stands for is on.
 pub fn toggle(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
     let t = theme();
@@ -85,7 +119,7 @@ pub fn toggle(image: &'static str, tone: Hsla, name: &'static str, act: Act, on:
 }
 
 fn face(image: &'static str, tone: Hsla, name: &'static str, act: Act) -> Stateful<Div> {
-    press(name, name, act)
+    press(name, name, act, true)
         .flex()
         .flex_col()
         .items_center()

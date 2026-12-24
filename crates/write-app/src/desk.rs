@@ -1,5 +1,7 @@
-//! The desk: pages lying below each other, which can be scrolled and zoomed.
+//! The desk: pages lying below each other, which can be scrolled, zoomed and written on.
 use crate::{
+    act::Act,
+    clipboard::{self, Taken},
     kit::scroll_bar,
     paint::{Painter, View},
     pictures::Pictures,
@@ -7,11 +9,27 @@ use crate::{
     theme::{paper, theme},
 };
 use gpui::{
-    Bounds, Context, Corners, FocusHandle, Focusable, IntoElement, ParentElement, PinchEvent, Pixels, Point, Render,
-    Role, ScrollDelta, ScrollEvent, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, Bounds, Context, Corners, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable, Hitbox,
+    HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent,
+    Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, fill,
+    point, prelude::*, px, size,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use write_session::Session;
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use write_layout::{Layout, object::Rect};
+use write_session::{Error, Motion, Session, Unit};
+
+/// The caret shows and hides for this long, and stops doing so after a while.
+const BLINK: Duration = Duration::from_millis(530);
+const BLINKS: u32 = 20;
+/// How close to the edge of the desk the caret may come.
+const EDGE: (f32, f32) = (36.0, 28.0);
+
+/// What the desk cannot do on its own.
+pub enum Event {
+    Problem(SharedString),
+    /// The menu is asked for at a place in the window.
+    Menu(Point<Pixels>),
+}
 
 /// A place on a page that must stay where it is in the window while the scale changes.
 struct Hold {
@@ -35,22 +53,46 @@ pub struct Desk {
     /// The page to go to once the pages have their place.
     go: Option<usize>,
     fresh: bool,
+
+    /// Whether the caret shows at this moment.
+    lit: bool,
+    blink: Option<Task<()>>,
+    /// Where the mouse is while its button is held down to select.
+    held: Option<Point<Pixels>>,
+    /// Scrolls on while the mouse is held above or below the desk.
+    pull: Option<Task<()>>,
+    /// How far from the left the caret stays while it goes by whole screens.
+    column: Option<f32>,
+    cursor: CursorStyle,
+    /// Where the window system was last told that the caret is.
+    told: Option<Bounds<Pixels>>,
+    _watch: Vec<Subscription>,
 }
 
+impl EventEmitter<Event> for Desk {}
+
 impl Focusable for Desk {
-    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
 impl Desk {
-    pub fn new(session: Session, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = Rc::new(RefCell::new(session));
         let files = session.clone();
+        let focus = cx.focus_handle();
+        let watch = vec![
+            cx.on_focus(&focus, window, |d, _, cx| d.stir(cx)),
+            cx.on_blur(&focus, window, |d, _, cx| d.rest(cx)),
+            cx.observe_window_activation(window, |d, w, cx| {
+                if w.is_window_active() && d.focus.is_focused(w) { d.stir(cx) } else { d.rest(cx) }
+            }),
+        ];
         Desk {
             painter: Rc::new(RefCell::new(Painter::new(Pictures::new(move |part| files.borrow().file(part))))),
             session,
-            focus: cx.focus_handle(),
+            focus,
             zoom: Zoom::Free(1.0),
             spread: Spread::default(),
             room: (0.0, 0.0),
@@ -59,6 +101,14 @@ impl Desk {
             hold: None,
             go: None,
             fresh: false,
+            lit: false,
+            blink: None,
+            held: None,
+            pull: None,
+            column: None,
+            cursor: CursorStyle::IBeam,
+            told: None,
+            _watch: watch,
         }
     }
 
@@ -79,8 +129,15 @@ impl Desk {
         self.spread.pages.len()
     }
 
-    /// The page that is being looked at.
+    /// The page that is being worked on: the one with the caret or, when that is out of sight, the
+    /// one that is looked at.
     pub fn current(&self) -> usize {
+        if let Some((page, r)) = self.caret_at()
+            && r.bottom() > self.scroll.1
+            && r.y < self.scroll.1 + self.room.1
+        {
+            return page;
+        }
         let (x, y) = (self.scroll.0 + self.room.0 / 2.0, self.scroll.1 + self.room.1 * 0.4);
         self.spread.nearest(x, y).unwrap_or(0)
     }
@@ -93,9 +150,12 @@ impl Desk {
         Some(Hold { page, part: ((x - r.x) / r.w, (y - r.y) / r.h), at })
     }
 
-    /// Changes the scale. `at` is what stays in place, or else the middle of the desk does.
+    /// Changes the scale. `at` is what stays in place. Without it that is the caret when it shows,
+    /// or else the middle of the desk.
     pub fn set_zoom(&mut self, zoom: Zoom, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
-        let at = at.unwrap_or((self.room.0 / 2.0, self.room.1 / 2.0));
+        let caret = self.caret_at().map(|(_, r)| (r.x - self.scroll.0, r.y - self.scroll.1));
+        let caret = caret.filter(|c| (0.0..self.room.0).contains(&c.0) && (0.0..self.room.1).contains(&c.1));
+        let at = at.or(caret).unwrap_or((self.room.0 / 2.0, self.room.1 / 2.0));
         self.hold = self.place(at);
         if matches!(zoom, Zoom::Page | Zoom::Many) {
             (self.go, self.hold) = (Some(self.current()), None);
@@ -129,12 +189,12 @@ impl Desk {
         }
     }
 
-    /// Scrolls by a part of the height of the desk.
-    pub fn turn(&mut self, part: f32, cx: &mut Context<Self>) {
-        self.scroll_by(0.0, self.room.1 * part, cx);
-    }
-
+    /// Shows a page from its top and puts the caret there.
     pub fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let body = self.session.borrow().layout().pages.get(page).map(|p| p.body);
+        if let Some(b) = body {
+            self.show(false, cx, |s| s.press(page, b.x, b.y, Unit::Char, false));
+        }
         self.go = Some(page);
         self.refresh(cx);
     }
@@ -204,11 +264,290 @@ impl Desk {
         (f32::from(p.x - self.origin.x), f32::from(p.y - self.origin.y))
     }
 
-    fn paint(&self, b: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
+    // --- Writing --------------------------------------------------------------------------------
+
+    /// The page of the caret, and its place on the desk before scrolling.
+    fn caret_at(&self) -> Option<(usize, Rect)> {
+        let c = self.session.borrow().caret()?;
+        let (r, k) = (self.spread.pages.get(c.page)?, self.spread.factor());
+        Some((c.page, Rect::new(r.x + c.x * k, r.y + c.top * k, 0.0, c.height * k)))
+    }
+
+    /// Where the caret is in the window.
+    pub fn caret_bounds(&self) -> Option<Bounds<Pixels>> {
+        let (_, r) = self.caret_at()?;
+        let at = self.origin + point(px(r.x - self.scroll.0), px(r.y - self.scroll.1));
+        Some(Bounds::new(at, size(px(0.0), px(r.h))))
+    }
+
+    /// Lets the session do something and shows what came of it. With `follow` the caret comes into view.
+    fn show<T>(&mut self, follow: bool, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
+        let (out, changed) = {
+            let mut s = self.session.borrow_mut();
+            let old = s.layout().clone();
+            let out = f(&mut s);
+            (out, !Arc::ptr_eq(&old, s.layout()))
+        };
+        if self.room != (0.0, 0.0) {
+            if changed {
+                self.arrange(self.room);
+            }
+            if follow {
+                self.follow();
+            }
+        }
+        self.column = None;
+        self.stir(cx);
+        cx.notify();
+        out
+    }
+
+    /// Changes the document. When that fails, the user hears why.
+    pub(crate) fn edit<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Session) -> Result<T, Error>,
+    ) -> Option<T> {
+        self.show(true, cx, f).map_err(|e| cx.emit(Event::Problem(e.to_string().into()))).ok()
+    }
+
+    /// Scrolls no further than needed to show the caret.
+    fn follow(&mut self) {
+        let Some((_, r)) = self.caret_at() else { return };
+        let near = |at: f32, from: f32, to: f32, room: f32, edge: f32| {
+            let edge = edge.min((room - (to - from)).max(0.0) / 2.0);
+            at.max(to + edge - room).min(from - edge)
+        };
+        self.scroll.0 = near(self.scroll.0, r.x, r.x, self.room.0, EDGE.0);
+        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1, EDGE.1);
+        self.keep_inside();
+    }
+
+    /// Shows the caret and lets it begin to blink.
+    fn stir(&mut self, cx: &mut Context<Self>) {
+        self.lit = true;
+        self.blink = Some(cx.spawn(async move |me, cx| {
+            for i in 1..=BLINKS {
+                cx.background_executor().timer(BLINK).await;
+                let done = me.update(cx, |d, cx| {
+                    d.lit = i % 2 == 0;
+                    cx.notify();
+                });
+                if done.is_err() {
+                    return;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// The caret is not here any more.
+    fn rest(&mut self, cx: &mut Context<Self>) {
+        (self.lit, self.blink) = (false, None);
+        cx.notify();
+    }
+
+    /// Moves the caret by a screen, and what is seen with it.
+    fn go_screen(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let Some((_, from)) = self.caret_at() else { return };
+        let x = self.column.unwrap_or(from.x);
+        let mut to = from.y + from.h / 2.0 + self.room.1 * if down { 0.9 } else { -0.9 };
+        let far = |d: &Desk| d.caret_at().map_or(0.0, |(_, r)| r.y - from.y);
+        loop {
+            if to < 0.0 || to > self.spread.size.1 {
+                self.show(false, cx, |s| s.go(if down { Motion::End } else { Motion::Start }, extend));
+                break;
+            }
+            let Some((page, px, py)) = self.on_page(x, to) else { return };
+            self.show(false, cx, |s| s.press(page, px, py, Unit::Char, extend));
+            if (far(self) > 0.0) == down && far(self) != 0.0 {
+                break;
+            }
+            // The rest of the page is empty, so the next one is the place to go.
+            to = match down {
+                true => self.spread.pages.get(page + 1).map_or(f32::MAX, |r| r.y + 1.0),
+                false => page.checked_sub(1).map_or(-1.0, |p| self.spread.pages[p].bottom() - 1.0),
+            };
+        }
+        // The caret keeps its place in the window.
+        self.scroll_by(0.0, far(self), cx);
+        self.follow();
+        self.column = Some(x);
+    }
+
+    /// Does what a command asks for. Tells whether that was something for the desk.
+    pub fn run(&mut self, act: &Act, cx: &mut Context<Self>) -> bool {
+        match act {
+            Act::ZoomIn => self.step_zoom(true, cx),
+            Act::ZoomOut => self.step_zoom(false, cx),
+            Act::Zoom(z) => self.set_zoom(*z, None, cx),
+            Act::NextPage => self.go_to_page((self.current() + 1).min(self.pages().saturating_sub(1)), cx),
+            Act::PreviousPage => self.go_to_page(self.current().saturating_sub(1), cx),
+            Act::Go(motion, extend) => self.show(true, cx, |s| s.go(*motion, *extend)),
+            Act::Screen(down, extend) => self.go_screen(*down, *extend, cx),
+            // What is seen stays, as in Word.
+            Act::SelectAll => self.show(false, cx, Session::select_all),
+            Act::Type(text) => drop(self.edit(cx, |s| s.input(text))),
+            Act::Enter => drop(self.edit(cx, Session::enter)),
+            Act::LineBreak => drop(self.edit(cx, Session::line_break)),
+            Act::Tab(back) => drop(self.edit(cx, |s| s.tab(*back))),
+            Act::Erase(motion) => drop(self.edit(cx, |s| s.erase(*motion))),
+            Act::Undo => drop(self.edit(cx, Session::undo)),
+            Act::Redo => drop(self.edit(cx, Session::redo)),
+            Act::Copy => {
+                if let Some(clip) = self.session.borrow().copy() {
+                    clipboard::put(clip, cx);
+                }
+            }
+            Act::Cut => {
+                if let Some(Some(clip)) = self.edit(cx, Session::cut) {
+                    clipboard::put(clip, cx);
+                }
+            }
+            Act::Paste | Act::PasteText => match clipboard::take(cx) {
+                Some(Taken::Clip(c)) if *act == Act::Paste => drop(self.edit(cx, |s| s.paste(&c))),
+                Some(Taken::Clip(c)) => drop(self.edit(cx, |s| s.paste_text(c.text()))),
+                Some(Taken::Text(t)) => drop(self.edit(cx, |s| s.paste_text(&t))),
+                None => {}
+            },
+            Act::Menu => {
+                if let Some(b) = self.caret_bounds() {
+                    cx.emit(Event::Menu(point(b.left(), b.bottom() + px(4.0))));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // --- The mouse ------------------------------------------------------------------------------
+
+    /// A place on the desk before scrolling as a page and a place on it, in points.
+    fn on_page(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
+        let page = self.spread.nearest(x, y)?;
+        let (r, k) = (self.spread.pages[page], self.spread.factor());
+        Some((page, (x - r.x) / k, (y - r.y) / k))
+    }
+
+    /// The same for a place in the window.
+    fn under(&self, p: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let (x, y) = self.local(p);
+        self.on_page(x + self.scroll.0, y.clamp(0.0, self.room.1) + self.scroll.1)
+    }
+
+    /// Whether a place on a page is left of the text, from where whole lines are selected.
+    fn beside(&self, page: usize, x: f32) -> bool {
+        // The text in tables stands a little to the left of the other text.
+        self.session.borrow().layout().pages.get(page).is_some_and(|p| x < p.body.x - 6.0)
+    }
+
+    fn on_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some((page, x, y)) = self.under(e.position) else { return };
+        match e.button {
+            MouseButton::Left => {
+                let unit = match (self.beside(page, x), e.click_count) {
+                    (true, 1) if e.modifiers.control => return self.show(false, cx, Session::select_all),
+                    (true, 1) => Unit::Line,
+                    (true, 2) => Unit::Para,
+                    (true, _) => return self.show(false, cx, Session::select_all),
+                    (false, 1) if e.modifiers.control => Unit::Sentence,
+                    (false, 1) => Unit::Char,
+                    (false, 2) => Unit::Word,
+                    (false, _) => Unit::Para,
+                };
+                self.held = Some(e.position);
+                self.show(false, cx, |s| s.press(page, x, y, unit, e.modifiers.shift));
+            }
+            MouseButton::Right => {
+                if !self.session.borrow().over_selection(page, x, y) {
+                    self.show(false, cx, |s| s.press(page, x, y, Unit::Char, false));
+                }
+                cx.emit(Event::Menu(e.position));
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            MouseButton::Middle => {
+                if let Some(text) = cx.read_from_primary().and_then(|i| i.text()) {
+                    self.edit(cx, |s| {
+                        s.press(page, x, y, Unit::Char, false);
+                        s.paste_text(&text)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_move(&mut self, e: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
+        if self.held.is_some() {
+            if e.pressed_button != Some(MouseButton::Left) {
+                return self.on_up(cx);
+            }
+            self.held = Some(e.position);
+            self.drag(cx);
+            if self.beyond() != 0.0 && self.pull.is_none() {
+                self.pull = Some(cx.spawn(async move |me, cx| {
+                    while me.update(cx, Self::pull_on).unwrap_or(false) {
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                    }
+                }));
+            }
+        } else if over {
+            let beside = self.under(e.position).is_some_and(|(page, x, _)| self.beside(page, x));
+            let cursor = if beside { CursorStyle::Arrow } else { CursorStyle::IBeam };
+            if self.cursor != cursor {
+                self.cursor = cursor;
+                cx.notify();
+            }
+        }
+    }
+
+    fn drag(&mut self, cx: &mut Context<Self>) {
+        if let Some((page, x, y)) = self.held.and_then(|p| self.under(p)) {
+            self.show(false, cx, |s| s.drag(page, x, y));
+        }
+    }
+
+    /// How far above or below the desk the mouse is held.
+    fn beyond(&self) -> f32 {
+        self.held.map_or(0.0, |p| {
+            let y = self.local(p).1;
+            y.min(0.0) + (y - self.room.1).max(0.0)
+        })
+    }
+
+    /// Scrolls a little further towards the mouse. Tells whether it must go on.
+    fn pull_on(&mut self, cx: &mut Context<Self>) -> bool {
+        let beyond = self.beyond();
+        if beyond == 0.0 {
+            self.pull = None;
+            return false;
+        }
+        self.scroll_by(0.0, (beyond * 0.35).clamp(-90.0, 90.0), cx);
+        self.drag(cx);
+        true
+    }
+
+    fn on_up(&mut self, cx: &mut Context<Self>) {
+        self.pull = None;
+        if self.held.take().is_none() {
+            return;
+        }
+        // Linux pastes what was selected last with the middle button.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(clip) = self.session.borrow().copy() {
+            cx.write_to_primary(gpui::ClipboardItem::new_string(clip.text().into()));
+        }
+        cx.notify();
+    }
+
+    // --- Drawing --------------------------------------------------------------------------------
+
+    fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.borrow();
-        let layout = session.layout();
+        let layout: &Arc<Layout> = session.layout();
         let mut painter = self.painter.borrow_mut();
-        let none = HashMap::new();
+        let selected = session.selected();
         let round = Corners::all(px(5.0));
         let place = |n: usize| {
             let r = self.spread.pages[n];
@@ -220,13 +559,61 @@ impl Desk {
         for n in seen.clone() {
             window.paint_drop_shadows(place(n).1, round, &paper());
         }
+        let caret = session.caret().filter(|_| self.lit && !session.any_selected());
+        let composed = session.composed().map(|(a, z)| layout.cover(a.para, a.at..z.at)).unwrap_or_default();
         for n in seen {
             let (origin, sheet) = place(n);
             window.paint_quad(fill(sheet, theme().surface).corner_radii(round));
             let clip = sheet.intersect(&b);
-            let v = View { layout, page: n, origin, scale: self.spread.factor(), clip, selected: &none };
-            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| painter.page(&v, w, cx));
+            let v = View { layout, page: n, origin, scale: self.spread.factor(), clip, selected: &selected };
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| {
+                painter.page(&v, w, cx);
+                // A line under what an input method is still putting together.
+                for (_, r) in composed.iter().filter(|(page, _)| *page == n) {
+                    let line = v.rect(Rect::new(r.x, r.bottom() - 1.0, r.w, 0.8));
+                    w.paint_quad(fill(line, theme().accent));
+                }
+                if let Some(c) = caret.filter(|c| c.page == n) {
+                    let wide = v.len(1.3).max(px(1.5)).min(px(3.0));
+                    let at = v.at(c.x, c.top) - point(wide / 2.0, px(0.0));
+                    let bar = Bounds::new(at, size(wide, v.len(c.height)));
+                    w.paint_quad(fill(bar, theme().accent).corner_radii(wide / 2.0));
+                }
+            });
         }
+        drop((session, painter));
+        // Input methods show their choices next to the caret.
+        let at = self.caret_bounds();
+        if self.told != at {
+            self.told = at;
+            window.invalidate_character_coordinates();
+        }
+    }
+
+    /// Listens to the mouse, also outside the desk while its button is held down.
+    fn listen(b: Bounds<Pixels>, hitbox: &Hitbox, me: &gpui::Entity<Desk>, window: &mut Window, cx: &App) {
+        window.set_cursor_style(me.read(cx).cursor, hitbox);
+        let (desk, hit) = (me.clone(), hitbox.clone());
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
+            if phase.bubble() && hit.is_hovered(w) {
+                desk.update(cx, |d, cx| d.on_down(e, w, cx));
+            }
+        });
+        let (desk, hit) = (me.clone(), hitbox.clone());
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+            if phase.bubble() {
+                let over = hit.is_hovered(w);
+                desk.update(cx, |d, cx| d.on_move(e, over, cx));
+            }
+        });
+        let desk = me.clone();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() && e.button == MouseButton::Left {
+                desk.update(cx, |d, cx| d.on_up(cx));
+            }
+        });
+        let input = ElementInputHandler::new(b, me.clone());
+        window.handle_input(&me.read(cx).focus.clone(), input, cx);
     }
 }
 
@@ -235,7 +622,7 @@ impl Render for Desk {
         let (me, him) = (cx.entity(), cx.entity());
         let (view, total, at) = (self.room.1, self.spread.size.1, self.scroll.1);
         let weak = cx.weak_entity();
-        let set = move |y: f32, _: &mut Window, cx: &mut gpui::App| {
+        let set = move |y: f32, _: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |d, cx| d.scroll_to(d.scroll.0, y, cx));
         };
         let bar = scroll_bar("desk-scroll", view, total, at, set, window, cx);
@@ -255,7 +642,7 @@ impl Render for Desk {
             }))
             .child(
                 canvas(
-                    move |b, _, cx| {
+                    move |b, w, cx| {
                         me.update(cx, |d, cx| {
                             d.origin = b.origin;
                             let room = (f32::from(b.size.width), f32::from(b.size.height));
@@ -265,10 +652,12 @@ impl Render for Desk {
                                 let me = cx.entity_id();
                                 cx.defer(move |cx| cx.notify(me));
                             }
-                        })
+                        });
+                        w.insert_hitbox(b, HitboxBehavior::Normal)
                     },
-                    move |b, (), w, cx| {
+                    move |b, hitbox, w, cx| {
                         him.update(cx, |d, cx| d.paint(b, w, cx));
+                        Desk::listen(b, &hitbox, &him, w, cx);
                     },
                 )
                 .size_full(),

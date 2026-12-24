@@ -624,3 +624,18 @@ proptest! {
         prop_assert_eq!(there, back);
     }
 }
+
+#[test]
+fn a_name_for_a_new_file() {
+    let name = |body: &str| open(body).file_name();
+    assert_eq!(name(&p("")), "Untitled.docx");
+    assert_eq!(name(&[p(" "), p("Report: May/June, final.")].concat()), "Report May June, final.docx");
+    let long = name(&p(&"seagrass ".repeat(20)));
+    assert!(long.len() < 60 && long.ends_with("seagrass.docx"), "{long}");
+    let mut s = open(&p("text"));
+    let file = std::env::temp_dir().join(format!("write-name-{}.docx", std::process::id()));
+    let saved = s.save(Some(file.clone()), false).unwrap().run().unwrap();
+    s.saved(saved);
+    assert_eq!(s.file_name(), write_session::session_name(&file));
+    std::fs::remove_file(file).unwrap();
+}

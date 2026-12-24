@@ -1,41 +1,50 @@
 //! The window: title bar, ribbon, pages, desk and status bar.
 use crate::{
-    act::{Act, Do},
-    assets::font_folder,
-    desk::Desk,
-    kit::{big, group, icon, press, strong, toggle, zoom_slider},
+    act::{Act, After, Do},
+    desk::{Desk, Event},
+    files::{Keeping, Request, ago, lost, state_folder},
+    kit::{bare, icon, press, strong, zoom_slider},
     nav::{self, Nav},
-    spread::{LEAST, MOST, Zoom},
+    popup::{Item, Menu, Question},
+    spread::{LEAST, MOST},
     theme::{raised, theme},
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable,
-    HitboxBehavior, MouseButton, PathPromptOptions, Pixels, Point, Render, ResizeEdge, Role, SharedString, Size,
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity, FocusHandle, Focusable,
+    HitboxBehavior, Hsla, MouseButton, Pixels, Point, Render, ResizeEdge, Role, SharedString, Size, Stateful,
     Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, canvas,
     div, point, prelude::*, px, size,
 };
-use std::path::{Path, PathBuf};
-use write_doc::Paper;
-use write_layout::fonts::Fonts;
-use write_session::{Session, recent::Recent, session_name};
+use std::path::PathBuf;
+use write_session::recent::Recent;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Tab {
+pub(crate) enum Tab {
     File,
+    Home,
     View,
 }
 
 pub struct Shell {
-    focus: FocusHandle,
-    tab: Tab,
-    show_nav: bool,
-    desk: Option<(Entity<Desk>, Entity<Nav>)>,
+    pub(crate) focus: FocusHandle,
+    pub(crate) tab: Tab,
+    tabs: [FocusHandle; 3],
+    pub(crate) show_nav: bool,
+    pub(crate) desk: Option<(Entity<Desk>, Entity<Nav>)>,
     /// The name of the file that is being opened.
-    opening: Option<SharedString>,
-    work: Option<Task<()>>,
-    problem: Option<SharedString>,
-    recent: Recent,
-    _watch: Option<Subscription>,
+    pub(crate) opening: Option<SharedString>,
+    pub(crate) work: Option<Task<()>>,
+    pub(crate) problem: Option<SharedString>,
+    pub(crate) question: Option<Question>,
+    pub(crate) menu: Option<Menu>,
+    /// The save that is under way, and the one that waits for it.
+    pub(crate) saving: Option<Task<()>>,
+    pub(crate) next: Option<Request>,
+    /// Set for a moment after everything was saved.
+    pub(crate) safe: bool,
+    pub(crate) keeping: Keeping,
+    pub(crate) recent: Recent,
+    pub(crate) watch: Vec<Subscription>,
 }
 
 /// Opens a window with a file or, without one, an empty document.
@@ -57,34 +66,31 @@ pub fn open_window(file: Option<PathBuf>, cx: &mut App) -> Task<gpui::Result<Win
     cx.open_window(options, |w, cx| {
         let shell = cx.new(Shell::new);
         shell.update(cx, |s, cx| s.start(file, w, cx));
+        let weak = shell.downgrade();
+        w.on_window_should_close(cx, move |w, cx| weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true));
         shell
     })
-}
-
-/// Where Write keeps its own notes, such as the list of recent files.
-fn state_folder() -> PathBuf {
-    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let base = var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local/state")));
-    base.unwrap_or_else(std::env::temp_dir).join("write-app")
-}
-
-fn paper() -> Paper {
-    let locale = ["LC_ALL", "LC_PAPER", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
-    Paper::for_locale(&locale.unwrap_or_default())
 }
 
 impl Shell {
     fn new(cx: &mut Context<Self>) -> Self {
         Shell {
             focus: cx.focus_handle(),
-            tab: Tab::View,
+            tab: Tab::Home,
+            tabs: [(); 3].map(|()| cx.focus_handle()),
             show_nav: true,
             desk: None,
             opening: None,
             work: None,
             problem: None,
-            recent: Recent::load(&state_folder()),
-            _watch: None,
+            question: None,
+            menu: None,
+            saving: None,
+            next: None,
+            safe: false,
+            keeping: Keeping::default(),
+            recent: Recent::load(&state_folder(cx)),
+            watch: vec![],
         }
     }
 
@@ -98,127 +104,88 @@ impl Shell {
         self.problem.as_ref()
     }
 
-    /// Opens a file in this window. Reading and laying out happen in the background.
-    fn start(&mut self, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.opening = file.as_deref().map(|f| session_name(f).into());
-        self.problem = None;
-        window.focus(&self.focus, cx);
-        let work = cx.background_spawn(async move {
-            let fonts = Fonts::new(&font_folder(), true);
-            match file {
-                Some(f) => Session::open(&f, fonts),
-                None => Ok(Session::blank(paper(), fonts)),
-            }
-        });
-        self.work = Some(cx.spawn_in(window, async move |me, cx| {
-            let result = work.await;
-            let _ = me.update_in(cx, |me, w, cx| me.finish(result, w, cx));
-        }));
-        cx.notify();
+    pub fn has_menu(&self) -> bool {
+        self.menu.is_some()
     }
 
-    fn finish(&mut self, result: Result<Session, write_session::Error>, w: &mut Window, cx: &mut Context<Self>) {
-        self.opening = None;
-        match result {
-            Ok(session) => {
-                if let Some(p) = session.path() {
-                    self.recent.add(p);
-                }
-                w.set_window_title(&format!("{} - Write", session.name()));
-                let desk = cx.new(|cx| Desk::new(session, cx));
-                let nav = cx.new(|cx| Nav::new(desk.clone(), cx));
-                w.focus(&desk.focus_handle(cx), cx);
-                self._watch = Some(cx.observe(&desk, |_, _, cx| cx.notify()));
-                self.desk = Some((desk, nav));
-            }
-            Err(e) => {
-                self.problem = Some(e.to_string().into());
-                // There is always a document to work with.
-                if self.desk.is_none() {
-                    let problem = self.problem.take();
-                    self.start(None, w, cx);
-                    self.problem = problem;
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn ask_for_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open".into()),
-        });
-        cx.spawn_in(window, async move |me, cx| {
-            let answer = answer.await;
-            let _ = me.update_in(cx, |me, w, cx| match answer {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(p) = paths.into_iter().next() {
-                        me.open(p, w, cx);
-                    }
-                }
-                Ok(Err(_)) => {
-                    me.problem = Some(
-                        "The window for choosing a file could not be shown. Start Write with the file's name instead."
-                            .into(),
-                    );
-                    cx.notify();
-                }
-                _ => {}
-            });
-        })
-        .detach();
-    }
-
-    /// Opens a file here if this window holds nothing yet, and otherwise in a window of its own.
-    fn open(&mut self, file: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        let unused = self.desk.as_ref().is_none_or(|(d, _)| d.read(cx).session().borrow().path().is_none());
-        if unused {
-            self.start(Some(file), w, cx);
-        } else {
-            self.another(Some(file), cx);
-        }
-    }
-
-    fn another(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
-        let window = open_window(file, cx);
-        cx.spawn(async move |me, cx| {
-            if let Err(e) = window.await {
-                let _ = me.update(cx, |me, cx| {
-                    me.problem = Some(format!("A new window could not be opened: {e}").into());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+    /// The question that waits for an answer.
+    pub fn question(&self) -> Option<&SharedString> {
+        self.question.as_ref().map(|q| &q.title)
     }
 
     fn run(&mut self, Do(act): &Do, w: &mut Window, cx: &mut Context<Self>) {
-        let desk = |f: &mut dyn FnMut(&mut Desk, &mut Context<Desk>), cx: &mut Context<Self>| {
-            if let Some((d, _)) = &self.desk {
-                d.update(cx, |d, cx| f(d, cx));
+        // While something lies over the window, only what it offers can be done.
+        let ring = self.question.as_ref().map(|q| &q.ring).or(self.menu.as_ref().map(|m| &m.ring));
+        if let (Some(ring), Act::FocusNext | Act::FocusPrevious) = (ring, act) {
+            return ring.step(*act == Act::FocusNext, w, cx);
+        }
+        if let Some(q) = &self.question {
+            if *act != Act::Escape && !q.answers.iter().any(|a| a.1 == *act) {
+                return;
             }
-        };
+            self.question = None;
+        }
+        self.menu = None;
         match act {
+            Act::FocusNext => return w.focus_next(cx),
+            Act::FocusPrevious => return w.focus_prev(cx),
+            Act::FocusRibbon => return self.tabs[self.tab as usize].focus(w, cx),
             Act::New => self.another(None, cx),
             Act::Open => self.ask_for_file(w, cx),
             Act::OpenFile(f) => self.open(f.clone(), w, cx),
-            Act::Close => w.remove_window(),
-            Act::ZoomIn => desk(&mut |d, cx| d.step_zoom(true, cx), cx),
-            Act::ZoomOut => desk(&mut |d, cx| d.step_zoom(false, cx), cx),
-            Act::Zoom(z) => desk(&mut |d, cx| d.set_zoom(*z, None, cx), cx),
-            Act::Scroll(part) => desk(&mut |d, cx| d.turn(*part, cx), cx),
-            Act::GoStart => desk(&mut |d, cx| d.go_to_page(0, cx), cx),
-            Act::GoEnd => desk(&mut |d, cx| d.go_to_page(d.pages().saturating_sub(1), cx), cx),
-            Act::NextPage => desk(&mut |d, cx| d.go_to_page((d.current() + 1).min(d.pages() - 1), cx), cx),
-            Act::PreviousPage => desk(&mut |d, cx| d.go_to_page(d.current().saturating_sub(1), cx), cx),
-            Act::ToggleNav => {
-                self.show_nav = !self.show_nav;
-                cx.notify();
+            Act::Save(after) => self.save(None, false, *after, w, cx),
+            Act::SaveAs(after) => self.ask_where(*after, w, cx),
+            Act::SaveOver(to, after) => self.save(to.clone(), true, *after, w, cx),
+            Act::Close => {
+                if self.may_close(w, cx) {
+                    return w.remove_window();
+                }
+                return cx.notify();
+            }
+            Act::Abandon => return w.remove_window(),
+            Act::Recover => self.recover(w, cx),
+            Act::Discard => self.discard(cx),
+            Act::ToggleNav => self.show_nav = !self.show_nav,
+            _ => {
+                if let Some((d, _)) = &self.desk {
+                    d.update(cx, |d, cx| d.run(act, cx));
+                }
             }
         }
+        // The text has the caret again, whatever was pressed.
+        if self.question.is_none() && self.menu.is_none() {
+            self.leave(w, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the menu and goes back to the text.
+    fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let back = self.desk.as_ref().map_or(self.focus.clone(), |(d, _)| d.focus_handle(cx));
+        w.focus(&back, cx);
+        cx.notify();
+    }
+
+    /// What the desk asks of the window.
+    pub(crate) fn on_desk(&mut self, _: &Entity<Desk>, e: &Event, w: &mut Window, cx: &mut Context<Self>) {
+        match e {
+            Event::Problem(text) => self.problem = Some(text.clone()),
+            Event::Menu(at) => {
+                let t = theme();
+                let some = self.desk.as_ref().is_some_and(|(d, _)| d.read(cx).session().borrow().any_selected());
+                let items = vec![
+                    Item::Act("scissors-duo", t.blue, "Cut", Act::Cut, some),
+                    Item::Act("copy-duo", t.blue, "Copy", Act::Copy, some),
+                    Item::Act("clipboard-duo", t.blue, "Paste", Act::Paste, true),
+                    Item::Act("clipboard-text-duo", t.blue, "Paste Text Only", Act::PasteText, true),
+                    Item::Line,
+                    Item::Act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true),
+                ];
+                self.menu = Some(Menu::new(*at, items, w, cx));
+            }
+        }
+        cx.notify();
     }
 
     fn title_bar(&self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -231,7 +198,7 @@ impl Shell {
                 .role(Role::Tab)
                 .aria_label(name)
                 .aria_selected(on)
-                .tab_index(0)
+                .track_focus(&self.tabs[tab as usize].clone().tab_stop(true))
                 .px(px(12.0))
                 .py(px(7.0))
                 .rounded(px(9.0))
@@ -254,7 +221,7 @@ impl Shell {
                 }))
                 .child(name)
         };
-        let control = |name: &'static str, image: &'static str, close: bool, f: fn(&mut Window)| {
+        let control = |name: &'static str, image: &'static str, close: bool, f: fn(&mut Window, &mut App)| {
             div()
                 .id(name)
                 .role(Role::Button)
@@ -270,16 +237,25 @@ impl Shell {
                     w.prevent_default();
                     cx.stop_propagation();
                 })
-                .on_click(move |_, w, _| f(w))
+                .on_click(move |_, w, cx| f(w, cx))
                 .child(
                     icon(image, 12.0, t.quiet)
                         .group_hover(name, move |s| s.text_color(if close { t.on_accent } else { t.text })),
                 )
         };
-        let name: SharedString = match (&self.opening, &self.desk) {
-            (Some(n), _) => n.clone(),
-            (_, Some((d, _))) => d.read(cx).session().borrow().name().into(),
-            _ => "".into(),
+        let (name, edited): (SharedString, bool) = match (&self.opening, &self.desk) {
+            (Some(n), _) => (n.clone(), false),
+            (_, Some((d, _))) => {
+                let s = d.read(cx).session().borrow();
+                (s.name().into(), s.modified())
+            }
+            _ => ("".into(), false),
+        };
+        let state = match (self.saving.is_some(), edited, self.safe) {
+            (true, ..) => Some("Saving…"),
+            (_, true, _) => Some("Edited"),
+            (.., true) => Some("Saved"),
+            _ => None,
         };
         div()
             .id("title-bar")
@@ -303,14 +279,29 @@ impl Shell {
                     t.on_accent,
                 )),
             )
+            .child(bare("floppy-disk-duo", t.blue, "Save", Act::Save(After::Stay), self.desk.is_some()))
             .child(
-                div().id("tabs").role(Role::TabList).flex().gap(px(2.0)).child(tab(Tab::File, "File", cx)).child(tab(
-                    Tab::View,
-                    "View",
-                    cx,
-                )),
+                div()
+                    .id("tabs")
+                    .role(Role::TabList)
+                    .flex()
+                    .gap(px(2.0))
+                    .child(tab(Tab::File, "File", cx))
+                    .child(tab(Tab::Home, "Home", cx))
+                    .child(tab(Tab::View, "View", cx)),
             )
-            .child(strong(div()).absolute().left_1_4().right_1_4().text_center().truncate().child(name))
+            .child(
+                div()
+                    .absolute()
+                    .left_1_4()
+                    .right_1_4()
+                    .flex()
+                    .justify_center()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .child(strong(div()).min_w_0().truncate().child(name))
+                    .children(state.map(|s| div().flex_none().text_size(px(12.0)).text_color(t.faint).child(s))),
+            )
             .child(div().flex_1())
             .when(own, |d| {
                 let max = if w.is_maximized() { ("Restore", "copy-simple") } else { ("Maximize", "square") };
@@ -318,160 +309,70 @@ impl Shell {
                     div()
                         .flex()
                         .gap(px(4.0))
-                        .child(control("Minimize", "minus", false, |w| w.minimize_window()))
-                        .child(control(max.0, max.1, false, |w| w.zoom_window()))
-                        .child(control("Close", "x", true, |w| w.remove_window())),
+                        .child(control("Minimize", "minus", false, |w, _| w.minimize_window()))
+                        .child(control(max.0, max.1, false, |w, _| w.zoom_window()))
+                        .child(control("Close", "x", true, |w, cx| w.dispatch_action(Box::new(Do(Act::Close)), cx))),
                 )
             })
     }
 
-    fn ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
-        let content = match self.tab {
-            Tab::File => self.file_tab(),
-            Tab::View => self.view_tab(cx),
-        };
+    /// Something to know, in a strip above the pages.
+    fn strip(id: &'static str, image: &'static str, tone: Hsla, text: SharedString) -> Stateful<Div> {
         div()
-            .id("ribbon")
-            .role(Role::Toolbar)
+            .id(id)
+            .role(Role::Alert)
+            .aria_label(text.clone())
             .flex_none()
             .mx(px(12.0))
             .mb(px(10.0))
-            .px(px(4.0))
-            .rounded(px(16.0))
-            .bg(t.surface)
+            .p(px(6.0))
+            .pl(px(14.0))
+            .rounded(px(12.0))
+            .bg(theme().surface)
             .shadow(raised())
             .flex()
-            .overflow_hidden()
-            .child(content)
+            .items_center()
+            .gap(px(10.0))
+            .child(icon(image, 22.0, tone))
+            .child(div().flex_1().min_w_0().child(text))
     }
 
-    fn file_tab(&self) -> AnyElement {
+    fn banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme();
-        let files: Vec<_> = self.recent.files().take(6).map(Path::to_path_buf).collect();
-        let none = files.is_empty();
-        let cards = files.into_iter().enumerate().map(|(i, p)| {
-            let folder = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
-            let name = session_name(&p);
-            press(("recent", i), format!("Open {}", p.display()), Act::OpenFile(p))
-                .w(px(168.0))
-                .h(px(72.0))
-                .rounded(px(12.0))
-                .bg(t.tile)
-                .hover(|s| s.bg(t.chosen))
-                .active(|s| s.bg(t.press))
-                .px(px(12.0))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(icon("file-doc-duo", 28.0, t.blue))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(strong(div()).truncate().child(name))
-                        .child(div().text_size(px(11.0)).text_color(t.faint).truncate().child(folder)),
-                )
+        let problem = self.problem.clone().map(|text| {
+            Self::strip("problem", "warning-circle-duo", t.danger, text).child(
+                div()
+                    .id("dismiss")
+                    .role(Role::Button)
+                    .aria_label("Dismiss")
+                    .tab_index(0)
+                    .size(px(32.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(t.accent))
+                    .hover(|s| s.bg(t.hover))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(|me, _, _, cx| {
+                        me.problem = None;
+                        cx.notify();
+                    }))
+                    .child(icon("x", 12.0, t.quiet)),
+            )
         });
-        div()
-            .flex()
-            .child(group(
-                "Document",
-                none,
-                div().flex().gap(px(2.0)).child(big("file-plus-duo", t.blue, "New", Act::New)).child(big(
-                    "folder-open-duo",
-                    t.amber,
-                    "Open",
-                    Act::Open,
-                )),
-            ))
-            .when(!none, |d| d.child(group("Recent", true, div().flex().gap(px(6.0)).children(cards))))
-            .into_any_element()
-    }
-
-    fn view_tab(&self, cx: &App) -> AnyElement {
-        let t = theme();
-        let desk = self.desk.as_ref().map(|d| d.0.read(cx));
-        let zoom = desk.map(|d| (d.zoom(), d.scale()));
-        let fit = |z: Zoom| zoom.is_some_and(|(now, _)| now == z);
-        let whole = zoom.is_some_and(|(_, s)| (s - 1.0).abs() < 0.001);
-        let row = |d: gpui::Div| d.flex().gap(px(2.0));
-        row(div())
-            .gap(px(0.0))
-            .child(group(
-                "Show",
-                false,
-                toggle("sidebar-simple-duo", t.blue, "Navigation Pane", Act::ToggleNav, self.show_nav),
-            ))
-            .child(group(
-                "Zoom",
-                false,
-                row(div())
-                    .child(big("magnifying-glass-minus-duo", t.green, "Zoom Out", Act::ZoomOut))
-                    .child(big("magnifying-glass-plus-duo", t.green, "Zoom In", Act::ZoomIn))
-                    .child(toggle("file-duo", t.green, "100%", Act::Zoom(Zoom::Free(1.0)), whole)),
-            ))
-            .child(group(
-                "Fit",
-                true,
-                row(div())
-                    .child(toggle("file-duo", t.amber, "One Page", Act::Zoom(Zoom::Page), fit(Zoom::Page)))
-                    .child(toggle(
-                        "squares-four-duo",
-                        t.amber,
-                        "Multiple Pages",
-                        Act::Zoom(Zoom::Many),
-                        fit(Zoom::Many),
-                    ))
-                    .child(toggle(
-                        "arrows-horizontal-duo",
-                        t.amber,
-                        "Page Width",
-                        Act::Zoom(Zoom::Width),
-                        fit(Zoom::Width),
-                    )),
-            ))
-            .into_any_element()
-    }
-
-    fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let t = theme();
-        let text = self.problem.clone()?;
-        Some(
-            div()
-                .id("problem")
-                .role(Role::Alert)
-                .flex_none()
-                .mx(px(12.0))
-                .mb(px(10.0))
-                .p(px(6.0))
-                .pl(px(14.0))
-                .rounded(px(12.0))
-                .bg(t.surface)
-                .shadow(raised())
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(icon("warning-circle-duo", 22.0, t.danger))
-                .child(div().flex_1().min_w_0().child(text))
-                .child(
-                    div()
-                        .id("dismiss")
-                        .role(Role::Button)
-                        .aria_label("Dismiss")
-                        .size(px(32.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.0))
-                        .hover(|s| s.bg(t.hover))
-                        .on_click(cx.listener(|me, _, _, cx| {
-                            me.problem = None;
-                            cx.notify();
-                        }))
-                        .child(icon("x", 12.0, t.quiet)),
-                ),
-        )
+        let lost = lost(cx).map(|l| {
+            let text = format!("“{}” was not saved when Write stopped {}.", l.name, ago(l.time));
+            let button = |name, act| {
+                press(name, name, act, true).px(px(12.0)).py(px(6.0)).rounded(px(8.0)).child(strong(div()).child(name))
+            };
+            Self::strip("lost", "first-aid-kit-duo", t.green, text.into())
+                .child(button("Discard", Act::Discard).hover(|s| s.bg(t.hover)))
+                .child(button("Recover", Act::Recover).bg(t.chosen).text_color(t.accent).hover(|s| s.bg(t.press)))
+        });
+        lost.into_iter().chain(problem).map(|d| d.into_any_element()).collect()
     }
 
     fn status(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -498,8 +399,9 @@ impl Shell {
             {
                 texts.push(format!("Section {} of {}", p.section + 1, layout.sections.len()));
             }
-            let words = s.words();
-            texts.push(format!("{} {}", thousands(words), if words == 1 { "word" } else { "words" }));
+            let (words, chosen) = (s.words(), s.words_selected());
+            let of = if chosen > 0 { format!("{} of ", thousands(chosen)) } else { String::new() };
+            texts.push(format!("{of}{} {}", thousands(words), if words == 1 { "word" } else { "words" }));
             (d.scale(), texts)
         };
         bar.children(texts.into_iter().map(|t| div().child(t))).child(div().flex_1()).child(
@@ -565,8 +467,12 @@ impl Render for Shell {
                         .child(format!("Opening {name}…")),
                 )
             }));
+        // The menu is gone before the desk hears of the same press, which may open another.
+        let close = cx.listener(|me, _: &gpui::MouseDownEvent, w, cx| me.leave(w, cx));
+        let menu = self.menu.as_ref().map(|m| m.show(close));
         let inside = div()
             .id("write")
+            .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::run))
             .size_full()
@@ -580,9 +486,11 @@ impl Render for Shell {
             .cursor(CursorStyle::Arrow)
             .child(self.title_bar(window, cx))
             .child(self.ribbon(cx))
-            .children(self.banner(cx))
+            .children(self.banners(cx))
             .child(work)
-            .child(self.status(window, cx));
+            .child(self.status(window, cx))
+            .children(menu)
+            .children(self.question.as_ref().map(|q| q.show(rounded(div().id("veil"), window))));
         framed(inside, window)
     }
 }
@@ -592,13 +500,21 @@ impl Render for Shell {
 const SHADOW: Pixels = px(12.0);
 const ROUND: Pixels = px(14.0);
 
-fn framed(inside: gpui::Stateful<gpui::Div>, window: &mut Window) -> AnyElement {
+/// Gives something as large as the window the corners that the window has.
+fn rounded(d: Stateful<Div>, window: &Window) -> Stateful<Div> {
+    let Decorations::Client { tiling } = window.window_decorations() else { return d };
+    d.when(!(tiling.top || tiling.left), |d| d.rounded_tl(ROUND))
+        .when(!(tiling.top || tiling.right), |d| d.rounded_tr(ROUND))
+        .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(ROUND))
+        .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(ROUND))
+}
+
+fn framed(inside: Stateful<Div>, window: &mut Window) -> AnyElement {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return inside.into_any_element();
     };
     window.set_client_inset(SHADOW);
     let t = theme();
-    let open = |a: bool, b: bool| !(a || b);
     let edges = canvas(
         |_, w, _| {
             let all = Bounds::new(point(px(0.0), px(0.0)), w.viewport_size());
@@ -616,8 +532,6 @@ fn framed(inside: gpui::Stateful<gpui::Div>, window: &mut Window) -> AnyElement 
             }
         },
     );
-    let (tl, tr) = (open(tiling.top, tiling.left), open(tiling.top, tiling.right));
-    let (bl, br) = (open(tiling.bottom, tiling.left), open(tiling.bottom, tiling.right));
     div()
         .id("frame")
         .size_full()
@@ -634,18 +548,14 @@ fn framed(inside: gpui::Stateful<gpui::Div>, window: &mut Window) -> AnyElement 
             }
         })
         .child(
-            inside
-                .when(tl, |d| d.rounded_tl(ROUND))
-                .when(tr, |d| d.rounded_tr(ROUND))
-                .when(bl, |d| d.rounded_bl(ROUND))
-                .when(br, |d| d.rounded_br(ROUND))
-                .overflow_hidden()
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .when(!tiling.is_tiled(), |d| {
+            rounded(inside, window).overflow_hidden().on_mouse_move(|_, _, cx| cx.stop_propagation()).when(
+                !tiling.is_tiled(),
+                |d| {
                     d.shadow(vec![
                         gpui::BoxShadow::new(px(0.0), px(2.0), t.shade.opacity(0.4)).blur_radius(SHADOW / 2.0),
                     ])
-                }),
+                },
+            ),
         )
         .into_any_element()
 }

@@ -15,7 +15,9 @@ macro_rules! icons {
 icons! {
     "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check"
     "file-plus-duo" "folder-open-duo" "file-doc-duo" "sidebar-simple-duo" "magnifying-glass-plus-duo"
-    "magnifying-glass-minus-duo" "file-duo" "squares-four-duo" "arrows-horizontal-duo" "warning-circle-duo"
+    "magnifying-glass-minus-duo" "floppy-disk-duo" "floppy-disk-back-duo" "arrow-u-up-left-duo"
+    "arrow-u-up-right-duo" "clipboard-duo" "clipboard-text-duo" "scissors-duo" "copy-duo" "selection-all-duo"
+    "warning-duo" "first-aid-kit-duo" "file-duo" "squares-four-duo" "arrows-horizontal-duo" "warning-circle-duo"
 }
 
 pub struct Assets;

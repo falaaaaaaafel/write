@@ -1,5 +1,6 @@
 use crate::file::{Saved, Saving, Stamp};
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -38,6 +39,8 @@ pub struct Session {
     kept: Option<Arc<Snapshot>>,
     words: usize,
     counted: Arc<Snapshot>,
+    /// How many words a selection had when that was last asked.
+    chosen: RefCell<Option<(usize, Selection, Arc<Snapshot>)>>,
 
     pub(crate) selection: Selection,
     /// The caret is at the end of a wrapped line and not at the start of the next.
@@ -59,6 +62,9 @@ fn words(blocks: &[Block]) -> usize {
     blocks.iter().for_each(|b| b.each_para(&mut |p| n += p.plain().split_whitespace().count()));
     n
 }
+/// What a document without a name is called.
+const UNNAMED: &str = "Untitled";
+
 /// The name of a file without its folder.
 pub fn session_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
@@ -105,10 +111,11 @@ impl Session {
             layout,
             stamp: path.as_deref().and_then(Stamp::of),
             path,
-            title: "Untitled".into(),
+            title: UNNAMED.into(),
             kept: Some(snapshot.clone()),
             words: words(&snapshot.body().blocks),
             counted: snapshot,
+            chosen: RefCell::new(None),
             selection: nowhere,
             at_end: false,
             goal: None,
@@ -181,6 +188,31 @@ impl Session {
         self.path.as_deref().map_or_else(|| self.title.clone(), session_name)
     }
 
+    /// What to call the file when the user chooses where to save. A document without a name is called
+    /// by what it begins with.
+    pub fn file_name(&self) -> String {
+        if self.path.is_some() || self.title != UNNAMED {
+            return crate::with_extension(self.name().into()).to_string_lossy().into_owned();
+        }
+        let first = self.snapshot().body().paras().into_iter().map(|p| p.plain());
+        let first = first.into_iter().find(|t| t.chars().any(char::is_alphanumeric)).unwrap_or_default();
+        // Some systems do not allow these in the name of a file.
+        let allowed = |c: char| !c.is_control() && c != OBJECT && !"/\\:*?\"<>|".contains(c);
+        let clean: String = first.chars().map(|c| if allowed(c) { c } else { ' ' }).collect();
+        let mut name = String::new();
+        for word in clean.split_whitespace() {
+            if !name.is_empty() && name.chars().count() + word.chars().count() > 50 {
+                break;
+            }
+            if !name.is_empty() {
+                name.push(' ');
+            }
+            name.extend(word.chars().take(50));
+        }
+        let name = name.trim_matches(|c: char| ".,;-– ".contains(c));
+        format!("{}.docx", if name.is_empty() { UNNAMED } else { name })
+    }
+
     pub fn snapshot(&self) -> &Arc<Snapshot> {
         self.doc.snapshot()
     }
@@ -205,10 +237,24 @@ impl Session {
 
     /// Words in what is selected.
     pub fn words_selected(&self) -> usize {
-        let in_part = |(id, r): (NodeId, std::ops::Range<u32>)| {
-            let p = self.snapshot().para(id)?;
-            Some(p.plain_in(r.start as usize..r.end as usize).split_whitespace().count())
-        };
-        self.selected().into_iter().filter_map(in_part).sum()
+        if !self.any_selected() {
+            return 0;
+        }
+        // This is shown all the time, while the selection seldom changes.
+        if let Some((n, selection, snapshot)) = &*self.chosen.borrow()
+            && *selection == self.selection
+            && Arc::ptr_eq(snapshot, self.snapshot())
+        {
+            return *n;
+        }
+        let selected = self.selected();
+        let mut n = 0;
+        for p in self.snapshot().stories.iter().flat_map(|s| s.paras()) {
+            if let Some(r) = selected.get(&p.id) {
+                n += p.plain_in(r.start as usize..r.end as usize).split_whitespace().count();
+            }
+        }
+        *self.chosen.borrow_mut() = Some((n, self.selection, self.snapshot().clone()));
+        n
     }
 }

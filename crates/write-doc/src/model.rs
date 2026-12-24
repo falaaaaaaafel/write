@@ -288,6 +288,14 @@ impl Block {
             Block::Raw(_) | Block::Section(_) => {}
         }
     }
+    /// The first thing that `f` finds in this paragraph or those below.
+    pub fn find_para<'a, T>(&'a self, f: &mut impl FnMut(&'a Arc<Para>) -> Option<T>) -> Option<T> {
+        match self {
+            Block::Para(p) => f(p),
+            Block::Group(g) => g.kids.iter().find_map(|k| k.find_para(f)),
+            Block::Raw(_) | Block::Section(_) => None,
+        }
+    }
 }
 
 /// One flow of text: the body, a header, or all footnotes together.
@@ -304,6 +312,13 @@ impl Story {
         std::ptr::eq(self, other)
             || (self.blocks.len() == other.blocks.len()
                 && self.blocks.iter().zip(&other.blocks).all(|(a, b)| a.same(b) || a == b))
+    }
+    /// The first thing that `f` finds in a paragraph.
+    pub fn find_para<'a, T>(&'a self, mut f: impl FnMut(&'a Arc<Para>) -> Option<T>) -> Option<T> {
+        self.blocks.iter().find_map(|b| b.find_para(&mut f))
+    }
+    pub fn para(&self, id: NodeId) -> Option<&Arc<Para>> {
+        self.find_para(|p| (p.id == id).then_some(p))
     }
     pub fn paras(&self) -> Vec<&Arc<Para>> {
         let mut out = Vec::new();

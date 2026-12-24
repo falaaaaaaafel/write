@@ -1,6 +1,6 @@
 //! The caret: where it can stand, and where it goes.
 use crate::Session;
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use write_doc::{Pos, Selection, model::*};
 use write_layout::{Area, Caret, LineAt, line::ParaBox};
@@ -191,20 +191,25 @@ impl Session {
     }
 
     /// What is selected in each paragraph. One character more than there are stands for its end.
-    pub fn selected(&self) -> HashMap<NodeId, Range<u32>> {
-        let Some((from, to)) = self.snapshot().ordered(self.selection).filter(|(a, b)| a != b) else {
-            return HashMap::new();
-        };
-        let flow = self.flow(from.para);
-        let place = |id| flow.iter().position(|p| p.id == id);
-        let (Some(i), Some(j)) = (place(from.para), place(to.para)) else { return HashMap::new() };
-        let mut out = HashMap::new();
-        for (n, p) in flow.iter().enumerate().take(j + 1).skip(i) {
-            let start = if n == i { from.at } else { 0 };
-            let end = if n == j { to.at } else { p.len() + 1 };
-            if start < end {
-                out.insert(p.id, start as u32..end as u32);
-            }
+    pub fn selected(&self) -> IdMap<Range<u32>> {
+        let mut out = IdMap::default();
+        let Some((from, to)) = self.snapshot().ordered(self.selection).filter(|(a, b)| a != b) else { return out };
+        let mut inside = false;
+        let ended = self.snapshot().stories.iter().any(|story| {
+            let end = story.find_para(|p| {
+                inside |= p.id == from.para;
+                let last = p.id == to.para;
+                let start = if p.id == from.para { from.at } else { 0 };
+                let end = if last { to.at } else { p.len() + 1 };
+                if inside && start < end {
+                    out.insert(p.id, start as u32..end as u32);
+                }
+                (inside && last).then_some(())
+            });
+            end.is_some()
+        });
+        if !ended {
+            out.clear();
         }
         out
     }
@@ -212,8 +217,7 @@ impl Session {
     /// The paragraphs that the caret can go through from here: the whole text, or one note.
     pub(crate) fn flow(&self, id: NodeId) -> Vec<Arc<Para>> {
         for story in &self.snapshot().stories {
-            let all = story.paras();
-            if !all.iter().any(|p| p.id == id) {
+            if story.para(id).is_none() {
                 continue;
             }
             for b in &story.blocks {
@@ -227,7 +231,7 @@ impl Session {
                     }
                 }
             }
-            return all.into_iter().cloned().collect();
+            return story.paras().into_iter().cloned().collect();
         }
         Vec::new()
     }
@@ -418,6 +422,13 @@ impl Session {
             })
         }
         self.snapshot().stories.iter().find_map(|s| find(&s.blocks, id))
+    }
+
+    /// Selects from `anchor` to `head`, or as near to them as the caret can stand.
+    pub fn select(&mut self, anchor: Pos, head: Pos) {
+        self.doc.break_typing();
+        let (anchor, head) = (self.snap(anchor), self.snap(head));
+        self.stand(anchor, head, false);
     }
 
     pub fn select_all(&mut self) {
