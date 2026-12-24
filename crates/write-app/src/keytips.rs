@@ -200,6 +200,8 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("One Page", "1"),
             ("Multiple Pages", "2"),
             ("Page Width", "I"),
+            ("Appearance", "A"),
+            ("Dark Page", "D"),
         ],
         Tab::Margin => &[
             ("Page Number", "NU"),
@@ -350,11 +352,11 @@ fn badge(code: String, typed: usize, c: &Control, w: &mut Window, cx: &mut App) 
         .items_center()
         .justify_center()
         .rounded(px(6.0))
-        .bg(t.text)
+        .bg(t.chip)
         .shadow(floating())
         .text_size(px(11.0))
         .line_height(px(14.0))
-        .text_color(t.on_accent)
+        .text_color(t.on_chip)
         .child(div().opacity(0.6).child(done.to_string()))
         .child(left.to_string())
         .into_any_element();

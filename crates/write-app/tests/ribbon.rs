@@ -5,7 +5,12 @@ mod util;
 use gpui::{ClipboardItem, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 use std::collections::{BTreeMap, BTreeSet};
 use util::*;
-use write_app::{keytips::Controls, spread::Zoom, window::Shell};
+use write_app::{
+    keytips::Controls,
+    spread::Zoom,
+    theme::{on_page, theme},
+    window::Shell,
+};
 use write_doc::package::Package;
 
 /// Steps with “;” between them, and what the document has after the last one. A step is a button, a
@@ -600,6 +605,20 @@ fn view(cx: &mut TestAppContext) {
     assert!(h.app.shows("Section 1"));
     h.press("Structure");
     assert!(!h.app.shows("Section 1"));
+    for (choice, dark) in [
+        ("Appearance > Dark", true),
+        ("Appearance > Light", false),
+        ("Appearance > Dark", true),
+        ("Appearance > System", false),
+    ] {
+        h.press(choice);
+        assert_eq!(theme().dark, dark, "{choice}");
+    }
+    h.press("Appearance > Dark");
+    h.press("Dark Page");
+    assert!(on_page().dark);
+    h.press("Dark Page");
+    assert!(!on_page().dark && theme().dark);
     h.nothing_is_left();
 }
 

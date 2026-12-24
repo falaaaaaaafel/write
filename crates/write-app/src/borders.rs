@@ -5,7 +5,7 @@ use crate::{
     kit::icon,
     paint::stroke,
     popup::{Item, Pick},
-    theme::{color, theme},
+    theme::{on_page, page_color, theme},
 };
 use gpui::{AnyElement, Pixels, Window, div, prelude::*, px};
 use std::rc::Rc;
@@ -84,7 +84,7 @@ pub(crate) const EDGES: [&[(Edge, &str, &str)]; 3] = [
 ];
 
 pub(crate) fn draw_line(b: Border, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, w: &mut Window) {
-    let ink = b.color.map_or(theme().text, color);
+    let ink = b.color.map_or(on_page().text, page_color);
     // Thin lines still show, and thick ones leave room for the rest.
     let (thick, style) = match b.style {
         LineStyle::Double => (1.6, LineStyle::Single),

@@ -3,7 +3,7 @@ use crate::{
     desk::Desk,
     kit::{scroll_bar, strong, tile},
     paint::View,
-    theme::{Tint, theme},
+    theme::{Tint, on_page, theme},
 };
 use gpui::{
     AnyElement, App, Context, Corners, Entity, FocusHandle, Focusable, KeyDownEvent, Render, Role, ScrollDelta,
@@ -252,7 +252,7 @@ impl Nav {
                     margins: None,
                     signs: false,
                 };
-                w.paint_quad(fill(b, t.surface).corner_radii(Corners::all(px(4.0))));
+                w.paint_quad(fill(b, on_page().paper).corner_radii(Corners::all(px(4.0))));
                 w.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
                     painter.borrow_mut().miniature(&v, w, cx);
                 });

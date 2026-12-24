@@ -1,7 +1,7 @@
 //! The selected picture on the desk: the frame with its handles, and what comes of pulling at it.
 use crate::{
     paint::{View, stroke},
-    theme::theme,
+    theme::on_page,
 };
 use gpui::{Bounds, CursorStyle, PathBuilder, Pixels, Point, Window, fill, point, px, quad, size};
 use write_doc::format::LineStyle;
@@ -121,7 +121,7 @@ pub fn guided(r: Rect, body: Rect, scale: f32) -> (Rect, (Option<f32>, Option<f3
 
 /// A line around a picture, with a light tint while it is on its way.
 fn outline(v: &View, r: Rect, turn: f32, tinted: bool, w: &mut Window) {
-    let t = theme();
+    let t = on_page();
     if turn.rem_euclid(180.0) == 0.0 {
         let tint = if tinted { t.accent.opacity(0.12) } else { gpui::transparent_black() };
         w.paint_quad(quad(v.rect(r), px(0.0), tint, px(1.5), t.accent, gpui::BorderStyle::Solid));
@@ -142,7 +142,7 @@ fn outline(v: &View, r: Rect, turn: f32, tinted: bool, w: &mut Window) {
 
 /// Draws the frame of the selected picture and, when it can be changed, its handles.
 pub fn frame(v: &View, p: &Picture, w: &mut Window) {
-    let t = theme();
+    let t = on_page();
     outline(v, p.rect, p.turn, false, w);
     if !p.changeable {
         return;
@@ -152,13 +152,13 @@ pub fn frame(v: &View, p: &Picture, w: &mut Window) {
         let b = Bounds::new(v.at(x, y) - point(side / 2.0, side / 2.0), size(side, side));
         let under = b.dilate(px(1.0)) + point(px(0.0), px(1.0));
         w.paint_quad(fill(under, t.shade.opacity(0.22)).corner_radii(side));
-        w.paint_quad(quad(b, side / 2.0, t.surface, px(2.0), t.accent, gpui::BorderStyle::Solid));
+        w.paint_quad(quad(b, side / 2.0, t.paper, px(2.0), t.accent, gpui::BorderStyle::Solid));
     }
 }
 
 /// Draws what would come of letting go now.
 pub fn ghost(v: &View, o: &Outcome, turn: f32, w: &mut Window) {
-    let t = theme();
+    let t = on_page();
     let long = v.layout.pages[o.page].size;
     if let Some(x) = o.guides.0 {
         stroke(v.at(x, 0.0), v.at(x, long.1), px(1.0), LineStyle::Single, t.rose, w);
@@ -173,7 +173,7 @@ pub fn ghost(v: &View, o: &Outcome, turn: f32, w: &mut Window) {
 pub fn landing(v: &View, c: &Caret, w: &mut Window) {
     let wide = px(3.0);
     let bar = Bounds::new(v.at(c.x, c.top) - point(wide / 2.0, px(0.0)), size(wide, v.len(c.height)));
-    w.paint_quad(fill(bar, theme().rose).corner_radii(wide / 2.0));
+    w.paint_quad(fill(bar, on_page().rose).corner_radii(wide / 2.0));
 }
 
 #[cfg(test)]

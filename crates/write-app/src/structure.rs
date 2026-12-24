@@ -5,7 +5,7 @@ use crate::{
     kit::{icon, strong, tipped},
     pages::margin_name,
     paint::{View, stroke, trace},
-    theme::{raised, theme},
+    theme::{on_page, raised, theme},
 };
 use gpui::{
     AnyElement, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Role, SharedString, Window, div, fill, point,
@@ -44,13 +44,13 @@ pub fn shades(v: &View, s: &Structure, w: &mut Window) {
     };
     // One without height lies in the same place as the next.
     for a in s.sections.iter().filter(|a| a.rect.h > 0.0) {
-        shade(a.rect, (8.0, 0.0), 8.0, theme().section(a.section).soft);
+        shade(a.rect, (8.0, 0.0), 8.0, on_page().section(a.section).soft);
     }
     for m in &s.margins {
-        shade(m.rect, (8.0, 3.0), 8.0, theme().section(m.from).soft);
+        shade(m.rect, (8.0, 3.0), 8.0, on_page().section(m.from).soft);
     }
     for r in s.holds.iter().flat_map(|h| &h.lines) {
-        shade(*r, (3.0, 0.0), 4.0, theme().rose.opacity(0.13));
+        shade(*r, (3.0, 0.0), 4.0, on_page().rose.opacity(0.13));
     }
 }
 
@@ -59,7 +59,7 @@ pub fn marks(v: &View, s: &Structure, w: &mut Window) {
     let mut drawn: HashSet<[i32; 3]> = HashSet::new();
     let apart = |b: &&BreakAt| drawn.insert([b.from, b.to, b.y].map(|n| n.round() as i32));
     for b in s.breaks.iter().filter(apart).take(LINES) {
-        let ink = b.next.map_or(theme().quiet, |n| theme().section(n).strong);
+        let ink = b.next.map_or(on_page().quiet, |n| on_page().section(n).strong);
         let (from, to) = (v.at(b.from, b.y), v.at(b.to, b.y));
         // Away from the text and past the edge, on whichever side that is.
         let way = if b.to < b.from { -1.0 } else { 1.0 };
@@ -69,7 +69,7 @@ pub fn marks(v: &View, s: &Structure, w: &mut Window) {
     }
     for (h, p) in s.holds.iter().flat_map(|h| h.pictures.iter().map(move |p| (h, p.rect))).take(LINES) {
         let Some(Tie { from: a, to: z, bow }) = tie(&h.lines, p) else { continue };
-        let ink = theme().rose;
+        let ink = on_page().rose;
         let steps = [Step::Move(a.0, a.1), Step::Cubic(a.0 + bow.0, a.1 + bow.1, z.0 - bow.0, z.1 - bow.1, z.0, z.1)];
         if let Some(path) = trace(&steps, PathBuilder::stroke(px(1.5)), |x, y| v.at(x, y)) {
             w.paint_path(path, ink);

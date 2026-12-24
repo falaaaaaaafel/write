@@ -160,6 +160,7 @@ impl Shell {
         .detach();
         // What is chosen in one window holds for all.
         cx.observe_global_in::<Chosen>(w, |me, _, cx| me.heed(cx)).detach();
+        cx.observe_window_appearance(w, |_, _, cx| choices::show(cx)).detach();
         let id = w.window_handle().window_id();
         cx.on_release(move |_, cx| Controls::forget(id, cx)).detach();
         Shell {
@@ -387,6 +388,8 @@ impl Shell {
             }
             Act::Signs => choose(cx, |s| s.signs = !s.signs),
             Act::Rulers => choose(cx, |s| s.rulers = !s.rulers),
+            Act::Appearance(to) => choose(cx, |s| s.appearance = *to),
+            Act::DarkPage => choose(cx, |s| s.dark_page = !s.dark_page),
             Act::NextTabKind => self.rulers.iter().for_each(|r| r.update(cx, Rulers::next_kind)),
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
             Act::TabStops | Act::Font | Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => {
@@ -910,7 +913,7 @@ impl Shell {
         rounded(div().id("ground"), window)
             .absolute()
             .inset_0()
-            .with_animation(("section", turn), slowly, move |d, part| d.bg(ground(between(from, to, part))))
+            .with_animation(("section", turn), slowly, move |d, part| d.bg(ground(between(from, to, part), theme())))
             .into_any_element()
     }
 }

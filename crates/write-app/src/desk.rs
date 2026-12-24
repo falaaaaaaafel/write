@@ -13,7 +13,7 @@ use crate::{
     reader::Telling,
     spread::{FOOT, LEAST, MOST, Spread, Zoom},
     structure::{self, Room},
-    theme::{paper, theme},
+    theme::{deep, on_page, paper, theme},
     window::Tab,
 };
 use gpui::{
@@ -1114,7 +1114,7 @@ impl Desk {
                 .gap(px(6.0))
                 .map(|d| if footer { d.rounded_t(px(8.0)) } else { d.rounded_b(px(8.0)) })
                 .text_size(px(12.0))
-                .bg(if on { t.rose } else { t.surface })
+                .bg(if on { deep(t.rose) } else { t.surface })
                 .text_color(if on { t.on_accent } else { t.rose })
                 .when(!on, |d| d.border_color(t.rose.opacity(0.55)).hover(|s| s.bg(t.hover)))
                 .cursor_default()
@@ -1182,8 +1182,8 @@ impl Desk {
             .px(px(10.0))
             .py(px(4.0))
             .rounded(px(9.0))
-            .bg(t.text)
-            .text_color(t.on_accent)
+            .bg(t.chip)
+            .text_color(t.on_chip)
             .text_size(px(12.0))
             .line_height(px(16.0))
             .whitespace_nowrap()
@@ -1220,7 +1220,7 @@ impl Desk {
         let composed = session.composed().map(|(a, z)| layout.cover(a.para, a.at..z.at)).unwrap_or_default();
         for n in seen {
             let (origin, sheet) = place(n);
-            window.paint_quad(fill(sheet, theme().surface).corner_radii(round));
+            window.paint_quad(fill(sheet, on_page().paper).corner_radii(round));
             let clip = sheet.intersect(&b);
             // The same header is on other pages too, but only this one has the selection.
             let selected = if margin.is_none_or(|m| m.page == n) { &selected } else { &nothing };
@@ -1232,11 +1232,11 @@ impl Desk {
                 if margin.is_some() {
                     // The text lies under a veil while a header is being written.
                     painter.page(&View { margins: Some(false), ..v }, w, cx);
-                    w.paint_quad(fill(sheet, theme().surface.opacity(0.62)).corner_radii(round));
+                    w.paint_quad(fill(sheet, on_page().paper.opacity(0.62)).corner_radii(round));
                     painter.page(&View { margins: Some(true), ..v }, w, cx);
                     let (body, long) = (layout.pages[n].body, layout.pages[n].size.0);
                     for y in [body.y, body.bottom()] {
-                        let ink = theme().rose.opacity(0.55);
+                        let ink = on_page().rose.opacity(0.55);
                         stroke(v.at(0.0, y), v.at(long, y), px(1.0), LineStyle::Dashed, ink, w);
                     }
                 } else {
@@ -1246,13 +1246,13 @@ impl Desk {
                 // A line under what an input method is still putting together.
                 for (_, r) in composed.iter().filter(|(page, _)| *page == n) {
                     let line = v.rect(Rect::new(r.x, r.bottom() - 1.0, r.w, 0.8));
-                    w.paint_quad(fill(line, theme().accent));
+                    w.paint_quad(fill(line, on_page().accent));
                 }
                 if let Some(c) = caret.filter(|c| c.page == n) {
                     let wide = v.len(1.3).max(px(1.5)).min(px(3.0));
                     let at = v.at(c.x, c.top) - point(wide / 2.0, px(0.0));
                     let bar = Bounds::new(at, size(wide, v.len(c.height)));
-                    w.paint_quad(fill(bar, theme().accent).corner_radii(wide / 2.0));
+                    w.paint_quad(fill(bar, on_page().accent).corner_radii(wide / 2.0));
                 }
             });
         }

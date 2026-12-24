@@ -10,7 +10,7 @@ use crate::{
     paint::ink,
     popup::{Item, Pick},
     ribbon::room,
-    theme::{color, theme},
+    theme::{on_page, page_color, theme, window_color},
     window::Shell,
 };
 use gpui::{
@@ -64,13 +64,13 @@ fn sample(style: &TableStyle) -> AnyElement {
     let rows = style.sample.clone();
     let draw = move |b: Bounds<Pixels>, (), w: &mut Window, _: &mut App| {
         let (high, wide) = (rows.len().max(1) as f32, rows.first().map_or(1, |r| r.len().max(1)) as f32);
-        let (cell, t) = (size(b.size.width / wide, b.size.height / high), theme());
+        let cell = size(b.size.width / wide, b.size.height / high);
         let place = |x: usize, y: usize| b.origin + point(cell.width * x as f32, cell.height * y as f32);
         let cells = || rows.iter().enumerate().flat_map(|(y, r)| r.iter().enumerate().map(move |(x, c)| (x, y, c)));
-        w.paint_quad(fill(b, t.surface));
+        w.paint_quad(fill(b, on_page().paper));
         for (x, y, c) in cells() {
             if let Some(shade) = c.shade {
-                w.paint_quad(fill(Bounds::new(place(x, y), cell), color(shade)));
+                w.paint_quad(fill(Bounds::new(place(x, y), cell), page_color(shade)));
             }
             // A word in the cell.
             let word = size(cell.width * 0.55, px(if c.bold { 2.0 } else { 1.25 }));
@@ -296,7 +296,7 @@ impl Shell {
         let more = unfolder(Drop::TableStyles, open).w(px(20.0)).h(px(70.0));
         let gallery = div().flex().items_center().gap(px(6.0)).children(shown).child(more);
 
-        let ink = pen.color.as_ref().map_or(t.text, |c| color(c.rgb));
+        let ink = pen.color.as_ref().map_or(t.text, |c| window_color(c.rgb));
         let line = match pen.style {
             Some(style) => drawn_line(style, 1.25, ink).w(px(72.0)).h(px(10.0)).into_any_element(),
             None => div().child("No Line").into_any_element(),

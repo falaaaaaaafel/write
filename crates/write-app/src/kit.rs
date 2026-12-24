@@ -347,12 +347,12 @@ pub fn switch(name: &'static str, on: Option<bool>) -> Stateful<Div> {
         .top(px(1.))
         .size(px(18.))
         .rounded_full()
-        .bg(t.surface)
+        .bg(gpui::white())
         .shadow(knob())
         .flex()
         .items_center()
         .justify_center()
-        .when(on.is_none(), |d| d.child(icon("minus", 10., t.quiet)))
+        .when(on.is_none(), |d| d.child(icon("minus", 10., t.main)))
         .with_spring("knob", SpringAnimation::new(SPRING).to(place), |d, at| d.left(px(1. + 14. * at)));
     placed(div().id(name), &Rc::default())
         .role(Role::Switch)
@@ -570,7 +570,7 @@ pub fn segments(
             let place = Bounds::new(point(b.left() + px(x), p.top()), size(px(wide), p.size.height));
             let round = Corners::all(p.size.height / 2.0);
             w.paint_drop_shadows(place, round, &crate::theme::knob());
-            w.paint_quad(fill(place, theme().surface).corner_radii(round));
+            w.paint_quad(fill(place, theme().thumb).corner_radii(round));
         },
     );
     let parts = parts.into_iter().enumerate().map(|(i, part)| {
@@ -620,7 +620,7 @@ pub fn button(name: &'static str, main: bool) -> Stateful<Div> {
             s.shadow(vec![ring(4., t.chosen_edge), ring(2., t.sheet)])
         })
         .map(|d| match main {
-            true => d.bg(t.accent).text_color(t.on_accent).hover(|s| s.bg(t.accent_hover)),
+            true => d.bg(t.main).text_color(t.on_accent).hover(|s| s.bg(t.main_hover)),
             false => d.bg(t.fill).hover(|s| s.bg(t.press)),
         })
         .font_weight(FontWeight::SEMIBOLD)
@@ -766,7 +766,7 @@ pub fn scroll_bar(
             let wide = if over { 8.0 } else { 5.0 };
             let left = b.right() - px(wide + 3.0);
             let thumb = Bounds::new(point(left, b.top() + px(top)), size(px(wide), px(long)));
-            let ink = theme().shade.opacity(if held {
+            let ink = theme().text.opacity(if held {
                 0.6
             } else if over {
                 0.45
@@ -850,7 +850,7 @@ pub fn zoom_slider(scale: f32, least: f32, most: f32, window: &mut Window, cx: &
                     w.paint_quad(fill(done, t.chosen_edge).corner_radii(px(2.0)));
                     let knob = Bounds::centered_at(point(left + long * at, y), size(KNOB, KNOB));
                     w.paint_drop_shadows(knob, Corners::all(KNOB / 2.0), &crate::theme::knob());
-                    w.paint_quad(fill(knob, t.surface).corner_radii(KNOB / 2.0));
+                    w.paint_quad(fill(knob, gpui::white()).corner_radii(KNOB / 2.0));
                     let read = move |x: Pixels| scale_at(f32::from(x - left) / f32::from(long));
                     let g = grip.clone();
                     w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {

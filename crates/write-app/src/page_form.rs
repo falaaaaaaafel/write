@@ -42,7 +42,7 @@ impl Sheet {
         let area = |x: f32, y: f32, w: f32, h: f32| Bounds::new(at(x, y), size(px(w * k), px(h * k)));
         let sheet = area(0.0, 0.0, self.size.0, self.size.1);
         w.paint_quad(fill(sheet, t.box_edge).corner_radii(px(3.0)));
-        w.paint_quad(fill(sheet.inset(px(1.0)), t.surface).corner_radii(px(2.0)));
+        w.paint_quad(fill(sheet.inset(px(1.0)), t.paper).corner_radii(px(2.0)));
         let m = self.margins;
         if self.gutter > 0.0 {
             w.paint_quad(fill(area(1.0 / k, 1.0 / k, self.gutter, self.size.1 - 2.0 / k), t.chosen));

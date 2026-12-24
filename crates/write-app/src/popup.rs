@@ -5,7 +5,7 @@ use crate::{
     keytips::{Does, Part, listing, part},
     kit::{button, framed, icon, strong},
     motion::{From, appear, dim},
-    theme::{floating, theme},
+    theme::{floating, on, theme},
 };
 use gpui::{
     AnyElement, App, BoxShadow, Div, Entity, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
@@ -422,7 +422,8 @@ impl Menu {
                             .hover(|s| s.border_color(t.chosen_edge))
                             .focus(|s| {
                                 let ring = BoxShadow::new(px(0.0), px(0.0), t.chosen_edge).spread_radius(px(1.0));
-                                s.border_color(t.chosen_edge).shadow(vec![ring])
+                                // The ring is there below the whole of it, and must not show through.
+                                s.bg(on(t.chosen, t.surface)).border_color(t.chosen_edge).shadow(vec![ring])
                             })
                             .child((p.face)())
                     });

@@ -8,7 +8,7 @@ use crate::{
     home::drawn_line,
     inks::{Inks, Row},
     kit::{card, icon, line, mark_box, radio, segments},
-    theme::{color, theme},
+    theme::{on_page, page_color, theme},
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
@@ -339,7 +339,7 @@ fn show(what: Framed, lines: &[(Edge, Option<Option<Border>>)], shade: Option<Rg
     let high = if what == Framed::Letters { px(24.0) } else { px(36.0) * rows as f32 };
     let sheet = size(b.size.width * wide, high);
     let r = Bounds::new(b.center() - point(sheet.width / 2.0, sheet.height / 2.0), sheet);
-    w.paint_quad(fill(r, shade.map_or(t.surface, color)));
+    w.paint_quad(fill(r, shade.map_or(on_page().paper, page_color)));
     // Lines of text in each part.
     let cell = size(r.size.width / columns as f32, r.size.height / rows as f32);
     let ink = crate::paint::ink(None, shade).opacity(0.35);

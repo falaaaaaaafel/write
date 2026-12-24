@@ -9,7 +9,7 @@ use write_doc::{
     table::TableChange,
     theme::Paint,
 };
-use write_session::{Case, DOCUMENTS, Layer, Motion, PdfWishes, Toggle, Unit, with_extension};
+use write_session::{Appearance, Case, DOCUMENTS, Layer, Motion, PdfWishes, Toggle, Unit, with_extension};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +88,7 @@ pub enum Drop {
     PenWidth,
     PenColor,
     Borders,
+    Appearance,
 }
 
 impl Drop {
@@ -121,6 +122,7 @@ impl Drop {
             Drop::PenWidth => "Line Width",
             Drop::PenColor => "Line Color",
             Drop::Borders => "Borders",
+            Drop::Appearance => "Appearance",
         }
     }
 }
@@ -159,6 +161,10 @@ pub enum Act {
     Structure,
     /// Shows spaces, breaks and hidden text, or no longer.
     Signs,
+    /// A dark window or a bright one.
+    Appearance(Appearance),
+    /// Dark pages in a dark window, or no longer.
+    DarkPage,
     /// Shows the rulers, or no longer.
     Rulers,
     /// What a click on the ruler makes from now on.

@@ -4,11 +4,27 @@ use std::path::Path;
 
 const FILE: &str = "settings.txt";
 
+/// Whether the window is dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Appearance {
+    /// As the desktop is.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+const WAYS: [(&str, Appearance); 3] =
+    [("system", Appearance::System), ("light", Appearance::Light), ("dark", Appearance::Dark)];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Settings {
     /// Spaces, tabs, breaks and hidden text show.
     pub signs: bool,
     pub rulers: bool,
+    pub appearance: Appearance,
+    /// The pages are dark too while the window is.
+    pub dark_page: bool,
 }
 
 impl Settings {
@@ -20,6 +36,8 @@ impl Settings {
             match (name, value) {
                 ("marks", v) => s.signs = v == "on",
                 ("rulers", v) => s.rulers = v == "on",
+                ("window", v) => s.appearance = WAYS.iter().find(|l| l.0 == v).map_or(Appearance::System, |l| l.1),
+                ("dark-page", v) => s.dark_page = v == "on",
                 _ => {}
             }
         }
@@ -29,7 +47,14 @@ impl Settings {
     /// Keeps them for the next time. Losing them must never get in the way of writing.
     pub fn keep(&self, folder: Option<&Path>) {
         let on = |b: bool| if b { "on" } else { "off" };
-        let text = format!("marks {}\nrulers {}\n", on(self.signs), on(self.rulers));
+        let window = WAYS.iter().find(|l| l.1 == self.appearance).map_or("", |l| l.0);
+        let lines = [
+            ("marks", on(self.signs)),
+            ("rulers", on(self.rulers)),
+            ("window", window),
+            ("dark-page", on(self.dark_page)),
+        ];
+        let text: String = lines.map(|(name, value)| format!("{name} {value}\n")).concat();
         if let Some(f) = folder {
             let _ = private_folder(f);
             let _ = replace(&f.join(FILE), text.as_bytes(), true);
@@ -45,11 +70,11 @@ mod tests {
     fn they_are_the_same_the_next_time() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Settings::load(Some(dir.path())), Settings::default());
-        let other = Settings { signs: true, rulers: true };
+        let other = Settings { signs: true, rulers: true, appearance: Appearance::Dark, dark_page: true };
         other.keep(Some(dir.path()));
         assert_eq!(Settings::load(Some(dir.path())), other);
         // A file that someone else wrote, or a later version, does no harm.
-        std::fs::write(dir.path().join(FILE), "marks\nmarks maybe\ncolour \nnonsense").unwrap();
+        std::fs::write(dir.path().join(FILE), "marks\nmarks maybe\nwindow blue\nnonsense").unwrap();
         assert_eq!(Settings::load(Some(dir.path())), Settings::default());
         assert_eq!(Settings::load(None), Settings::default());
     }

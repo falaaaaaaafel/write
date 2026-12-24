@@ -2,7 +2,7 @@
 //! arrow for a tab, and names for the breaks.
 use crate::{
     paint::{View, ink, stroke, trace},
-    theme::{color, contrast, theme},
+    theme::{contrast, on_page, page_color},
 };
 use gpui::{
     App, Bounds, Corners, Hsla, PathBuilder, SharedString, TextAlign, TextRun, Window, fill, font, point, px, size,
@@ -37,8 +37,8 @@ pub fn show(v: &View, para: &ParaBox, n: usize, (x, y): (f32, f32), ground: Opti
         return;
     }
     // Blue as everything that is about writing, unless that would not show here.
-    let below = ground.map_or(gpui::white(), color);
-    let accent = theme().accent;
+    let below = ground.map_or(on_page().paper, page_color);
+    let accent = on_page().accent;
     let ink = if contrast(accent, below) >= 3.0 { accent } else { ink(None, ground) }.opacity(0.75);
     let back = para.format.bidi;
     let base = y + line.base;

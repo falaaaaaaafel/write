@@ -8,11 +8,12 @@ use crate::{
     desk::Desk,
     field::{Field, Typed},
     kit::{bare, big, group, group_with, icon, mark, press, shelf, small, split, unfolder},
+    look::look_items,
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
     ribbon::room,
-    theme::{color, theme},
+    theme::{color, theme, window_color},
     window::Shell,
 };
 use gpui::{
@@ -146,12 +147,12 @@ pub(crate) fn dressed(f: &CharFormat, face: Option<SharedString>, size: f32) -> 
         .when_some(face, |d, face| d.font_family(face))
         .text_size(px(size))
         .line_height(px(size * 1.3))
-        .text_color(f.color.map_or(theme().text, color))
+        .text_color(f.color.map_or(theme().text, window_color))
         .when(f.bold, |d| d.font_weight(FontWeight::BOLD))
         .when(f.italic, |d| d.italic())
         .when(f.underline.is_some(), |d| d.underline())
         .when(f.strike, |d| d.line_through())
-        .when_some(f.highlight.or(f.shade), |d, c| d.bg(color(c)))
+        .when_some(f.highlight.or(f.shade), |d, c| d.bg(window_color(c)))
         .whitespace_nowrap()
 }
 
@@ -194,7 +195,7 @@ fn bullet(font: &str, sign: &str) -> Div {
 
 pub(crate) fn swatch(c: Option<Rgb>) -> Div {
     let t = theme();
-    div().rounded(px(5.0)).border_1().border_color(t.shade.opacity(0.18)).bg(c.map_or(t.surface, color))
+    div().rounded(px(5.0)).border_1().border_color(t.rim).bg(c.map_or(t.surface, color))
 }
 
 /// What the tab has room for in this window. Each has less than the one before it.
@@ -636,6 +637,7 @@ impl Shell {
                 };
                 lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
             }
+            Drop::Appearance => look_items(cx),
             Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::Table
             | Drop::SelectCells

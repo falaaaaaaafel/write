@@ -1,6 +1,6 @@
 //! The tabs of the ribbon and what is on them.
 use crate::{
-    act::{Act, After},
+    act::{Act, After, Drop},
     choices::settings,
     keytips::{Part, part},
     kit::{big, group, icon, press, shelf, strong, toggle},
@@ -97,6 +97,11 @@ impl Shell {
         let fit = |z: Zoom| zoom.is_some_and(|(now, _)| now == z);
         let whole = zoom.is_some_and(|(_, s)| (s - 1.0).abs() < 0.001);
         let row = |d: gpui::Div| d.flex().gap(px(2.0));
+        // Only a dark window can have dark pages.
+        let dark_page = match t.dark {
+            true => toggle("moon", t.blue, "Dark Page", Act::DarkPage, settings(cx).dark_page),
+            false => big("moon", t.blue, "Dark Page", Act::DarkPage, false),
+        };
         shelf()
             .child(group(
                 "Show",
@@ -124,6 +129,10 @@ impl Shell {
                         Act::Zoom(Zoom::Width),
                         fit(Zoom::Width),
                     )),
+            ))
+            .child(group(
+                "Look",
+                row(div()).child(self.opener("circle-half", t.violet, Drop::Appearance)).child(dark_page),
             ))
             .into_any_element()
     }

@@ -26,7 +26,7 @@ use write_session::{Layer, Session};
 /// A small picture of a picture.
 fn paint_tile(b: Bounds<Pixels>, faded: bool, w: &mut Window) {
     let (t, k) = (theme(), if faded { 0.45 } else { 1.0 });
-    let ground = if faded { t.amber.opacity(0.16) } else { t.surface.blend(t.amber.opacity(0.24)) };
+    let ground = if faded { t.amber.opacity(0.16) } else { t.paper.blend(t.amber.opacity(0.24)) };
     let line = t.amber.opacity(k);
     w.paint_quad(gpui::quad(b, px(2.5), ground, px(1.2), line, gpui::BorderStyle::Solid));
     let (long, high) = (b.size.width, b.size.height);
@@ -101,7 +101,7 @@ fn placed(across: Align, down: VAlign) -> AnyElement {
     let page = drawn(60.0, 74.0, move |b, w| {
         let t = theme();
         w.paint_quad(fill(b, t.box_edge).corner_radii(px(3.0)));
-        w.paint_quad(fill(b.inset(px(1.0)), t.surface).corner_radii(px(2.0)));
+        w.paint_quad(fill(b.inset(px(1.0)), t.paper).corner_radii(px(2.0)));
         let room = b.inset(px(8.0));
         let tile = size(px(21.0), px(16.0));
         let free = point(room.size.width - tile.width, room.size.height - tile.height);

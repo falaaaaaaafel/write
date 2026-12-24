@@ -3,7 +3,7 @@ use crate::{
     assets::known_as,
     pictures::{Cut, Ink, Picture, Pictures},
     signs,
-    theme::{color, contrast, on, theme},
+    theme::{contrast, on, on_page, page_color, page_rgb},
 };
 use gpui::{
     App, Bounds, ContentMask, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point,
@@ -26,7 +26,7 @@ use write_layout::{
     draw::{self, Canvas, Inside, Letter, Span, Strokes, extend},
     fonts::Face,
     line::ParaBox,
-    object::{Fill, Image, Outline, Rect, Shape, Step},
+    object::{Blend, Fill, Image, Outline, Rect, Shape, Step},
     shape::Kind,
 };
 use write_session::Marked;
@@ -158,10 +158,10 @@ impl Painter {
 
     fn small(&mut self, item: &Placed, v: &View, w: &mut Window, cx: &mut App) {
         match &item.what {
-            What::Fill { rect, color: c } => w.paint_quad(fill(v.rect(*rect), color(*c))),
+            What::Fill { rect, color: c } => w.paint_quad(fill(v.rect(*rect), page_color(*c))),
             What::Cell(_) => {}
             What::Rule { from, to, border } => {
-                let paint = border.color.map_or(theme().edge, color).opacity(0.6);
+                let paint = border.color.map_or(on_page().edge, page_color).opacity(0.6);
                 rule(v, *from, *to, &Border { style: LineStyle::Single, ..*border }, paint, w);
             }
             What::Art { rect, art, .. } => {
@@ -185,10 +185,10 @@ impl Painter {
                         for b in bars {
                             let ink = match b.what {
                                 (Some(c), large) if c != Rgb(0, 0, 0) => {
-                                    color(c).opacity(if large { 0.72 } else { 0.4 })
+                                    page_color(c).opacity(if large { 0.72 } else { 0.4 })
                                 }
-                                (_, true) => theme().quiet.opacity(0.62),
-                                _ => theme().quiet.opacity(0.3),
+                                (_, true) => on_page().quiet.opacity(0.62),
+                                _ => on_page().quiet.opacity(0.3),
                             };
                             let at = v.at(x + b.from, y + l.top + l.base) - point(px(0.0), h);
                             let mut q = fill(Bounds::new(at, size(v.len(b.to - b.from), h)), ink);
@@ -236,18 +236,18 @@ impl Canvas for Screen<'_, '_> {
 
     fn fill(&mut self, area: Rect, c: Rgb) {
         if self.shows(area) {
-            self.w.paint_quad(fill(self.v.rect(area), color(c)));
+            self.w.paint_quad(fill(self.v.rect(area), page_color(c)));
         }
     }
 
     fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, c: Rgb) {
-        rule(self.v, from, to, border, color(c).opacity(self.fade), self.w);
+        rule(self.v, from, to, border, page_color(c).opacity(self.fade), self.w);
     }
 
     fn letters(&mut self, _: &ParaBox, letters: &[Letter]) {
         let (painter, v, fade) = (&mut *self.painter, self.v, self.fade);
         // Letters do not hide each other, so they can go to the window as one layer.
-        self.w.paint_layer(|w| letters.iter().for_each(|l| painter.letter(v, l, color(l.color).opacity(fade), w)));
+        self.w.paint_layer(|w| letters.iter().for_each(|l| painter.letter(v, l, page_color(l.color).opacity(fade), w)));
     }
 
     fn image(&mut self, r: Rect, i: &Image) -> bool {
@@ -262,7 +262,7 @@ impl Canvas for Screen<'_, '_> {
                 let shown = v.rect(r).intersect(&v.rect(whole));
                 let _ = self.w.paint_image(shown, v.rect(whole), Corners::default(), i, 0, false);
             }
-            Picture::Loading => self.w.paint_quad(fill(v.rect(r), theme().fill)),
+            Picture::Loading => self.w.paint_quad(fill(v.rect(r), on_page().fill)),
             Picture::Bad => return false,
         }
         true
@@ -270,10 +270,12 @@ impl Canvas for Screen<'_, '_> {
 
     fn shape(&mut self, r: Rect, s: &Shape) {
         if let Some(Fill::Blend(b)) = &s.fill {
-            self.cut(r, Ink::Blend(b.clone()), &s.outline, s.turn);
+            let mut b = Blend::clone(b);
+            b.stops.iter_mut().for_each(|s| s.color = page_rgb(s.color));
+            self.cut(r, Ink::Blend(b.into()), &s.outline, s.turn);
         }
         let plain = match s.fill {
-            Some(Fill::Plain(c, a)) => Some(color(c).opacity(a)),
+            Some(Fill::Plain(c, a)) => Some(page_color(c).opacity(a)),
             _ => None,
         };
         let (v, w) = (self.v, &mut *self.w);
@@ -294,7 +296,7 @@ impl Canvas for Screen<'_, '_> {
                 let mut edge = fill(b.dilate(t / 2.0), gpui::transparent_black());
                 edge.corner_radii = Corners::all(v.len(radius) + if radius > 0.0 { t / 2.0 } else { px(0.0) });
                 edge.border_widths = gpui::Edges::all(t);
-                edge.border_color = color(l.color).opacity(l.alpha);
+                edge.border_color = page_color(l.color).opacity(l.alpha);
                 w.paint_quad(edge);
             }
             return;
@@ -308,7 +310,7 @@ impl Canvas for Screen<'_, '_> {
         if let Some(l) = s.line {
             let width = v.len(l.width).max(hair(w));
             if let Some(p) = trace(&steps, dashed(PathBuilder::stroke(width), l.style, width), |x, y| v.at(x, y)) {
-                w.paint_path(p, color(l.color).opacity(l.alpha));
+                w.paint_path(p, page_color(l.color).opacity(l.alpha));
             }
         }
     }
@@ -328,7 +330,7 @@ impl Canvas for Screen<'_, '_> {
         let chosen = v.selected.text.get(&para.para.id);
         let hits = v.found.get(&para.para.id).map_or(&[][..], |f| f);
         for r in hits {
-            let ink = if chosen == Some(r) { theme().found_now } else { theme().found };
+            let ink = if chosen == Some(r) { on_page().found_now } else { on_page().found };
             for (a, z) in para.spans(n, r) {
                 let place = v.rect(Rect::new(x + a, y, z - a, l.height));
                 self.w.paint_quad(fill(place, ink).corner_radii(v.len(2.0)));
@@ -358,8 +360,8 @@ impl Screen<'_, '_> {
         let steps = outline.steps(Rect::new(0.0, 0.0, r.w, r.h), turn);
         let simple = matches!(what, Ink::Blend(_)) && *outline == Outline::Rect && turn == 0.0;
         let ground = match &what {
-            Ink::Blend(b) => Fill::Blend(b.clone()).ground().map(color),
-            Ink::Picture(_) => Some(theme().fill),
+            Ink::Blend(b) => Fill::Blend(b.clone()).ground().map(page_color),
+            Ink::Picture(_) => Some(on_page().fill),
         };
         let cut = Cut { what, steps, size: (r.w, r.h), turn };
         let bounds = cut.bounds().moved(r.x, r.y);
@@ -392,13 +394,13 @@ fn hair(w: &Window) -> Pixels {
 
 /// The colour over what is selected. On some grounds another one is needed, or it would hardly show.
 fn tint(under: Option<Rgb>) -> Hsla {
-    let (all, ground) = (theme().select, under.map_or(gpui::white(), color));
+    let (all, ground) = (on_page().select, under.map_or(on_page().paper, page_color));
     all.into_iter().find(|c| contrast(on(*c, ground), ground) >= 1.3).unwrap_or(all[2])
 }
 
 /// The colour for text or lines that may not state one, on some ground.
 pub(crate) fn ink(c: Option<Rgb>, ground: Option<Rgb>) -> Hsla {
-    color(draw::ink(c, ground))
+    page_color(draw::ink(c, ground))
 }
 
 fn dashed(p: PathBuilder, style: LineStyle, width: Pixels) -> PathBuilder {
@@ -442,7 +444,7 @@ fn missing(v: &View, r: Rect, name: &str, w: &mut Window, cx: &mut App) {
     if !b.intersects(&v.clip) {
         return;
     }
-    let t = theme();
+    let t = on_page();
     let mut quad = fill(b, t.fill);
     quad.corner_radii = Corners::all(v.len(3.0));
     quad.border_widths = gpui::Edges::all(hair(w));
@@ -525,17 +527,26 @@ fn find(face: &Face, w: &Window) -> Ready {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::darken;
 
     #[test]
     fn what_is_selected_shows_on_every_ground() {
+        for dark in [false, true] {
+            darken(dark, dark);
+            selected_shows();
+        }
+        darken(false, false);
+    }
+
+    fn selected_shows() {
         for i in 0..16u32.pow(3) {
             let ground = Rgb((i % 16 * 17) as u8, (i / 16 % 16 * 17) as u8, (i / 256 * 17) as u8);
-            let (tint, below) = (tint(Some(ground)), color(ground));
+            let (tint, below) = (tint(Some(ground)), page_color(ground));
             assert!(contrast(on(tint, below), below) >= 1.29, "{ground:?}");
         }
         // White letters stand on these colours of tables, and stay as easy to read.
         for ground in [Rgb(0x44, 0x72, 0xc4), Rgb(0x4f, 0x81, 0xbd), Rgb(0xc0, 0x50, 0x4d)] {
-            let below = color(ground);
+            let below = page_color(ground);
             assert!(contrast(gpui::white(), on(tint(Some(ground)), below)) > contrast(gpui::white(), below));
         }
     }

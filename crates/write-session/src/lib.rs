@@ -38,7 +38,7 @@ pub use ruler::{Grip, Ruler, Side};
 pub use safety::{Lost, Safety};
 pub use sample::Sample;
 pub use session::{Error, Session, guarded, session_name};
-pub use settings::Settings;
+pub use settings::{Appearance, Settings};
 pub use sort::{Sort, SortAs, SortKey, Sortable};
 pub use tables::{Hold, TableLook, TableSpot};
 pub use write_pdf::{Made as MadePdf, Wishes as PdfWishes};

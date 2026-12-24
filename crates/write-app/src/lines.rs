@@ -2,7 +2,7 @@
 //! and columns are selected.
 use crate::{
     paint::{View, stroke},
-    theme::theme,
+    theme::on_page,
 };
 use gpui::{Bounds, CursorStyle, Window, fill, point, px, size};
 use write_doc::format::LineStyle;
@@ -49,7 +49,7 @@ pub fn cursor(hold: &Hold) -> CursorStyle {
 
 /// Shows what a press would take: a line, or a bar beside what would be selected.
 pub fn show(v: &View, spot: &TableSpot, by: f32, w: &mut Window) {
-    let (r, ink) = (v.rect(spot.rect), theme().chosen_edge);
+    let (r, ink) = (v.rect(spot.rect), on_page().chosen_edge);
     const BAR: f32 = 3.0;
     let bar = |x, y, wide, high, w: &mut Window| {
         w.paint_quad(fill(Bounds::new(point(x, y), size(wide, high)), ink).corner_radii(px(BAR / 2.0)));

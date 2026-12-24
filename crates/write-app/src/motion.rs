@@ -35,7 +35,7 @@ pub fn appear<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, from:
 /// Darkens what is behind something new, while that comes into sight.
 pub fn dim<E: Styled + IntoElement + 'static>(e: E) -> AnimationElement<E> {
     let animation = Animation::new(Duration::from_millis(220)).with_easing(ease_out);
-    e.with_animation("dim", animation, |e, part| e.bg(theme().shade.opacity(0.24 * part)))
+    e.with_animation("dim", animation, |e, part| e.bg(theme().veil.opacity(part)))
 }
 
 /// For small things that slide, such as a thumb. It comes to rest in a quarter of a second and does not

@@ -2,7 +2,7 @@
 use crate::{
     desk::Desk,
     paint::{Painter, View},
-    theme::theme,
+    theme::on_page,
 };
 use gpui::{App, Bounds, Div, Entity, Pixels, Role, Stateful, Window, canvas, div, point, prelude::*, px};
 use std::{cell::RefCell, rc::Rc};
@@ -35,7 +35,7 @@ pub fn preview(
         .flex_none()
         .p(px(AIR))
         .rounded(px(16.0))
-        .bg(theme().surface)
+        .bg(on_page().paper)
         .overflow_hidden()
         .child(canvas(|_, _, _| (), draw).size_full())
 }
