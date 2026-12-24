@@ -38,7 +38,8 @@ melayang", ditambah tiga hal dari maket lain. Gabungannya ada di sana sebagai ma
 | Kadar iOS | Campuran: kartu putih membulat, warna sistem iOS, tombol pil, sakelar. Susunan ribbon tetap seperti Word |
 | Ikon | Garis tipis untuk tombol kecil. Tombol besar dan judul section berupa ikon putih di ubin berwarna |
 | Latar jendela | Mengikuti warna section yang sedang ditulis: biru, hijau, jingga, lalu berulang |
-| Dialog | Daftar kartu putih di atas abu-abu, "Cancel" di kiri atas dan "Done" di kanan atas |
+| Dialog | Daftar kartu putih di atas abu-abu, "Cancel" di kiri atas dan "Done" di kanan atas. Dialog ekspor memakai "Export", karena menekannya tidak menyelesaikan apa pun: jendela untuk memilih nama berkas menyusul |
+| Lapisan struktur | Warna section di halaman sama dengan warnanya di panel kiri. Tanda di kiri teks menamai section; tanda di kanan memberitahu yang terjadi di ketinggian itu: pemisah halaman atau section, dan teks tempat gambar menempel. Header diberi warna section asalnya, jadi header yang mengikuti section lain langsung terlihat |
 | Kaca | GPUI tidak bisa mengaburkan isi jendela, jadi kaca ditiru dengan warna tembus, tepi terang, dan bayangan |
 | Gerakan | Halus dan singkat, 0,1–0,25 detik: segmen bergeser, menu dan dialog muncul dari asalnya. Mengetik tidak pernah dianimasikan. Setelan "kurangi gerakan" di sistem diikuti, juga saat berubah |
 | Huruf dan ikon | Inter dan Phosphor. Font dan ikon Apple tidak boleh dipakai di luar perangkat Apple |

@@ -97,7 +97,12 @@ impl Shell {
         let whole = zoom.is_some_and(|(_, s)| (s - 1.0).abs() < 0.001);
         let row = |d: gpui::Div| d.flex().gap(px(2.0));
         shelf()
-            .child(group("Show", toggle("sidebar-simple", t.blue, "Navigation Pane", Act::ToggleNav, self.show_nav)))
+            .child(group(
+                "Show",
+                row(div())
+                    .child(toggle("sidebar-simple", t.blue, "Navigation Pane", Act::ToggleNav, self.show_nav))
+                    .child(toggle("stack", t.violet, "Structure", Act::Structure, self.show_structure)),
+            ))
             .child(group(
                 "Zoom",
                 row(div())

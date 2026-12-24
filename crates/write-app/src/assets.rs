@@ -13,7 +13,7 @@ macro_rules! icons {
 }
 
 icons! {
-    "align-center-horizontal-simple" "align-left-simple" "align-right-simple" "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
+    "align-center-horizontal-simple" "align-left-simple" "align-right-simple" "anchor-simple" "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
     "arrow-u-up-left" "arrow-u-up-right" "arrows-clockwise" "arrows-down-up" "arrows-in-line-horizontal"
     "arrows-in-line-horizontal-fill" "arrows-merge" "arrows-out-line-horizontal" "arrows-out-line-horizontal-fill" "arrows-horizontal"
     "arrows-horizontal-fill" "arrows-vertical" "border-all" "border-all-fill" "border-bottom" "border-inside"
@@ -24,15 +24,15 @@ icons! {
     "clipboard-fill" "clipboard-text" "columns" "columns-fill" "columns-plus-left" "columns-plus-right" "copy" "copy-simple" "cursor-click-fill" "eraser" "file" "file-doc"
     "file-fill" "file-pdf" "file-pdf-fill" "file-plus" "file-plus-fill" "file-text-fill" "first-aid-kit" "floppy-disk" "floppy-disk-back"
     "floppy-disk-back-fill" "floppy-disk-fill" "folder-open" "folder-open-fill" "hash" "highlighter"
-    "image" "image-fill" "images" "images-fill" "list-bullets" "list-numbers" "magnifying-glass"
+    "image" "image-fill" "images" "images-fill" "link-simple" "list-bullets" "list-numbers" "magnifying-glass"
     "magnifying-glass-minus" "magnifying-glass-minus-fill" "magnifying-glass-plus"
     "magnifying-glass-plus-fill" "minus" "numpad" "page-break" "page-break-fill" "page-footer"
     "page-footer-fill" "page-header" "page-header-fill" "page-margins" "page-margins-fill" "page-number"
     "page-number-fill" "page-size" "page-size-fill" "page-turn" "page-turn-fill" "paint-bucket-fill" "paint-brush"
     "paint-brush-fill" "palette" "paragraph" "pencil-simple" "picture-in-picture" "picture-in-picture-fill"
-    "plus" "plus-circle" "rectangle-fill" "repeat" "rows" "rows-plus-bottom" "rows-plus-top" "scissors" "selection-all" "send-backward" "sidebar-simple"
+    "plus" "plus-circle" "push-pin-simple" "rectangle" "rectangle-fill" "repeat" "rows" "rows-plus-bottom" "rows-plus-top" "scissors" "selection-all" "send-backward" "sidebar-simple"
     "sidebar-simple-fill" "sliders-horizontal" "sliders-horizontal-fill" "split-vertical" "square" "square-split-horizontal" "squares-four"
-    "squares-four-fill" "subtitles" "swap" "table" "table-fill" "text-a-underline" "text-align-center" "text-align-justify" "text-align-left"
+    "squares-four-fill" "stack" "stack-fill" "subtitles" "swap" "table" "table-fill" "text-a-underline" "text-align-center" "text-align-justify" "text-align-left"
     "text-align-right" "text-b" "text-indent" "text-italic" "text-outdent" "text-strikethrough"
     "text-subscript" "text-superscript" "text-underline" "trash" "trash-fill" "tree-structure" "warning-circle" "wrap-text"
     "wrap-text-fill" "x" "x-circle" "x-circle-fill"

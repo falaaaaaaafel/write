@@ -184,6 +184,7 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
         ],
         Tab::View => &[
             ("Navigation Pane", "K"),
+            ("Structure", "T"),
             ("Zoom Out", "ZO"),
             ("Zoom In", "ZI"),
             ("100%", "J"),

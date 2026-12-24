@@ -549,6 +549,10 @@ fn view(cx: &mut TestAppContext) {
     assert!(wide(&mut h) > with, "the pages have more room");
     h.press("Navigation Pane");
     assert_eq!(wide(&mut h), with);
+    h.press("Structure");
+    assert!(h.app.shows("Section 1"));
+    h.press("Structure");
+    assert!(!h.app.shows("Section 1"));
     h.nothing_is_left();
 }
 

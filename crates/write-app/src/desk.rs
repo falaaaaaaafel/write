@@ -12,6 +12,7 @@ use crate::{
     pictures::Pictures,
     reader::Telling,
     spread::{FOOT, LEAST, MOST, Spread, Zoom},
+    structure::{self, Room},
     theme::{paper, theme},
     window::Tab,
 };
@@ -125,6 +126,8 @@ pub struct Desk {
     query: Option<Query>,
     cover: f32,
     found: Option<Found>,
+    /// Whether signs tell what the pages are made of.
+    structure: bool,
     /// Where the window system was last told that the caret is.
     told: Option<Bounds<Pixels>>,
     /// What screen readers know of the pages.
@@ -176,6 +179,7 @@ impl Desk {
             query: None,
             cover: 0.0,
             found: None,
+            structure: false,
             told: None,
             telling: Rc::default(),
             _watch: watch,
@@ -255,6 +259,11 @@ impl Desk {
         }
         self.zoom = zoom;
         self.refresh(cx);
+    }
+
+    pub fn show_structure(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.structure = on;
+        cx.notify();
     }
 
     /// The next step up or down.
@@ -975,7 +984,7 @@ impl Desk {
             let edge = if footer { page.body.bottom() } else { page.body.y };
             let y = r.y + edge * k - self.scroll.1 + if footer { -HIGH } else { 0.0 };
             let more = several.then(|| {
-                let same = if m.shared { "  ·  Same as Previous" } else { "" };
+                let same = if m.shared() { "  ·  Same as Previous" } else { "" };
                 format!("Section {}{same}", m.section + 1)
             });
             // The one that is being written is only a sign, and the other one leads there.
@@ -1009,6 +1018,32 @@ impl Desk {
             Some(chip.into_any_element())
         };
         [false, true].into_iter().filter_map(chip).collect()
+    }
+
+    /// The signs beside the pages, which tell what those are made of.
+    fn signs(&self) -> Vec<AnyElement> {
+        if !self.structure {
+            return vec![];
+        }
+        let session = self.session.borrow();
+        let (layout, writing) = (session.layout(), session.margin().map(|m| m.page));
+        let beside = |page: usize| {
+            let r = self.spread.pages[page];
+            // Pages next to this one keep half of what is between them.
+            let row = self.spread.pages.iter().filter(|p| p.y < r.bottom() && p.bottom() > r.y);
+            let left = row.clone().filter(|p| p.right() <= r.x).map(|p| (p.right() + r.x) / 2.0).reduce(f32::max);
+            let right = row.filter(|p| p.x >= r.right()).map(|p| (p.x + r.right()) / 2.0).reduce(f32::min);
+            let room = Room {
+                paper: Rect::new(r.x - self.scroll.0, r.y - self.scroll.1, r.w, r.h),
+                left: left.map_or(4.0, |x| x - self.scroll.0),
+                right: right.map_or(self.room.0 - 16.0, |x| x - self.scroll.0),
+                factor: self.spread.factor(),
+                scale: self.spread.scale,
+            };
+            structure::signs(layout, page, &layout.structure(page), &room)
+        };
+        // Where a header is being written, that has a sign of its own.
+        self.seen().filter(|n| *n < layout.pages.len() && writing != Some(*n)).flat_map(beside).collect()
     }
 
     /// The size that something would get while it is pulled: below a picture, or next to the mouse for
@@ -1081,7 +1116,9 @@ impl Desk {
             let selected = if margin.is_none_or(|m| m.page == n) { &selected } else { &nothing };
             let scale = self.spread.factor();
             let v = View { layout, page: n, origin, scale, clip, selected, found, margins: None };
+            let parts = self.structure.then(|| layout.structure(n));
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| {
+                parts.iter().for_each(|s| structure::shades(&v, s, w));
                 if margin.is_some() {
                     // The text lies under a veil while a header is being written.
                     painter.page(&View { margins: Some(false), ..v }, w, cx);
@@ -1094,6 +1131,7 @@ impl Desk {
                     }
                 } else {
                     painter.page(&v, w, cx);
+                    parts.iter().for_each(|s| structure::marks(&v, s, w));
                 }
                 // A line under what an input method is still putting together.
                 for (_, r) in composed.iter().filter(|(page, _)| *page == n) {
@@ -1220,6 +1258,7 @@ impl Render for Desk {
                 .size_full(),
             )
             .children(self.for_readers(window))
+            .children(self.signs())
             .children(self.chips())
             .children(self.size_chip(cx))
             .child(bar)

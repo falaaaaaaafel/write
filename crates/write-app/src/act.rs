@@ -147,6 +147,8 @@ pub enum Act {
     ZoomOut,
     Zoom(Zoom),
     ToggleNav,
+    /// Shows what the pages are made of, or no longer.
+    Structure,
     NextPage,
     PreviousPage,
 

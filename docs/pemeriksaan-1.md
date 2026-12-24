@@ -65,8 +65,7 @@ cargo run --release --example roundtrip -p write-doc -- <folder> 1 docs/riset/be
 
 | Temuan | Berat | Dikerjakan di |
 | --- | --- | --- |
-| Aturan menggambar dokumen masih di lapisan jendela, padahal ekspor PDF membutuhkannya | Sedang | Tahap 6 |
-| Empat tempat membaca field Word dengan cara masing-masing | Sedang | Sebelum sitasi |
+| Tiga tempat masih membaca field Word dengan cara masing-masing (`shape.rs`, `caret.rs`, `edit.rs`), di samping `field.rs` | Sedang | Sebelum sitasi |
 | Skala teks dari pengaturan desktop belum diikuti | Sedang | Tahap 7 |
 | Label 11 px, dan judul dialog yang panjang terpotong | Rendah | Gelombang 2 |
 | Di tabel satu kolom, *Backspace* sesudah *Select Row* mengosongkan sel, bukan menghapus barisnya | Rendah | Belum dijadwalkan |

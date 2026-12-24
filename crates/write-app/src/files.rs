@@ -205,6 +205,7 @@ impl Shell {
                     self.problem = Some(text);
                 }
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
+                desk.update(cx, |d, cx| d.show_structure(self.show_structure, cx));
                 let nav = cx.new(|cx| Nav::new(desk.clone(), cx));
                 self.home.offer_fonts(&desk, cx);
                 self.finder = Some(cx.new(|cx| Finder::new(desk.clone(), w, cx)));

@@ -177,7 +177,7 @@ impl Nav {
             1 => format!("Sections {} and {}", a + 1, b + 1),
             _ => format!("Sections {} to {}", a + 1, b + 1),
         };
-        let tint = |section: usize| &theme().tints[if several { section % 3 } else { 0 }];
+        let tint = |section: usize| theme().section(section);
         match self.rows[i].clone() {
             Row::Head(section) => {
                 let t = tint(section);

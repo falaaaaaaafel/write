@@ -12,13 +12,16 @@ mod past;
 pub mod section;
 pub mod shape;
 mod stack;
+mod structure;
 mod table;
 
 pub use engine::Engine;
 pub use flow::readable;
 pub use object::Rect;
 pub use page::{Area, Caret, CellAt, DrawingAt, Layout, LineAt, Origin, Page, Placed, What};
+pub use section::Start;
 pub use stack::Part;
+pub use structure::{Break, BreakAt, Held, HoldAt, MarginAt, SectionAt, Structure};
 pub use table::{RowBox, stronger};
 
 use std::sync::Arc;

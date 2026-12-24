@@ -80,6 +80,7 @@ pub struct Shell {
     in_table: bool,
     on_picture: bool,
     pub(crate) show_nav: bool,
+    pub(crate) show_structure: bool,
     /// The ribbon and the row of its tabs, which may be wider than the window.
     pub(crate) strip: Strip,
     tab_strip: Strip,
@@ -163,6 +164,7 @@ impl Shell {
             in_table: false,
             on_picture: false,
             show_nav: true,
+            show_structure: false,
             strip: Strip::default(),
             tab_strip: Strip::default(),
             desk: None,
@@ -357,6 +359,11 @@ impl Shell {
             Act::Discard => self.ask_to_discard(w, cx),
             Act::DiscardNow => self.discard(cx),
             Act::ToggleNav => self.show_nav = !self.show_nav,
+            Act::Structure => {
+                self.show_structure = !self.show_structure;
+                let on = self.show_structure;
+                self.desk.iter().for_each(|d| d.0.update(cx, |d, cx| d.show_structure(on, cx)));
+            }
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
             Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
             Act::PageSetup(_) | Act::PageNumbers | Act::AltText | Act::TableSize | Act::SplitCells => {

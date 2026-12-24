@@ -29,6 +29,7 @@ mod popup;
 pub mod reader;
 mod ribbon;
 pub mod spread;
+mod structure;
 mod style_form;
 mod table_tab;
 pub mod theme;

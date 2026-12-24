@@ -80,6 +80,12 @@ pub struct Theme {
     pub tints: [Tint; 3],
 }
 
+impl Theme {
+    pub fn section(&self, n: usize) -> &Tint {
+        &self.tints[n % self.tints.len()]
+    }
+}
+
 pub fn theme() -> &'static Theme {
     static T: OnceLock<Theme> = OnceLock::new();
     // Greys that let what is behind them through look right on glass, on cards and on tints alike.

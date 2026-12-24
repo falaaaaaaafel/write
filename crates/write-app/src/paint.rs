@@ -412,7 +412,7 @@ fn missing(v: &View, r: Rect, name: &str, w: &mut Window, cx: &mut App) {
     }
 }
 
-fn trace(s: &[Step], mut p: PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>) -> Option<Path> {
+pub fn trace(s: &[Step], mut p: PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>) -> Option<Path> {
     if s.len() < 2 {
         return None;
     }

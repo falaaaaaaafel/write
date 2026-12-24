@@ -1,6 +1,6 @@
 //! Pages of an open document: breaks, setup, and writing in headers and footers.
 use write_doc::{PageChange, Pos, Which, format::*, package::Package};
-use write_session::{Margin, Motion::*, Session, Unit};
+use write_session::{Motion::*, Session, Unit};
 
 mod util;
 use util::*;
@@ -49,8 +49,8 @@ fn shown(s: &Session, page: usize) -> (String, String) {
 }
 
 fn margin(s: &Session) -> (usize, bool, Which, usize, bool) {
-    let Margin { page, footer, which, section, shared } = s.margin().expect("the caret is in a header");
-    (page, footer, which, section, shared)
+    let m = s.margin().expect("the caret is in a header");
+    (m.page, m.footer, m.which, m.section, m.shared())
 }
 
 fn twice(s: &mut Session, page: usize, y: f32) {

@@ -11,8 +11,14 @@ pub struct Margin {
     pub footer: bool,
     pub which: Which,
     pub section: usize,
-    /// It belongs to an earlier section, and this one shows the same.
-    pub shared: bool,
+    /// The section it was written for: an earlier one, when this one shows the same.
+    pub from: usize,
+}
+
+impl Margin {
+    pub fn shared(&self) -> bool {
+        self.from != self.section
+    }
 }
 
 /// What to remember while the caret is in a header or footer.
@@ -168,8 +174,8 @@ impl Session {
     /// The header or footer of a page, whether there is something in it or not.
     pub fn margin_of(&self, page: usize, footer: bool) -> Option<Margin> {
         let p = self.layout().pages.get(page)?;
-        let own = self.layout().sections[p.section].own.contains(&(footer, p.which));
-        Some(Margin { page, footer, which: p.which, section: p.section, shared: p.section > 0 && !own })
+        let from = self.layout().margin_from(p.section, footer, p.which);
+        Some(Margin { page, footer, which: p.which, section: p.section, from })
     }
 
     /// The nearest page after the caret, or before it, with a header that is another one by its kind or
@@ -188,14 +194,6 @@ impl Session {
         story.paras().into_iter().find(|p| self.layout().shown(p.id).is_some()).map(|p| p.id)
     }
 
-    /// The section that a header belongs to when this one shows it: an earlier one, unless it has
-    /// its own.
-    fn owner(&self, section: usize, footer: bool, which: Which) -> NodeId {
-        let all = &self.layout().sections;
-        let own = (0..=section).rev().find(|i| all[*i].own.contains(&(footer, which)));
-        all[own.unwrap_or(0)].id
-    }
-
     /// Goes to write in the header or footer of a page, which gets one when it has none.
     pub fn enter_margin(&mut self, page: usize, footer: bool) -> Result<(), Error> {
         let from = if self.in_margin() { self.away.and_then(|a| a.from) } else { Some(self.selection) };
@@ -205,7 +203,8 @@ impl Session {
         let id = match self.first_in(page, footer) {
             Some(id) => id,
             None => {
-                let (owner, which) = (self.owner(p.section, footer, p.which), p.which);
+                let l = self.layout();
+                let (owner, which) = (l.sections[l.margin_from(p.section, footer, p.which)].id, p.which);
                 self.settle_typing();
                 let mut new = NodeId::NONE;
                 let step = self.doc.edit(Some(from.unwrap_or(self.selection)), |e| {
@@ -303,7 +302,13 @@ impl Session {
         let parts = if footer { &l.sections[section].footers } else { &l.sections[section].headers };
         let stories: Vec<(NodeId, Which, Option<Arc<Story>>)> = kinds
             .into_iter()
-            .map(|k| (self.owner(section, footer, k), k, parts.get(&k).and_then(|p| snap.story(p)).cloned()))
+            .map(|k| {
+                (
+                    l.sections[l.margin_from(section, footer, k)].id,
+                    k,
+                    parts.get(&k).and_then(|p| snap.story(p)).cloned(),
+                )
+            })
             .collect();
         let label = l.pages.get(self.near).map_or("1".into(), |p| p.label.clone());
         let f = l.formats.clone();
