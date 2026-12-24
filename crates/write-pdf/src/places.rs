@@ -1,5 +1,5 @@
 //! Ways through a file: bookmarks for its headings, and links.
-use crate::Source;
+use crate::{Source, says::Says};
 use krilla::{
     action::{Action, LinkAction},
     annotation::{Annotation, LinkAnnotation, Target},
@@ -9,38 +9,59 @@ use krilla::{
 };
 use std::{collections::HashMap, ops::Range, rc::Rc};
 use write_doc::{
-    field::{Link, LinkTo},
-    model::{IdMap, NodeId, Para},
+    Pos,
+    field::{Link, LinkTo, bookmarks},
+    model::{Block, IdMap, Para},
 };
-use write_layout::object::Rect;
+use write_layout::{
+    line::ParaBox,
+    object::{Rect, TextBox},
+};
 
 /// Knows where things are in the file.
 pub struct Places<'a> {
     source: &'a Source<'a>,
     pages: Range<usize>,
-    bookmarks: HashMap<String, (NodeId, usize)>,
-    /// The part of each paragraph that is not in the main text.
-    parts: IdMap<usize>,
+    bookmarks: HashMap<String, Pos>,
+    /// The part that says where the links of a paragraph lead, unless that is the main text.
+    homes: IdMap<&'a str>,
     links: IdMap<Rc<Vec<Link>>>,
 }
 
 impl<'a> Places<'a> {
     pub fn new(source: &'a Source<'a>, pages: Range<usize>) -> Self {
-        let (mut bookmarks, mut parts) = (HashMap::new(), IdMap::default());
-        for (n, story) in source.snapshot.stories.iter().enumerate() {
-            for (name, at) in story.bookmarks() {
-                bookmarks.entry(name).or_insert(at);
-            }
-            if n > 0 {
-                parts.extend(story.paras().into_iter().map(|p| (p.id, n)));
-            }
+        let mut out =
+            Places { source, pages, bookmarks: HashMap::new(), homes: IdMap::default(), links: IdMap::default() };
+        let stories = source.snapshot.stories.iter();
+        let mut waiting: Vec<_> = stories.flat_map(|s| out.learn(&s.blocks, &s.part)).collect();
+        // Shapes come last. If a name is there twice, the one in the text counts.
+        while !waiting.is_empty() {
+            waiting = waiting.into_iter().flat_map(|b| out.learn(&b.blocks, &b.part)).collect();
         }
-        Places { source, pages, bookmarks, parts, links: IdMap::default() }
+        out
+    }
+
+    /// Finds out about the text in a part, and gives what is in the shapes there.
+    fn learn(&mut self, blocks: &'a [Block], part: &'a str) -> Vec<&'a TextBox> {
+        for (name, at) in bookmarks(blocks) {
+            self.bookmarks.entry(name).or_insert(at);
+        }
+        let mut boxes = vec![];
+        let mut paras = vec![];
+        blocks.iter().for_each(|b| b.each_para(&mut |p| paras.push(p)));
+        for p in paras {
+            if part != self.source.snapshot.body().part {
+                self.homes.insert(p.id, part);
+            }
+            let drawings = self.source.layout.shown(p.id).into_iter().flat_map(|s| s.shaped.drawings());
+            boxes.extend(drawings.flat_map(|(_, d)| d.art.boxes()));
+        }
+        boxes
     }
 
     /// Just above a character, unless its page is not in the file.
-    fn to(&self, (id, at): (NodeId, usize)) -> Option<XyzDestination> {
-        let place = self.source.layout.caret(id, at, false, 0).filter(|c| self.pages.contains(&c.page))?;
+    fn to(&self, Pos { para, at }: Pos) -> Option<XyzDestination> {
+        let place = self.source.layout.caret(para, at, false, 0).filter(|c| self.pages.contains(&c.page))?;
         Some(XyzDestination::new(place.page - self.pages.start, Point::from_xy(0.0, (place.top - 4.0).max(0.0))))
     }
 
@@ -50,7 +71,7 @@ impl<'a> Places<'a> {
             return l.clone();
         }
         let snap = self.source.snapshot;
-        let part = &snap.stories[self.parts.get(&p.id).copied().unwrap_or(0)].part;
+        let part = self.homes.get(&p.id).copied().unwrap_or(&snap.body().part);
         let mut all = snap.links(part, p);
         all.retain(|l| self.target(&l.to).is_some());
         let all = Rc::new(all);
@@ -97,10 +118,9 @@ impl<'a> Places<'a> {
         let headings = self.source.snapshot.body().paras().into_iter().filter_map(|p| {
             let shown = layout.shown(p.id).filter(|s| !s.shaped.hidden)?;
             let level = shown.format.outline?;
-            let text = format!("{} {}", shown.shaped.said, p.plain());
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = format!("{} {}", shown.shaped.said.trim(), title(shown)).trim().to_string();
             (!text.is_empty()).then_some(())?;
-            Some((level, OutlineNode::new(text, self.to((p.id, 0))?)))
+            Some((level, OutlineNode::new(text, self.to(Pos { para: p.id, at: 0 })?)))
         });
         let all = under(&mut headings.collect::<Vec<_>>().into_iter().peekable(), 0);
         let mut out = Outline::new();
@@ -109,6 +129,11 @@ impl<'a> Places<'a> {
         all.into_iter().for_each(|n| out.push_child(n.with_open(one)));
         out
     }
+}
+
+/// What a heading says.
+pub fn title(shown: &ParaBox) -> String {
+    Says::of(shown).shown(&shown.shaped, 0..u32::MAX)
 }
 
 /// An address with only the characters that one may have. What is written with `%` already stays.

@@ -474,7 +474,8 @@ impl Shell {
         .detach();
     }
 
-    /// Whether the window can close now. If not, the user is asked or a save has to finish first.
+    /// Whether the window can close now. If not, the user is asked, or a save or an export has to
+    /// finish first.
     pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.saving.is_some() {
             self.save(None, false, After::Close, w, cx);

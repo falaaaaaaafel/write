@@ -431,7 +431,7 @@ impl Form for Entity<PageForm> {
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let (whole, changes) = self.read(cx).changes(cx)?;
-        Ok((!changes.is_empty()).then(|| Box::new(move |s: &mut Session| s.change_pages(whole, &changes)) as Deed))
+        Ok((!changes.is_empty()).then(|| Deed::change(move |s| s.change_pages(whole, &changes))))
     }
 }
 
@@ -530,7 +530,7 @@ impl Form for Entity<NumberForm> {
         let starts = &*f.from.read(cx).value(cx) == STARTS;
         f.start.read(cx).changed(cx)?;
         let start = f.start.read(cx).value(cx).filter(|_| starts).map(|n| n as i32);
-        Ok(Some(Box::new(move |s| s.change_pages(false, &[PageChange::Numbers(format, start)]))))
+        Ok(Some(Deed::change(move |s| s.change_pages(false, &[PageChange::Numbers(format, start)]))))
     }
 }
 

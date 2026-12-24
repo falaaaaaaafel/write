@@ -1,9 +1,14 @@
 //! Reads images and shapes: how large they are, where they go and what to draw.
-use std::sync::Arc;
+use rustc_hash::FxHasher;
+use std::{
+    cell::Cell,
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 use write_doc::{
     Snapshot,
     format::{Edges, LineStyle, Rgb, VAlign},
-    model::Block,
+    model::{Block, NodeId},
     theme::with_lightness,
     xml::{El, Node},
 };
@@ -193,6 +198,17 @@ pub enum Outline {
     Path(Vec<(f32, f32)>, bool),
 }
 
+impl Art {
+    /// The text inside of shapes.
+    pub fn boxes(&self) -> Vec<&TextBox> {
+        match self {
+            Art::Shape(s) => s.text.as_deref().into_iter().collect(),
+            Art::Group(all) => all.iter().flat_map(|(_, a)| a.boxes()).collect(),
+            Art::Image(_) | Art::Missing(_) => vec![],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBox {
     pub blocks: Vec<Block>,
@@ -214,8 +230,10 @@ fn emu(e: &El, attr: &str) -> Option<f32> {
 const KNOWN: [&str; 6] = ["wps", "wpg", "wp14", "pic14", "a14", "wpc"];
 
 /// Reads `w:drawing`, `w:pict`, `w:object` or alternatives of them.
-pub fn read_drawing(e: &El, snap: &Snapshot, part: &str) -> Option<Drawing> {
-    let ctx = Ctx { snap, part };
+///
+/// `at` is the paragraph and the character that holds it.
+pub fn read_drawing(e: &El, snap: &Snapshot, part: &str, at: (NodeId, u32)) -> Option<Drawing> {
+    let ctx = Ctx { snap, part, at, boxes: Cell::new(0) };
     match e.name.as_str() {
         "mc:AlternateContent" => {
             // The first choice whose needs are all met, otherwise the fallback (DR-01).
@@ -223,7 +241,7 @@ pub fn read_drawing(e: &El, snap: &Snapshot, part: &str) -> Option<Drawing> {
                 .els()
                 .filter(|c| c.name == "mc:Choice")
                 .find(|c| c.attr("Requires").is_some_and(|r| r.split_whitespace().all(|n| KNOWN.contains(&n))));
-            let from = |c: &El| c.els().find_map(|k| read_drawing(k, snap, part));
+            let from = |c: &El| c.els().find_map(|k| read_drawing(k, snap, part, at));
             choice.and_then(from).or_else(|| e.get("mc:Fallback").and_then(from)).or_else(|| {
                 // A choice Write does not know can still tell its place and size. The one from above has
                 // had its turn: asking it again would double the work with every level.
@@ -292,6 +310,9 @@ fn unstrict(e: &El, data: bool) -> El {
 struct Ctx<'a> {
     snap: &'a Snapshot,
     part: &'a str,
+    at: (NodeId, u32),
+    /// How many boxes with text were read.
+    boxes: Cell<u32>,
 }
 
 impl Ctx<'_> {
@@ -415,9 +436,11 @@ impl Ctx<'_> {
     fn text_box(&self, content: &El, inset: Edges<f32>, valign: VAlign, ink: Option<Rgb>) -> Arc<TextBox> {
         let mut xml = String::new();
         content.els().for_each(|k| k.write(&mut xml));
-        // Boxes with the same text may share ids; only the ids within one box must differ.
-        let nth = xml.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let blocks = write_doc::read_aside(&xml, nth).unwrap_or_default();
+        // The text in no two boxes may have the same ids, even if it is the same.
+        let mut hash = FxHasher::default();
+        (self.at, self.boxes.replace(self.boxes.get() + 1), &xml).hash(&mut hash);
+        let hash = hash.finish();
+        let blocks = write_doc::read_aside(&xml, (hash ^ (hash >> 32)) as u32).unwrap_or_default();
         Arc::new(TextBox { blocks, inset, valign, ink, part: self.part.into() })
     }
 

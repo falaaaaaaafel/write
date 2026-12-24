@@ -1,6 +1,6 @@
 //! Making a PDF file of the document, while the user goes on writing.
 use crate::{
-    act::Named,
+    act::Act,
     amount::{Amount, Confirmed, Measure},
     dialog::{Deed, Form},
     files::kind,
@@ -58,7 +58,7 @@ impl ExportForm {
     }
 
     /// What the user asks for, or what is wrong with it.
-    pub fn wishes(&self, cx: &App) -> Result<PdfWishes, SharedString> {
+    fn wishes(&self, cx: &App) -> Result<PdfWishes, SharedString> {
         let page = |a: &Entity<Amount>| a.read(cx).given(cx).map(|n| n as usize);
         let pages = match self.pages {
             Pages::All => PdfWishes::default().pages,
@@ -138,7 +138,7 @@ impl Form for Entity<ExportForm> {
         "Export"
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
-        self.read(cx).wishes(cx).map(|_| None)
+        self.read(cx).wishes(cx).map(|w| Some(Deed::Then(Act::ExportAs(w))))
     }
 }
 
@@ -153,6 +153,8 @@ pub(crate) struct Exporting {
 pub(crate) struct Exported {
     pub path: PathBuf,
     pub text: SharedString,
+    /// Whether it is just as the user wanted it.
+    whole: bool,
 }
 
 impl Exported {
@@ -167,10 +169,17 @@ impl Exported {
         if !missing.is_empty() {
             text += &format!(" It has gray boxes for what Write cannot draw yet: {}.", missing.join(", "));
         }
+        if !made.drawn.is_empty() {
+            text += &format!(
+                " Some fonts could not be put into it: {}. Their letters are drawn, so not every program can search them.",
+                made.drawn.join(", ")
+            );
+        }
         if let Some(why) = &made.not_archive {
             text += &format!(" It does not follow the rules for archives (PDF/A). {why}");
         }
-        Exported { path, text: text.into() }
+        let whole = missing.is_empty() && made.drawn.is_empty() && made.not_archive.is_none();
+        Exported { path, text: text.into(), whole }
     }
 }
 
@@ -178,13 +187,6 @@ impl Shell {
     /// What the user is told about the file that was made last.
     pub fn notice(&self) -> Option<&SharedString> {
         self.exported.as_ref().map(|e| &e.text)
-    }
-
-    /// Lets the user choose a name for the file that the dialog was about.
-    pub(crate) fn name_export(&mut self, form: &Entity<ExportForm>, w: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(wishes) = form.read(cx).wishes(cx) {
-            self.ask_where(Named::Pdf(wishes), w, cx);
-        }
     }
 
     pub(crate) fn make_pdf(&mut self, to: PathBuf, wishes: PdfWishes, w: &mut Window, cx: &mut Context<Self>) {
@@ -204,8 +206,11 @@ impl Shell {
         cx.notify();
         match made {
             Ok(made) => {
-                self.exported = Some(Exported::new(path, &made));
-                if close && self.may_close(w, cx) {
+                let exported = Exported::new(path, &made);
+                let whole = exported.whole;
+                self.exported = Some(exported);
+                // A window that closes could not tell what is wrong with the file.
+                if close && whole && self.may_close(w, cx) {
                     w.remove_window();
                 }
             }
@@ -214,5 +219,25 @@ impl Shell {
                 self.problem = Some(e.to_string().into());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fonts_that_are_not_in_the_file() {
+        let drawn = ["Runic", "Script"].map(String::from).to_vec();
+        let made = MadePdf { bytes: vec![], left_out: vec![], drawn, not_archive: None };
+        let e = Exported::new("/x/a.pdf".into(), &made);
+        assert_eq!(
+            (&*e.text, e.whole),
+            (
+                "“a.pdf” is ready. Some fonts could not be put into it: Runic, Script. \
+                 Their letters are drawn, so not every program can search them.",
+                false
+            )
+        );
     }
 }

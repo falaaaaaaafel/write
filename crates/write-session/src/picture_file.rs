@@ -74,6 +74,11 @@ fn why(e: ImageError) -> BadPicture {
     }
 }
 
+/// Whether a picture can be read, as far as what it says about itself goes.
+pub fn picture_fits(bytes: &[u8]) -> bool {
+    careful(|| decoder(bytes).map(drop)).is_ok()
+}
+
 /// Reads all of a picture, the way its file has it.
 pub fn read_picture(bytes: &[u8]) -> Result<DynamicImage, BadPicture> {
     careful(|| DynamicImage::from_decoder(decoder(bytes)?).map_err(why))

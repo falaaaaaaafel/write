@@ -558,6 +558,6 @@ impl Form for Entity<CountForm> {
         let f = self.read(cx);
         let count = |a: &Entity<Amount>| Ok::<_, SharedString>(a.read(cx).given(cx)? as usize);
         let (columns, rows, make) = (count(&f.columns)?, count(&f.rows)?, f.make);
-        Ok(Some(Box::new(move |s| make(s, columns, rows))))
+        Ok(Some(Deed::change(move |s| make(s, columns, rows))))
     }
 }

@@ -40,6 +40,7 @@ pub trait Canvas {
 }
 
 /// A letter with its place on the baseline.
+#[derive(Clone, Copy)]
 pub struct Letter<'a> {
     pub glyph: u32,
     pub x: f32,
@@ -54,9 +55,10 @@ pub struct Letter<'a> {
 }
 
 impl Letter<'_> {
-    /// Word thickens letters itself when the font has no bold face.
-    pub fn thickened(&self) -> bool {
-        self.look.format.bold && self.face.weight < 600
+    /// How wide a line around a letter is that makes it bold. Word does that itself when the font has no
+    /// bold face.
+    pub fn thickening(&self) -> Option<f32> {
+        (self.look.format.bold && self.face.weight < 600).then_some(self.look.size / 30.0)
     }
     /// How far the top of a letter leans to the right, in parts of its height. Word slants letters itself
     /// when the font has no italic face.
@@ -172,7 +174,10 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
     let mut letters: Vec<Letter> = Vec::new();
     let mut across: Vec<(f32, f32, f32)> = Vec::new();
     for item in l.pieces.iter().flat_map(|p| &p.items) {
+        let mut n = item.clusters.start;
         para.each(item, |c, a, z| {
+            let label = n < shaped.label;
+            n += 1;
             let look = &shaped.looks[usize::from(c.look)];
             let face = &faces[usize::from(look.face.0)];
             let f = &*look.format;
@@ -204,7 +209,7 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
                 look,
                 face,
                 cluster: c,
-                label: item.clusters.start < shaped.label,
+                label,
             }));
         });
     }
@@ -277,6 +282,41 @@ pub fn dashes(style: LineStyle) -> &'static [f32] {
         LineStyle::Dashed => &[4.0, 3.0],
         LineStyle::DotDash => &[4.0, 2.0, 1.0, 2.0],
         _ => &[],
+    }
+}
+
+/// How a line across or down is put down.
+pub enum Strokes {
+    /// Areas to fill.
+    Bars(Vec<Rect>),
+    /// A way to go along, with the gaps that [`dashes`] gives.
+    Along(Vec<Step>),
+}
+
+/// What a line is made of. It is centred between two points.
+pub fn strokes(from: (f32, f32), to: (f32, f32), thick: f32, style: LineStyle) -> Strokes {
+    let across = (to.1 - from.1).abs() <= (to.0 - from.0).abs();
+    let bar = |shift: f32| {
+        let shift = shift - thick / 2.0;
+        match across {
+            true => Rect::new(from.0, from.1 + shift, to.0 - from.0, thick),
+            false => Rect::new(from.0 + shift, from.1, thick, to.1 - from.1),
+        }
+    };
+    match style {
+        LineStyle::Single => Strokes::Bars(vec![bar(0.0)]),
+        LineStyle::Double => Strokes::Bars(vec![bar(-thick), bar(thick)]),
+        LineStyle::Wave if across => {
+            let mut steps = vec![Step::Move(from.0, from.1)];
+            let (mut x, mut up) = (from.0, -1.0);
+            while x < to.0 {
+                let next = (x + thick * 2.5).min(to.0);
+                steps.push(Step::Quad((x + next) / 2.0, from.1 + up * thick * 2.0, next, from.1));
+                (x, up) = (next, -up);
+            }
+            Strokes::Along(steps)
+        }
+        _ => Strokes::Along(vec![Step::Move(from.0, from.1), Step::Line(to.0, to.1)]),
     }
 }
 

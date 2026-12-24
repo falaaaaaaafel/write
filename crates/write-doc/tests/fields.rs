@@ -1,5 +1,10 @@
 //! Links, fields and bookmarks, the way Word writes them.
-use write_doc::{Document, Paper, field::LinkTo, package::Package, xml::namespace};
+use write_doc::{
+    Document, Paper, Pos,
+    field::{LinkTo, bookmarks},
+    package::Package,
+    xml::namespace,
+};
 
 fn open(body: &str) -> Document {
     let mut p = Package::read(&Document::new(Paper::A4).save().unwrap()).unwrap();
@@ -105,8 +110,7 @@ fn bookmarks_are_found_by_name() {
         t("two")
     ));
     let paras = d.snapshot().body().paras();
-    let marks = d.snapshot().body().bookmarks();
-    assert_eq!(marks["a & b"], (paras[0].id, 3));
-    assert_eq!(marks["between"], (paras[1].id, 0));
-    assert_eq!(marks["cell"], (paras[2].id, 9));
+    let marks = bookmarks(&d.snapshot().body().blocks);
+    let at = |para: usize, at| Pos { para: paras[para].id, at };
+    assert_eq!((marks["a & b"], marks["between"], marks["cell"]), (at(0, 3), at(1, 0), at(2, 9)));
 }

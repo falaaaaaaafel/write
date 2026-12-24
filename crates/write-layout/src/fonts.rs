@@ -77,7 +77,8 @@ impl Face {
             strike: line(m.strikeout, 0.28),
             x_height: m.x_height.map_or(0.5, part),
             cap_height: m.cap_height.map_or(0.7, part),
-            restricted: font.os2().is_ok_and(|o| o.fs_type() & 0xF == 2),
+            // The licence forbids it, or allows only the pictures of letters that some fonts have.
+            restricted: font.os2().is_ok_and(|o| o.fs_type() & 0xF == 2 || o.fs_type() & 0x200 != 0),
             upem,
             index,
             data,

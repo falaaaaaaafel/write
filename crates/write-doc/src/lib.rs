@@ -17,6 +17,7 @@ mod styles;
 pub mod table;
 mod template;
 pub mod theme;
+pub mod time;
 pub mod xml;
 
 pub use change::{CharChange, ParaChange, SIZE_RANGE, SIZES};

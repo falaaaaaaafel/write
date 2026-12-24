@@ -2,6 +2,7 @@
 //! structure for programs that read them.
 mod about;
 mod places;
+mod says;
 mod sheet;
 mod stock;
 mod tags;
@@ -28,6 +29,8 @@ pub struct Source<'a> {
     pub snapshot: &'a Snapshot,
     /// The bytes of a file inside the document.
     pub file: &'a dyn Fn(&str) -> Option<Arc<[u8]>>,
+    /// Whether a picture can be read without more memory than one may take.
+    pub fits: &'a dyn Fn(&[u8]) -> bool,
     /// Reads a picture that is neither PNG nor JPEG.
     pub pixels: &'a dyn Fn(&[u8]) -> Option<Pixels>,
 }
@@ -62,6 +65,8 @@ pub struct Made {
     pub bytes: Vec<u8>,
     /// What could not be drawn, by name. There is a grey box in its place.
     pub left_out: Vec<String>,
+    /// The fonts that could not be put into the file. Their letters are only drawn.
+    pub drawn: Vec<String>,
     /// Why it is not a file for archives, although it should have been.
     pub not_archive: Option<String>,
 }
@@ -87,7 +92,10 @@ pub fn export<'a>(source: &'a Source<'a>, wishes: &Wishes) -> Result<Made, Error
     // without, and everything is drawn again.
     loop {
         match attempt(source, wishes, pages.clone(), archive, &mut book) {
-            Ok(bytes) => return Ok(Made { bytes, left_out: book.left_out, not_archive }),
+            Ok(bytes) => {
+                let drawn = book.drawn.into_iter().collect();
+                return Ok(Made { bytes, left_out: book.left_out, drawn, not_archive });
+            }
             Err(KrillaError::Image(bad, ..)) if book.stock.do_without_picture(&bad) => {}
             Err(KrillaError::Font(bad, _)) if book.stock.do_without_font(&bad) => {}
             Err(KrillaError::Validation(why)) if archive => {
@@ -123,8 +131,7 @@ fn attempt<'a>(
     book.begin();
     for (n, label) in pages.clone().zip(about::labels(source.layout, pages.clone())) {
         let (w, h) = source.layout.pages[n].size;
-        // The layout gives every page a size.
-        let Some(size) = PageSettings::from_wh(w, h) else { continue };
+        let size = PageSettings::from_wh(w, h).expect("the layout gives every page a size");
         let mut page = doc.start_page_with(match label {
             Some(l) => size.with_page_label(l),
             None => size,
@@ -133,7 +140,7 @@ fn attempt<'a>(
         draw::page(source.layout, n, &mut on);
         for (link, read) in on.finish() {
             match read {
-                Some((para, from)) => book.marks.link(para, from, page.add_tagged_annotation(link)),
+                Some(from) => book.marks.link(from, page.add_tagged_annotation(link)),
                 None => page.add_annotation(link),
             }
         }

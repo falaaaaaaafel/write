@@ -16,10 +16,13 @@ fn marked(d: &Document) -> BTreeMap<(ObjectId, i64), String> {
         for op in d.get_and_decode_page_content(page).unwrap().operations {
             match op.operator.as_str() {
                 "BDC" | "BMC" => {
+                    let props = op.operands.get(1).and_then(|p| p.as_dict().ok());
+                    let instead = props.and_then(|p| p.get(b"ActualText").ok()).map(lopdf::decode_text_string);
                     let id = op.operands.get(1).and_then(|p| p.as_dict().ok()).and_then(|p| p.get(b"MCID").ok());
                     let id = id.map(|i| i.as_i64().unwrap());
                     if let Some(id) = id {
-                        out.entry((page, id)).or_insert_with(String::new);
+                        let text = out.entry((page, id)).or_insert_with(String::new);
+                        text.extend(instead.map(|t| t.unwrap()));
                     }
                     open.push(id);
                 }
@@ -195,13 +198,7 @@ fn pictures() {
 
 #[test]
 fn text_in_a_shape_comes_after_its_paragraph() {
-    let shape = "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" relativeHeight=\"1\" behindDoc=\"0\">\
-         <wp:positionH relativeFrom=\"page\"><wp:posOffset>1270000</wp:posOffset></wp:positionH>\
-         <wp:positionV relativeFrom=\"page\"><wp:posOffset>3270000</wp:posOffset></wp:positionV>\
-         <wp:extent cx=\"1270000\" cy=\"1270000\"/><wp:wrapNone/><wp:docPr id=\"1\" name=\"x\"/><a:graphic><a:graphicData uri=\"u\">\
-         <wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr>\
-         <wps:txbx><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>\
-         </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>";
+    let shape = text_in_shape(&p("In the box"));
     let text = "<w:r><w:t>Around it</w:t></w:r>";
     let body = format!("<w:p>{shape}{text}</w:p>") + &p("After");
     assert_eq!(structure(&body), "P{Around it} P{In the box} P{After}");
@@ -212,21 +209,109 @@ fn text_in_a_shape_comes_after_its_paragraph() {
 #[test]
 fn notes_come_after_the_text_that_refers_to_them() {
     let s = open(&(p("One") + &p("Two") + NEXT_PAGE + &p("Three")));
-    let mut p = Package::read(&s.draft().save().unwrap()).unwrap();
-    for kind in ["footnote", "endnote"] {
-        let xml = format!(
-            "<w:{kind}s xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:{kind} w:id=\"2\"><w:p><w:r><w:t>My {kind}</w:t></w:r></w:p></w:{kind}></w:{kind}s>"
-        );
-        let content = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}s+xml");
-        let part = p.add_part(&format!("word/{kind}s"), "xml", &content, xml.into_bytes()).unwrap();
-        p.add_rel("word/document.xml", &format!("{kind}s"), &part, false).unwrap();
-    }
-    let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
-    let refer =
-        "One</w:t></w:r><w:r><w:footnoteReference w:id=\"2\"/></w:r><w:r><w:endnoteReference w:id=\"2\"/></w:r>";
-    p.set("word/document.xml", xml.replace("One</w:t></w:r>", refer).into_bytes());
-    let s = Session::of(write_doc::Document::open(&p.write().unwrap()).unwrap(), fonts());
+    let s = with_notes(&s, "One", |kind| format!("My {kind}</w:t></w:r><w:r><w:t>"));
     assert_eq!(told(&plain(&s)), "P{One1i} Note{P{My footnote}} P{Two} P{Three} Note{P{My endnote}}");
+}
+
+/// Adds a footnote and an endnote after some text. `says` gives what is in them.
+fn with_notes(s: &Session, after: &str, says: impl Fn(&str) -> String) -> Session {
+    changed(s, "word/document.xml", |xml, p| {
+        for kind in ["footnote", "endnote"] {
+            let says = says(kind);
+            let xml = format!(
+                "<w:{kind}s xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:{kind} w:id=\"2\"><w:p><w:r><w:t>{says}</w:t></w:r></w:p></w:{kind}></w:{kind}s>"
+            );
+            let content = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}s+xml");
+            let part = p.add_part(&format!("word/{kind}s"), "xml", &content, xml.into_bytes()).unwrap();
+            p.add_rel("word/document.xml", &format!("{kind}s"), &part, false).unwrap();
+        }
+        let after = format!("{after}</w:t></w:r>");
+        let refer = "<w:r><w:footnoteReference w:id=\"2\"/></w:r><w:r><w:endnoteReference w:id=\"2\"/></w:r>";
+        xml.replace(&after, &(after.clone() + refer))
+    })
+}
+
+/// Word cannot make such a file, but others can.
+#[test]
+fn a_note_that_refers_to_itself_is_told_once() {
+    let refer = |kind: &str| format!("My {kind}</w:t></w:r><w:r><w:{kind}Reference w:id=\"2\"/></w:r><w:r><w:t>");
+    let told = told(&plain(&with_notes(&open(&p("One")), "One", refer)));
+    assert_eq!((told.matches("My footnote").count(), told.matches("My endnote").count()), (1, 1), "{told}");
+}
+
+/// The number is a part of the paragraph, and what comes after it may be a tab, a space or nothing.
+#[test]
+fn numbers_are_apart_from_the_text() {
+    let item = "<w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>";
+    let list = open(&p("Plant early").replace("<w:p>", &format!("<w:p>{item}")));
+    let after = |s: &Session, suff: &str| {
+        changed(s, "word/numbering1.xml", |xml, _| {
+            let new = format!("<w:suff w:val=\"{suff}\"/><w:lvlText");
+            xml.replace("<w:lvlText", &new)
+        })
+    };
+    let heading = item.replace("</w:pPr>", "<w:outlineLvl w:val=\"0\"/></w:pPr>");
+    let heading = open(&p("Plant early").replace("<w:p>", &format!("<w:p>{heading}")));
+    for suff in ["tab", "space", "nothing"] {
+        assert_eq!(told(&plain(&after(&list, suff))), "L{LI{Lbl{1.} LBody{Plant early}}}", "{suff}");
+        let apart = if suff == "nothing" { "" } else { " " };
+        assert_eq!(told(&plain(&after(&heading, suff))), format!("H1{{1.{apart}Plant early}}"), "{suff}");
+    }
+}
+
+#[test]
+fn boxes_that_say_the_same_are_all_told() {
+    let shape = text_in_shape(&p("Approved: Yes"));
+    let one =
+        format!("<w:p>{shape}<w:r><w:t>First</w:t></w:r></w:p><w:p>{shape}{shape}<w:r><w:t>Second</w:t></w:r></w:p>");
+    let yes = "P{Approved: Yes}";
+    assert_eq!(structure(&one), format!("P{{First}} {yes} P{{Second}} {yes} {yes}"));
+}
+
+/// Text that runs from right to left is told in the order in which it is read.
+#[test]
+fn text_in_both_directions_is_told_in_order() {
+    let run = |props: &str, t: &str| format!("<w:r><w:rPr>{props}</w:rPr><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let words = [
+        run("<w:rtl/>", "אחת "),
+        run("", "Latin"),
+        run("<w:rtl/>", " שתיים "),
+        run("", "Second one"),
+        run("<w:rtl/>", " שלוש"),
+    ];
+    let body = |props: &str| format!("<w:p><w:pPr>{props}</w:pPr>{}</w:p>", words.concat());
+    for props in ["<w:bidi/>", ""] {
+        assert_eq!(structure(&body(props)), "P{אחת Latin שתיים Second one שלוש}", "{props}");
+    }
+}
+
+#[test]
+fn tabs_and_line_breaks_keep_words_apart() {
+    let body = p("Name").replace("</w:r></w:p>", "<w:tab/><w:t>Value</w:t><w:br/><w:t>after it</w:t></w:r></w:p>");
+    assert_eq!(structure(&body), "P{Name Value after it}");
+}
+
+/// Rows may begin later than others or end sooner.
+#[test]
+fn rows_with_a_part_of_the_columns() {
+    let body = table_of("Region | Q1 | Q2 / x | y / z");
+    let late = |xml: String| {
+        let (first, rest) = xml.split_once("</w:tr><w:tr>").unwrap();
+        format!("{first}</w:tr><w:tr><w:trPr><w:gridBefore w:val=\"1\"/></w:trPr>{rest}")
+    };
+    assert_eq!(
+        structure(&late(body)),
+        "Table{TR{TD{P{Region}} TD{P{Q1}} TD{P{Q2}}} TR{TD{} TD{P{x}} TD{P{y}}} TR{TD{P{z}} TD(ColSpan 2){}}}"
+    );
+}
+
+/// The letters of such a font are only drawn, so what they say has to be written beside them.
+#[test]
+fn text_in_a_font_that_is_not_in_the_file_is_told() {
+    let two = p("First words")
+        .replace("<w:r>", "<w:r><w:t xml:space=\"preserve\">The </w:t></w:r><w:r><w:rPr><w:b/></w:rPr>");
+    let (_folder, fonts) = licensed(2);
+    assert_eq!(told(&plain(&Session::of(document(&two), fonts))), "P{The First words}");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use unicode_script::{Script, UnicodeScript};
 use write_doc::{
     Snapshot,
     format::{Baseline, CellText, CharFormat, Formats, ParaFormat, Rgb, TabAlign},
-    model::{OBJECT, ObjKind, Para, Props},
+    model::{NodeId, OBJECT, ObjKind, Para, Props},
     numbering::{Label, Suffix, number},
 };
 
@@ -171,6 +171,7 @@ struct Shown {
 }
 
 struct Display {
+    para: NodeId,
     shown: Vec<Shown>,
     formats: Vec<Arc<CharFormat>>,
     objects: Vec<Object>,
@@ -258,6 +259,7 @@ fn field_value(code: &str, v: &PageValues) -> Option<String> {
 /// Works out what a paragraph shows.
 fn display(p: &Para, a: &Around, style: &str) -> Display {
     let mut d = Display {
+        para: p.id,
         shown: Vec::with_capacity(p.text.len()),
         formats: vec![],
         objects: vec![],
@@ -459,7 +461,9 @@ fn in_run(d: &mut Display, name: &str, obj: &write_doc::model::Obj, at: u32, for
             }
         }
         "w:drawing" | "w:pict" | "w:object" | "mc:AlternateContent" => {
-            let Some(drawing) = el().and_then(|e| read_drawing(&e, a.snap, a.part)).map(Arc::new) else { return };
+            let Some(drawing) = el().and_then(|e| read_drawing(&e, a.snap, a.part, (d.para, at))).map(Arc::new) else {
+                return;
+            };
             match drawing.place {
                 Place::Inline => d.object(Object::Drawing(drawing), at, format),
                 Place::Anchor(_) => d.anchors.push((at, drawing)),

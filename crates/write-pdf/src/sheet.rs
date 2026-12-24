@@ -2,7 +2,8 @@
 use crate::{
     Source, about,
     places::Places,
-    stock::Stock,
+    says::Says,
+    stock::{Stock, Typeface},
     tags::{Marks, Part, is_frame},
 };
 use krilla::{
@@ -15,19 +16,21 @@ use krilla::{
     tagging::ArtifactType,
     text::{GlyphId, KrillaGlyph},
 };
-use std::{ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 use write_doc::{
+    Pos,
     field::LinkTo,
     format::{Border, LineStyle, Rgb},
-    model::{NodeId, OBJECT},
 };
 use write_layout::{
-    draw::{Canvas, Letter, Step, dashes},
-    fonts::symbol,
+    draw::{Canvas, Letter, Step, Strokes, dashes, strokes},
     line::ParaBox,
     object::{Image, Rect, Shape},
     page::{Area, CellAt, Placed, What},
-    shape::Kind,
 };
 
 /// What the pages of a file share.
@@ -41,13 +44,13 @@ pub struct Book<'a> {
     pub marks: Marks,
     /// What had to be left out, by name.
     pub left_out: Vec<String>,
+    /// The fonts whose letters are only drawn.
+    pub drawn: BTreeSet<String>,
 }
 
-/// What the letters of a paragraph are taken from.
 #[derive(Default)]
 struct Text {
-    para: Option<NodeId>,
-    chars: Vec<char>,
+    says: Says,
     /// Where a link begins or ends, or something else interrupts the text.
     cuts: Vec<u32>,
 }
@@ -62,6 +65,7 @@ impl<'a> Book<'a> {
             places: Places::new(source, pages),
             marks: Marks::default(),
             left_out: vec![],
+            drawn: BTreeSet::new(),
         }
     }
 
@@ -69,17 +73,18 @@ impl<'a> Book<'a> {
     pub fn begin(&mut self) {
         self.marks = Marks::default();
         self.left_out.clear();
+        self.drawn.clear();
     }
 
     fn text(&mut self, para: &ParaBox) -> &Text {
         let p = &para.para;
-        if self.text.para != Some(p.id) {
+        if self.text.says.para != Some(p.id) {
             let links = self.places.links(p);
             let links = links.iter().flat_map(|l| [l.range.start as u32, l.range.end as u32]);
             // Text after a drawing begins one later than the drawing itself.
             let mut cuts: Vec<u32> = links.chain(para.shaped.drawings().map(|d| d.0 + 1)).collect();
             cuts.sort_unstable();
-            self.text = Text { para: Some(p.id), chars: p.text.chars().collect(), cuts };
+            self.text = Text { says: Says::of(para), cuts };
         }
         &self.text
     }
@@ -90,57 +95,7 @@ impl<'a> Book<'a> {
         let lang = Some(lang).filter(|lang| *lang != self.language && !lang.is_empty()).map(Arc::from);
         let cuts = &self.text(para).cuts;
         let from = cuts[..cuts.partition_point(|c| *c <= l.cluster.at)].last().copied().unwrap_or(0);
-        Part::Text { para: para.para.id, from: if l.label { 0 } else { from }, label: l.label, lang }
-    }
-
-    /// What each letter of a line stands for. Several that say something together say it once, and it is
-    /// empty for the others.
-    fn say(&mut self, para: &ParaBox, letters: &[Letter]) -> Vec<String> {
-        let mut out = Vec::with_capacity(letters.len());
-        for all in letters.chunk_by(|a, b| a.cluster.at == b.cluster.at && a.label == b.label) {
-            let said = self.said(para, &all[0]);
-            // The space after a number in a list is not part of what it says.
-            let n = said.chars().count();
-            if n == all.len() || (all[0].label && n + 1 == all.len()) {
-                out.extend(said.chars().chain([' ']).take(all.len()).map(String::from));
-            } else {
-                out.push(said);
-                out.extend(all[1..].iter().map(|_| String::new()));
-            }
-        }
-        out
-    }
-
-    /// The text that a letter of a paragraph stands for.
-    fn said(&mut self, para: &ParaBox, l: &Letter) -> String {
-        let (s, c) = (&para.shaped, l.cluster);
-        if l.label {
-            return s.said.clone();
-        }
-        if let Ok(i) = s.stands.binary_search_by_key(&c.at, |t| t.0) {
-            return s.stands[i].1.chars().map(|c| sign(l, c)).collect();
-        }
-        if c.kind == Kind::SoftHyphen {
-            return '\u{AD}'.into();
-        }
-        let chars = &self.text(para).chars;
-        let from = (c.at as usize).min(chars.len());
-        let to = (from + usize::from(c.len.max(1))).min(chars.len());
-        let text = chars[from..to].iter().filter(|c| **c != OBJECT && !c.is_control());
-        let f = &l.look.format;
-        if f.caps || f.small_caps {
-            return text.flat_map(|c| c.to_uppercase()).collect();
-        }
-        text.map(|c| sign(l, *c)).collect()
-    }
-}
-
-/// What a character means in the font that it is in, where some fonts have signs in place of letters.
-fn sign(l: &Letter, c: char) -> char {
-    let private = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c);
-    match symbol(&l.look.format.ascii, c).unwrap_or(c) {
-        c if private(c) => '•',
-        c => c,
+        Part::Text { para: para.para.id, from: if l.label { 0 } else { from }, label: l.label, lang, instead: None }
     }
 }
 
@@ -150,6 +105,8 @@ pub struct Sheet<'b, 's, 'p> {
     /// The page in the file.
     page: usize,
     links: Vec<Linked>,
+    /// The place of each of them in that list, by where it begins.
+    known: HashMap<Pos, usize>,
     /// What the things that are drawn now belong to. Text finds that out letter by letter.
     now: Option<Part>,
     /// What the last things on the page belong to.
@@ -158,9 +115,8 @@ pub struct Sheet<'b, 's, 'p> {
 
 /// A link on a page: where it is there and what it says.
 struct Linked {
-    para: NodeId,
+    from: Pos,
     to: LinkTo,
-    range: Range<usize>,
     text: String,
     areas: Vec<Rect>,
     /// Whether it is read out.
@@ -202,20 +158,20 @@ fn trace(steps: &[Step]) -> Option<Path> {
     path.finish()
 }
 
-/// A wavy line to the right.
-fn wave(path: &mut PathBuilder, (mut x, y): (f32, f32), end: f32, thick: f32) {
-    let half = thick * 2.5;
-    let mut up = -1.0;
-    while x < end {
-        let next = (x + half).min(end);
-        path.quad_to((x + next) / 2.0, y + up * thick * 2.0, next, y);
-        (x, up) = (next, -up);
-    }
+/// A letter and what it says.
+struct Told<'a> {
+    letter: Letter<'a>,
+    says: String,
+    /// Whether a space belongs before it that is not there as a letter.
+    apart: bool,
+    /// Which part of the paragraph it is in, between its links and drawings.
+    piece: usize,
 }
 
 /// Whether two letters look the same.
 fn alike(a: &Letter, b: &Letter) -> bool {
-    std::ptr::eq(a.look, b.look) && a.color == b.color && a.label == b.label
+    let way = |l: &Letter| l.cluster.level % 2;
+    std::ptr::eq(a.look, b.look) && a.color == b.color && a.label == b.label && way(a) == way(b)
 }
 
 impl Canvas for Sheet<'_, '_, '_> {
@@ -249,82 +205,74 @@ impl Canvas for Sheet<'_, '_, '_> {
 
     fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, color: Rgb) {
         self.mark_line();
-        let across = (to.1 - from.1).abs() <= (to.0 - from.0).abs();
         let thick = border.width.max(THINNEST);
-        let solid = |shift: f32| {
-            let shift = shift - thick / 2.0;
-            boxed(match across {
-                true => Rect::new(from.0, from.1 + shift, to.0 - from.0, thick),
-                false => Rect::new(from.0 + shift, from.1, thick, to.1 - from.1),
-            })
-        };
-        let path = match border.style {
-            LineStyle::Single => solid(0.0),
-            LineStyle::Double => {
-                if let Some(first) = solid(-thick) {
-                    self.path(&first, Some(paint(color)), None);
-                }
-                solid(thick)
-            }
-            _ => {
-                let mut path = PathBuilder::new();
-                path.move_to(from.0, from.1);
-                if border.style == LineStyle::Wave && across {
-                    wave(&mut path, from, to.0, thick);
-                } else {
-                    path.line_to(to.0, to.1);
-                }
-                if let Some(path) = path.finish() {
-                    self.path(&path, None, Some(stroke(color, thick, border.style)));
+        let steps = match strokes(from, to, thick, border.style) {
+            Strokes::Bars(all) => {
+                for bar in all.into_iter().filter_map(boxed) {
+                    self.path(&bar, Some(paint(color)), None);
                 }
                 return;
             }
+            Strokes::Along(steps) => steps,
         };
-        if let Some(path) = path {
-            self.path(&path, Some(paint(color)), None);
+        if let Some(path) = trace(&steps) {
+            self.path(&path, None, Some(stroke(color, thick, border.style)));
         }
     }
 
     fn letters(&mut self, para: &ParaBox, letters: &[Letter]) {
-        let mut said = self.book.say(para, letters).into_iter();
-        let cuts = match self.now {
-            None => self.book.text(para).cuts.clone(),
-            Some(_) => vec![],
-        };
+        let mut letters = letters.to_vec();
+        // They come from left to right, but where text runs both ways it is read in another order.
+        letters.sort_by_key(|l| (!l.label, l.cluster.at));
+        let says = self.book.text(para).says.letters(&para.shaped, &letters);
+        let cuts = &self.book.text.cuts;
         // A link takes a part of letters that may all look the same.
-        let piece = |l: &Letter| cuts.partition_point(|c| *c <= l.cluster.at);
-        for run in letters.chunk_by(|a, b| alike(a, b) && piece(a) == piece(b)) {
-            let part = self.now.clone().unwrap_or_else(|| self.book.part(para, &run[0]));
+        let piece = |l: &Letter| if self.now.is_none() { cuts.partition_point(|c| *c <= l.cluster.at) } else { 0 };
+        let all = letters.into_iter().zip(says);
+        let all: Vec<Told> =
+            all.map(|(letter, (apart, says))| Told { piece: piece(&letter), letter, apart, says }).collect();
+        for run in all.chunk_by(|a, b| alike(&a.letter, &b.letter) && a.piece == b.piece) {
+            let first = &run[0].letter;
+            let Some(face) = self.book.stock.typeface(usize::from(first.look.face.0)) else { continue };
+            let mut part = self.now.clone().unwrap_or_else(|| self.book.part(para, first));
+            if face.outlined {
+                self.book.drawn.insert(first.face.family.clone());
+                // Shapes say nothing by themselves.
+                if let Part::Text { instead, .. } = &mut part {
+                    let space = |t: &Told| if t.apart { " " } else { "" };
+                    *instead = Some(run.iter().flat_map(|t| [space(t), &t.says]).collect::<String>().into());
+                }
+            }
             self.mark(part);
-            self.run(run, &mut said);
+            self.run(run, face);
         }
     }
 
     fn line(&mut self, para: &ParaBox, n: usize, (x, y): (f32, f32), _: Option<Rgb>) {
-        let l = &para.lines[n];
+        let (l, id) = (&para.lines[n], para.para.id);
         // The first rows of a table may be there again on the next page.
         if matches!(self.now, None | Some(Part::Aside(ArtifactType::PaginationOther))) {
-            let read = self.book.marks.is_new(para.para.id, n);
+            let read = self.book.marks.is_new(id, n);
             self.now = (!read).then_some(Part::Aside(ArtifactType::PaginationOther));
         }
-        for link in self.book.places.links(&para.para).iter() {
+        // They are in order and none is inside another.
+        let links = self.book.places.links(&para.para);
+        let here = &links[links.partition_point(|k| k.range.end as u32 <= l.chars.start)..];
+        for link in here.iter().take_while(|k| (k.range.start as u32) < l.chars.end) {
             let range = link.range.start as u32..link.range.end as u32;
             let areas = para.spans(n, &range).into_iter().map(|(a, z)| Rect::new(x + a, y, z - a, l.height));
             let areas: Vec<Rect> = areas.collect();
             if areas.is_empty() {
                 continue;
             }
-            match self.links.iter_mut().find(|l| l.para == para.para.id && l.range == link.range) {
-                Some(l) => l.areas.extend(areas),
-                None => self.links.push(Linked {
-                    para: para.para.id,
-                    to: link.to.clone(),
-                    range: link.range.clone(),
-                    text: para.para.plain_in(link.range.clone()),
-                    areas,
-                    read: self.now.is_none(),
-                }),
+            let from = Pos { para: id, at: link.range.start };
+            if let Some(known) = self.known.get(&from) {
+                self.links[*known].areas.extend(areas);
+                continue;
             }
+            self.known.insert(from, self.links.len());
+            let text = self.book.text(para).says.shown(&para.shaped, range);
+            self.links.push(Linked { from, to: link.to.clone(), text, areas, read: self.now.is_none() });
         }
     }
 
@@ -371,26 +319,25 @@ impl Canvas for Sheet<'_, '_, '_> {
 
 impl<'b, 's, 'p> Sheet<'b, 's, 'p> {
     pub fn new(surface: Surface<'p>, book: &'b mut Book<'s>, page: usize) -> Self {
-        Sheet { surface, book, page, links: vec![], now: None, open: None }
+        Sheet { surface, book, page, links: vec![], known: HashMap::new(), now: None, open: None }
     }
 
-    /// Ends the page and gives the links that belong on it, with the paragraph and character where each
-    /// of them begins if it is read out.
-    pub fn finish(mut self) -> Vec<(Annotation, Option<(NodeId, usize)>)> {
+    /// Ends the page and gives the links that belong on it, with the place where each of them begins if it
+    /// is read out.
+    pub fn finish(mut self) -> Vec<(Annotation, Option<Pos>)> {
         if self.open.take().is_some() {
             self.surface.end_tagged();
         }
         self.surface.finish();
-        let link = |l: &Linked| {
-            let from = l.read.then_some((l.para, l.range.start));
-            Some((self.book.places.link(&l.to, &l.areas, &l.text)?, from))
-        };
+        let link = |l: &Linked| Some((self.book.places.link(&l.to, &l.areas, &l.text)?, l.read.then_some(l.from)));
         self.links.iter().filter_map(link).collect()
     }
 
     /// Says what the things that are drawn next belong to.
     fn mark(&mut self, part: Part) {
-        if self.open.as_ref() == Some(&part) {
+        // Two that follow each other may say the same, and still both say it.
+        let drawn = matches!(part, Part::Text { instead: Some(_), .. });
+        if self.open.as_ref() == Some(&part) && !drawn {
             return;
         }
         if self.open.is_some() {
@@ -421,30 +368,32 @@ impl<'b, 's, 'p> Sheet<'b, 's, 'p> {
         self.surface.set_stroke(None);
     }
 
-    /// Letters next to each other that look the same, and what each of them says.
-    fn run(&mut self, run: &[Letter], said: &mut impl Iterator<Item = String>) {
-        let (first, l) = (&run[0], run[0].look);
-        let Some(letters) = self.book.stock.letters(usize::from(l.face.0)) else {
-            return said.take(run.len()).for_each(drop);
-        };
+    /// Letters after each other that look the same.
+    fn run(&mut self, run: &[Told], face: Typeface) {
+        let (first, l) = (&run[0].letter, run[0].letter.look);
+        let space = first.face.glyph(' ');
         let mut text = String::new();
         let mut glyphs: Vec<KrillaGlyph> = Vec::with_capacity(run.len());
         let (slant, stretch) = (first.slant(), l.format.scale);
-        for (i, g) in run.iter().enumerate() {
-            let range = match (said.next().unwrap_or_default(), glyphs.last()) {
-                (s, Some(before)) if s.is_empty() => before.text_range.clone(),
-                (s, _) => {
-                    text.push_str(&s);
-                    text.len() - s.len()..text.len()
+        for (i, Told { letter: g, says, apart, .. }) in run.iter().enumerate() {
+            let up = (first.y - g.y) / l.size;
+            if let Some(space) = space.filter(|_| *apart) {
+                text.push(' ');
+                let range = text.len() - 1..text.len();
+                glyphs.push(KrillaGlyph::new(GlyphId::new(space), 0.0, 0.0, up, 0.0, range, None));
+            }
+            let range = match glyphs.last() {
+                Some(before) if says.is_empty() => before.text_range.clone(),
+                _ => {
+                    text.push_str(says);
+                    text.len() - says.len()..text.len()
                 }
             };
-            let wide = |x: f32| x / l.size / stretch;
-            let next = run.get(i + 1).map_or(g.cluster.width, |n| n.x - g.x);
-            let up = (first.y - g.y) / l.size;
-            glyphs.push(KrillaGlyph::new(GlyphId::new(g.glyph), wide(next), 0.0, up, 0.0, range, None));
+            let next = run.get(i + 1).map_or(g.cluster.width, |n| n.letter.x - g.x);
+            glyphs.push(KrillaGlyph::new(GlyphId::new(g.glyph), next / l.size / stretch, 0.0, up, 0.0, range, None));
         }
         self.surface.set_fill(Some(paint(first.color)));
-        self.surface.set_stroke(first.thickened().then(|| stroke(first.color, l.size / 30.0, LineStyle::Single)));
+        self.surface.set_stroke(first.thickening().map(|width| stroke(first.color, width, LineStyle::Single)));
         // Letters lean and stretch from where the first of them stands.
         let shaped = slant != 0.0 || stretch != 1.0;
         let at = if shaped { Point::from_xy(0.0, 0.0) } else { Point::from_xy(first.x, first.y) };
@@ -452,7 +401,7 @@ impl<'b, 's, 'p> Sheet<'b, 's, 'p> {
             let t = Transform::from_row(stretch, 0.0, -slant * stretch, 1.0, first.x, first.y);
             self.surface.push_transform(&t);
         }
-        self.surface.draw_glyphs(at, &glyphs, letters.font, &text, l.size, letters.outlined);
+        self.surface.draw_glyphs(at, &glyphs, face.font, &text, l.size, face.outlined);
         if shaped {
             self.surface.pop();
         }

@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{
     App, Bounds, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point, RenderImage,
-    SharedString, TextRun, UnderlineStyle, Window, fill, font, point, px, size,
+    SharedString, TextRun, Window, fill, font, point, px, size,
 };
 use image::Frame;
 use skrifa::{
@@ -23,7 +23,7 @@ use write_doc::{
 };
 use write_layout::{
     Area, CellAt, Layout, Placed, What,
-    draw::{self, Canvas, Letter, Span, Step, around, extend},
+    draw::{self, Canvas, Letter, Span, Step, Strokes, around, extend},
     fonts::Face,
     line::ParaBox,
     object::{Image, Outline, Rect, Shape},
@@ -105,13 +105,13 @@ impl Painter {
         let (face, glyph, at) = (l.face, l.glyph, v.at(l.x, l.y));
         let ready = *self.faces.entry(key(face)).or_insert_with(|| find(face, w));
         let size = l.look.size * v.scale;
-        let (bolder, slant, stretch) = (l.thickened(), l.slant(), l.look.format.scale);
+        let (bolder, slant, stretch) = (l.thickening(), l.slant(), l.look.format.scale);
         if let (Some(id), true) = (ready.id, slant == 0.0 && (stretch - 1.0).abs() < 0.001) {
             let glyph = GlyphId(glyph);
             let done = if ready.colourful {
                 w.paint_emoji(at, id, glyph, px(size))
             } else {
-                if bolder {
+                if bolder.is_some() {
                     let _ = w.paint_glyph(at + point(px(size / 32.0), px(0.0)), id, glyph, px(size), paint);
                 }
                 w.paint_glyph(at, id, glyph, px(size), paint)
@@ -133,7 +133,9 @@ impl Painter {
         if let Some(p) = trace(strokes, PathBuilder::fill(), place) {
             w.paint_path(p, paint);
         }
-        if bolder && let Some(p) = trace(strokes, PathBuilder::stroke(px(size / 30.0)), place) {
+        if let Some(wide) = bolder
+            && let Some(p) = trace(strokes, PathBuilder::stroke(px(wide * v.scale)), place)
+        {
             w.paint_path(p, paint);
         }
     }
@@ -353,30 +355,16 @@ fn rule(v: &View, from: (f32, f32), to: (f32, f32), b: &Border, paint: Hsla, w: 
 
 /// Draws a line across or down.
 pub fn stroke(p: Point<Pixels>, q: Point<Pixels>, thick: Pixels, style: LineStyle, paint: Hsla, w: &mut Window) {
-    let across = (q.y - p.y).abs() <= (q.x - p.x).abs();
-    let solid = |shift: Pixels, thick: Pixels, w: &mut Window| {
-        let b = if across {
-            Bounds::new(point(p.x, p.y + shift - thick / 2.0), size(q.x - p.x, thick))
-        } else {
-            Bounds::new(point(p.x + shift - thick / 2.0, p.y), size(thick, q.y - p.y))
-        };
-        w.paint_quad(fill(b, paint));
-    };
-    match style {
-        LineStyle::Single => solid(px(0.0), thick, w),
-        LineStyle::Double => {
-            solid(-thick, thick, w);
-            solid(thick, thick, w);
+    let at = |p: Point<Pixels>| (f32::from(p.x), f32::from(p.y));
+    match draw::strokes(at(p), at(q), f32::from(thick), style) {
+        Strokes::Bars(all) => {
+            for r in all {
+                w.paint_quad(fill(Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))), paint));
+            }
         }
-        LineStyle::Wave if across => {
-            let wave = UnderlineStyle { thickness: thick, color: Some(paint), wavy: true };
-            w.paint_underline(p, q.x - p.x, &wave);
-        }
-        _ => {
-            let mut path = dashed(PathBuilder::stroke(thick), style, thick);
-            path.move_to(p);
-            path.line_to(q);
-            if let Ok(path) = path.build() {
+        Strokes::Along(steps) => {
+            let pen = dashed(PathBuilder::stroke(thick), style, thick);
+            if let Some(path) = trace(&steps, pen, |x, y| point(px(x), px(y))) {
                 w.paint_path(path, paint);
             }
         }

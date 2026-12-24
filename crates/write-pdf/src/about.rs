@@ -5,7 +5,7 @@ use krilla::{
     page::{NumberingStyle, PageLabel},
 };
 use std::{num::NonZeroU32, ops::Range, time::SystemTime};
-use write_doc::{model::Props, xml::parse_part};
+use write_doc::{model::Props, time::Moment, xml::parse_part};
 use write_layout::Layout;
 
 pub fn metadata(source: &Source) -> Metadata {
@@ -49,29 +49,9 @@ pub fn language_tag(name: &str) -> &str {
 
 fn date(time: SystemTime) -> DateTime {
     let seconds = time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (y, m, d) = day(seconds / 86_400);
-    let (hour, minute, second) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
-    let time = DateTime::new(y).month(m).day(d).hour(hour as u8).minute(minute as u8).second(second as u8);
+    let Moment { year, month, day, hour, minute, second } = Moment::of(seconds);
+    let time = DateTime::new(year).month(month).day(day).hour(hour).minute(minute).second(second);
     time.utc_offset_hour(0).utc_offset_minute(0)
-}
-
-/// The year, month and day that is some days after the first of 1970.
-fn day(mut days: u64) -> (u16, u8, u8) {
-    let leap = |y: u64| y.is_multiple_of(4) && !y.is_multiple_of(100) || y.is_multiple_of(400);
-    let mut year = 1970;
-    while days >= 365 + u64::from(leap(year)) {
-        days -= 365 + u64::from(leap(year));
-        year += 1;
-    }
-    let mut month = 0;
-    for length in [31, 28 + u64::from(leap(year)), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
-        month += 1;
-        if days < length {
-            break;
-        }
-        days -= length;
-    }
-    (year as u16, month, days as u8 + 1)
 }
 
 /// What to call each of these pages, unless they are simply counted from 1.
@@ -94,18 +74,4 @@ pub fn labels(layout: &Layout, pages: Range<usize>) -> Vec<Option<PageLabel>> {
     };
     let simple = pages.clone().enumerate().all(|(i, n)| of(n).0 && layout.pages[n].number as usize == i + 1);
     pages.map(|n| (!simple).then(|| of(n).1)).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::day;
-
-    #[test]
-    fn days() {
-        assert_eq!(day(0), (1970, 1, 1));
-        assert_eq!(day(11_016), (2000, 2, 29));
-        assert_eq!(day(11_017), (2000, 3, 1));
-        assert_eq!(day(20_454), (2026, 1, 1));
-        assert_eq!(day(20_818), (2026, 12, 31));
-    }
 }

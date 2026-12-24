@@ -425,12 +425,10 @@ impl Shell {
         let Some((desk, _)) = self.desk.clone() else { return };
         let measure = Measure::with(paper(cx));
         let session = desk.read(cx).session().clone();
-        let mut export = None;
         let dialog = cx.new(|cx| match act {
             Act::Export => {
                 let (current, count) = (desk.read(cx).current(), desk.read(cx).pages());
                 let form = cx.new(|cx| ExportForm::new(current, count, w, cx));
-                export = Some(form.clone());
                 Dialog::of("Export PDF", form, 0, desk, w, cx)
             }
             Act::NumberValue => {
@@ -472,14 +470,14 @@ impl Shell {
             _ => Dialog::paragraph(desk, measure, w, cx),
         });
         let new_table = *act == Act::TableSize;
-        let watch = cx.subscribe_in(&dialog, w, move |me, _, Closed { done }, w, cx| {
+        let watch = cx.subscribe_in(&dialog, w, move |me, _, Closed { done, then }, w, cx| {
             me.dialog = None;
             me.leave(w, cx);
             if new_table && *done {
                 me.turn_to(Tab::TableDesign, cx);
             }
-            if let Some(form) = export.as_ref().filter(|_| *done) {
-                me.name_export(form, w, cx);
+            if let Some(act) = then.clone() {
+                me.run(&Do(act), w, cx);
             }
         });
         self.dialog = Some((dialog, watch));

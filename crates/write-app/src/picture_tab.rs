@@ -337,6 +337,6 @@ impl Form for Entity<AltForm> {
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let text = self.read(cx).text.read(cx).text().to_string();
-        Ok(Some(Box::new(move |s| s.describe_picture(&text))))
+        Ok(Some(Deed::change(move |s| s.describe_picture(&text))))
     }
 }

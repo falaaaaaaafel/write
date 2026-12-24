@@ -1,5 +1,6 @@
 //! Forms that lie over the window until they are filled in or left.
 use crate::{
+    act::Act,
     amount::{Amount, Confirmed, Measure},
     desk::Desk,
     kit::{button, card, line, segments, strong},
@@ -19,10 +20,25 @@ use write_session::{Error, Session};
 pub struct Closed {
     /// Whether something came of it.
     pub done: bool,
+    /// What the window has to do next.
+    pub then: Option<Act>,
 }
 
-/// What a dialog does to the document in the end.
-pub type Deed = Box<dyn FnOnce(&mut Session) -> Result<(), Error>>;
+/// What a dialog does in the end.
+pub enum Deed {
+    /// It changes the document.
+    Change(Change),
+    /// It goes on with something else.
+    Then(Act),
+}
+
+type Change = Box<dyn FnOnce(&mut Session) -> Result<(), Error>>;
+
+impl Deed {
+    pub fn change(f: impl FnOnce(&mut Session) -> Result<(), Error> + 'static) -> Self {
+        Deed::Change(Box::new(f))
+    }
+}
 
 /// Something to fill in, for a dialog to show.
 pub trait Form {
@@ -37,7 +53,7 @@ pub trait Form {
     fn verb(&self) -> &'static str {
         "Done"
     }
-    /// What the user asks for, if that changes the document, or what is wrong with it.
+    /// What the user asks for, if anything, or what is wrong with it.
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString>;
 }
 
@@ -190,18 +206,24 @@ impl Dialog {
     /// Does what the form says and closes it, or tells what is wrong.
     fn done(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.apply(cx) {
-            Ok(()) => cx.emit(Closed { done: true }),
+            Ok(then) => cx.emit(Closed { done: true, then }),
             Err(wrong) => self.wrong = Some(wrong),
         }
         cx.notify();
     }
 
-    fn apply(&self, cx: &mut Context<Self>) -> Result<(), SharedString> {
+    /// Changes the document, and gives what there is to do besides.
+    fn apply(&self, cx: &mut Context<Self>) -> Result<Option<Act>, SharedString> {
         let paras = self.para.as_ref().map_or(Ok(vec![]), |p| p.read(cx).changes(cx))?;
         let deed = self.form.as_ref().map_or(Ok(None), |f| f.deed(cx))?;
+        let deed = match deed {
+            Some(Deed::Then(act)) => return Ok(Some(act)),
+            Some(Deed::Change(f)) => Some(f),
+            None => None,
+        };
         let draft = self.style.as_ref().map(|s| s.read(cx).draft(cx));
         if draft.is_none() && deed.is_none() && paras.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let done = self.desk.update(cx, |d, cx| {
             d.show(true, cx, |s| match (draft, deed) {
@@ -215,7 +237,7 @@ impl Dialog {
                 (None, None) => s.format_paras(&paras),
             })
         });
-        done.map_err(|e| e.to_string().into())
+        done.map(|_| None).map_err(|e| e.to_string().into())
     }
 }
 
@@ -256,7 +278,7 @@ impl Form for Entity<StartForm> {
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let n = self.read(cx).start.read(cx).changed(cx)?.unwrap_or(1.0) as i32;
-        Ok(Some(Box::new(move |s| s.restart_numbers(n))))
+        Ok(Some(Deed::change(move |s| s.restart_numbers(n))))
     }
 }
 
@@ -305,7 +327,8 @@ impl Render for Dialog {
             Page::Of(_) => div().children(form.map(|f| f.view())),
         };
         let side = || div().flex_1().flex();
-        let cancel = button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed { done: false })));
+        let cancel =
+            button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed { done: false, then: None })));
         let done = button(form.map_or("Done", |f| f.verb()), true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()

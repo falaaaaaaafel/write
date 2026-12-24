@@ -58,11 +58,10 @@ impl Seen {
 
 /// The same document after something in its XML was replaced.
 fn with(s: &Session, from: &str, to: &str) -> Session {
-    let mut p = Package::read(&s.draft().save().unwrap()).unwrap();
-    let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
-    assert!(xml.contains(from), "{from} is not in {xml}");
-    p.set("word/document.xml", xml.replace(from, to).into_bytes());
-    Session::of(write_doc::Document::open(&p.write().unwrap()).unwrap(), fonts())
+    changed(s, "word/document.xml", |xml, _| {
+        assert!(xml.contains(from), "{from} is not in {xml}");
+        xml.replace(from, to)
+    })
 }
 
 const NEXT_PAGE: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
@@ -115,20 +114,33 @@ fn colours_and_lines() {
             para(&format!("<w:pBdr>{}</w:pBdr>", line("top", "single"))),
             para(&format!("<w:pBdr>{}</w:pBdr>", line("top", "dashed"))),
             para(&format!("<w:pBdr>{}</w:pBdr>", line("top", "double"))),
+            para(&format!("<w:pBdr>{}</w:pBdr>", line("top", "wave"))),
         ]
         .concat(),
     );
     let page = seen(&s);
     assert_eq!(page.all(&[(100.0, 73.0), (300.0, 110.0), (60.0, 90.0)]), ["yellow", "yellow", "white"]);
-    // How much of a stretch is drawn on, a little way into the line.
+    // How much of a stretch is drawn on, half a point after the other down the page.
     let part = |y: f32| (0..200).filter(|x| page.at(80.0 + *x as f32, y) == "blue").count();
-    let below = |y: f32| (0..40).map(|d| y + d as f32 / 2.0).filter(|y| page.at(200.0, *y) == "blue").count();
+    let down = |x: f32, y: f32| -> Vec<&str> {
+        let mut all: Vec<_> = (0..40).map(|d| page.at(x, y - 10.0 + d as f32 / 2.0)).collect();
+        all.retain(|c| ["blue", "white"].contains(c));
+        all.dedup();
+        all
+    };
     let line = |y: f32| (0..20).map(|d| y - 5.0 + d as f32 / 2.0).max_by_key(|y| part(*y)).unwrap();
-    let (single, dashed, double) = (line(112.0), line(152.0), line(192.0));
+    let (single, dashed, double, wave) = (line(112.0), line(152.0), line(192.0), line(242.0));
     assert_eq!(part(single), 200);
     assert!((100..140).contains(&part(dashed)), "{}", part(dashed));
     assert_eq!(part(double), 200);
-    assert!(below(double - 6.0) >= 2 * below(single - 6.0) - 2 || below(double - 6.0) > below(single - 6.0));
+    // The first is right under the yellow paragraph.
+    assert_eq!(down(200.0, single), ["blue", "white"]);
+    assert_eq!(down(200.0, double), ["white", "blue", "white", "blue", "white"]);
+    // A wave is on both sides of its middle, but never at once.
+    assert!((10..190).contains(&part(wave)), "{}", part(wave));
+    let highest = |x: usize| (0..40).find(|d| page.at(80.0 + x as f32, wave - 10.0 + *d as f32 / 2.0) == "blue");
+    let tops: Vec<_> = (0..40).map(|x| highest(x).unwrap()).collect();
+    assert!(tops.iter().max().unwrap() - tops.iter().min().unwrap() >= 4, "{tops:?}");
 }
 
 /// Red and green above blue and yellow.
@@ -248,6 +260,66 @@ fn links_can_be_followed() {
     assert_eq!(links(&made(&s, first), 1).len(), 1);
 }
 
+/// A link says where it leads in the part of the document that it is in, also from inside of a shape.
+#[test]
+fn links_in_shapes_can_be_followed() {
+    let link = |inside: &str| format!("<w:p><w:hyperlink {inside}><w:r><w:t>Link</w:t></w:r></w:hyperlink></w:p>");
+    let place = "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"There\"/><w:bookmarkEnd w:id=\"1\"/><w:r><w:t>Here</w:t></w:r></w:p>";
+    let mut s = open(&format!(
+        "<w:p><w:r><w:t>Text</w:t></w:r></w:p>{}{NEXT_PAGE}<w:p>{}</w:p>",
+        link("w:anchor=\"there\""),
+        text_in_shape(place)
+    ));
+    s.enter_margin(0, false).unwrap();
+    s.input("At the top").unwrap();
+    s.leave_margin().unwrap();
+    let s = changed(&s, "word/document.xml", |xml, p| {
+        // The same name leads elsewhere from the main text.
+        p.add_rel("word/document.xml", "hyperlink", "https://other.example/", true).unwrap();
+        xml
+    });
+    let header = "word/header1.xml";
+    let s = changed(&s, header, |xml, p| {
+        let id = p.add_rel(header, "hyperlink", "https://company.example/", true).unwrap();
+        let shape = text_in_shape(&link(&format!("r:id=\"{id}\"")));
+        xml.replacen("<w:r>", &(shape + "<w:r>"), 1)
+    });
+    let to: Vec<String> = links(&plain(&s), 1).into_iter().map(|l| l.1).collect();
+    // The box is 257 points down the page, with its text a little lower.
+    assert_eq!(to, ["https://company.example/", "page 2, 26 down"]);
+}
+
+#[test]
+fn many_links_in_one_paragraph() {
+    let link = "<w:hyperlink w:anchor=\"there\"><w:r><w:t xml:space=\"preserve\">a </w:t></w:r></w:hyperlink>";
+    let place = "<w:bookmarkStart w:id=\"1\" w:name=\"There\"/><w:bookmarkEnd w:id=\"1\"/>";
+    let s = open(&format!("<w:p>{place}{}</w:p>", link.repeat(20_000)));
+    let from = std::time::Instant::now();
+    let d = plain(&s);
+    assert!(from.elapsed().as_secs() < 8, "{:?}", from.elapsed());
+    let all: usize = d.get_pages().keys().map(|n| links(&d, *n).len()).sum();
+    assert_eq!(all, 20_000);
+}
+
+#[test]
+fn hidden_text_stays_hidden() {
+    let run = |props: &str, t: &str| format!("<w:r><w:rPr>{props}</w:rPr><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let s = open(&format!(
+        "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr>{}{}<w:r><w:tab/></w:r>{}</w:p>",
+        run("", "Visible "),
+        run("<w:vanish/>", "SECRET "),
+        run("<w:caps/>", "title"),
+    ));
+    let d = plain(&s);
+    let titles = d.get_toc().unwrap().toc.into_iter().map(|t| t.title).collect::<Vec<_>>();
+    assert_eq!(titles, ["Visible TITLE"]);
+    let named = |key: &[u8]| -> Vec<String> {
+        let all = d.objects.values().filter_map(|o| o.as_dict().ok()).filter(|o| o.has(b"S"));
+        all.filter_map(|o| lopdf::decode_text_string(o.get(key).ok()?).ok()).collect()
+    };
+    assert_eq!(named(b"T"), ["Visible TITLE"]);
+}
+
 #[test]
 fn headings_are_bookmarks() {
     let h = |level: usize, text: &str| {
@@ -355,6 +427,28 @@ fn pictures_of_all_kinds() {
         assert_eq!(seen(&s).all(&corners), ["red", "green", "blue", "yellow"], "{ext}");
         assert_eq!(s.pdf(PdfWishes::default()).make().unwrap().left_out, [""; 0], "{ext}");
     }
+    // One for printing goes into the file with colours for screens.
+    let s = with_picture(include_bytes!("files/four-colours.jpg"), "jpg");
+    let page = seen(&s);
+    let colour = |(x, y): (f32, f32)| {
+        let p = page.0.sample((x * 2.0) as u16, (y * 2.0) as u16);
+        [p.r > 128, p.g > 128, p.b > 128]
+    };
+    assert_eq!(
+        corners.map(colour),
+        [[true, false, false], [false, true, false], [false, false, true], [true, true, false]]
+    );
+    let made = String::from_utf8_lossy(&s.pdf(PdfWishes::default()).make().unwrap().bytes).into_owned();
+    assert!(!made.contains("DeviceCMYK"));
+}
+
+/// One that asks for more memory than the window gives it does not get it here either.
+#[test]
+fn a_picture_without_end_is_left_out() {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::GrayImage::new(14_200, 14_200).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let s = with_picture(out.get_ref(), "png");
+    assert_eq!(s.pdf(PdfWishes::default()).make().unwrap().left_out, ["PNG picture"]);
 }
 
 /// A picture that cannot be drawn must not keep the rest from being saved.
@@ -373,31 +467,21 @@ fn a_picture_that_cannot_be_drawn_is_left_out() {
 
 #[test]
 fn a_font_that_may_not_be_put_into_files_is_drawn() {
-    let folder = tempfile::tempdir().unwrap();
-    for f in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts")).unwrap() {
-        let f = f.unwrap();
-        if f.path().is_dir() {
-            continue;
-        }
-        let mut bytes = std::fs::read(f.path()).unwrap();
-        // The table with the licence is found from the list at the start of a font file.
-        let entry = bytes.windows(4).position(|w| w == b"OS/2");
-        if let Some(at) = entry {
-            let table = u32::from_be_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
-            bytes[table + 8..table + 10].copy_from_slice(&2u16.to_be_bytes());
-        }
-        std::fs::write(folder.path().join(f.file_name()), bytes).unwrap();
-    }
     let text = p("IIIIIIII").replace("<w:r>", "<w:r><w:rPr><w:b/><w:sz w:val=\"96\"/></w:rPr>");
-    let s = Session::of(document(&text), write_layout::fonts::Fonts::new(folder.path(), false));
-    let d = plain(&s);
     let fonts = |d: &Document| {
         let of = |f: &Object| f.as_dict().is_ok_and(|f| f.has(b"FontFile2") || f.has(b"FontFile3"));
         d.objects.values().filter(|o| of(o)).count()
     };
-    assert_eq!((fonts(&d), fonts(&plain(&open(&text)))), (0, 1));
-    let page = seen(&s);
-    assert!((72..200).any(|x| page.at(x as f32, 95.0) == "black"));
+    assert_eq!(fonts(&plain(&open(&text))), 1);
+    // The licence forbids it, or allows only the pictures of letters that some fonts have.
+    for bits in [2, 0x200] {
+        let (_folder, licensed) = licensed(bits);
+        let s = Session::of(document(&text), licensed);
+        assert_eq!(fonts(&plain(&s)), 0, "{bits}");
+        assert_eq!(s.pdf(PdfWishes::default()).make().unwrap().drawn, ["Liberation Sans"], "{bits}");
+        let page = seen(&s);
+        assert!((72..200).any(|x| page.at(x as f32, 95.0) == "black"));
+    }
 }
 
 #[test]

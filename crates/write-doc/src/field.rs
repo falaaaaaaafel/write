@@ -1,7 +1,7 @@
 //! Fields and links: text that leads somewhere, or that Word works out itself.
 use crate::{
-    Snapshot,
-    model::{Block, NodeId, ObjKind, Para, Story},
+    Pos, Snapshot,
+    model::{Block, ObjKind, Para},
     xml::parse_fragment,
 };
 use std::{collections::HashMap, ops::Range};
@@ -66,6 +66,12 @@ impl Para {
             result: usize,
             code: String,
         }
+        impl Open {
+            /// `at` is where the mark of its end is, and `after` what follows that.
+            fn ends(self, at: usize, after: usize) -> Field {
+                Field { range: self.from..after, result: self.result.min(at)..at, code: self.code }
+            }
+        }
         let mut out = Vec::new();
         let mut open: Vec<Open> = Vec::new();
         for (at, r) in self.spans() {
@@ -89,14 +95,8 @@ impl Para {
                     let code = o.el().and_then(|e| e.attr("w:instr").map(str::to_string)).unwrap_or_default();
                     open.push(Open { from: at, result: after, code });
                 }
-                ("w:fldChar", _) if o.xml.contains("\"end\"") => {
-                    let f = open.pop();
-                    out.extend(f.map(|f| Field { range: f.from..after, result: f.result.min(at)..at, code: f.code }));
-                }
-                ("w:fldSimple", ObjKind::Close) => {
-                    let f = open.pop();
-                    out.extend(f.map(|f| Field { range: f.from..after, result: f.result.min(at)..at, code: f.code }));
-                }
+                ("w:fldChar", _) if o.xml.contains("\"end\"") => out.extend(open.pop().map(|f| f.ends(at, after))),
+                ("w:fldSimple", ObjKind::Close) => out.extend(open.pop().map(|f| f.ends(at, after))),
                 _ => {}
             }
         }
@@ -174,13 +174,12 @@ fn leads(f: &Field) -> Option<LinkTo> {
     }
 }
 
-impl Story {
-    /// Where the bookmarks are, by their names in small letters, as Word does not tell capitals apart.
-    pub fn bookmarks(&self) -> HashMap<String, (NodeId, usize)> {
-        let (mut out, mut waiting) = (HashMap::new(), Vec::new());
-        self.blocks.iter().for_each(|b| find_bookmarks(b, &mut out, &mut waiting));
-        out
-    }
+/// Where the bookmarks in some text are, by their names in small letters, as Word does not tell capitals
+/// apart.
+pub fn bookmarks(blocks: &[Block]) -> HashMap<String, Pos> {
+    let (mut out, mut waiting) = (HashMap::new(), Vec::new());
+    blocks.iter().for_each(|b| find_bookmarks(b, &mut out, &mut waiting));
+    out
 }
 
 /// The name of the bookmark that begins with some XML.
@@ -190,15 +189,15 @@ fn begun(xml: &str) -> Option<String> {
 }
 
 /// `waiting` are those that begin between paragraphs. They belong to the next one.
-fn find_bookmarks(b: &Block, out: &mut HashMap<String, (NodeId, usize)>, waiting: &mut Vec<String>) {
+fn find_bookmarks(b: &Block, out: &mut HashMap<String, Pos>, waiting: &mut Vec<String>) {
     match b {
         Block::Para(p) => {
             for name in waiting.drain(..) {
-                out.entry(name).or_insert((p.id, 0));
+                out.entry(name).or_insert(Pos { para: p.id, at: 0 });
             }
             for (at, r) in p.spans() {
                 if let Some(name) = r.obj.as_ref().and_then(|o| begun(&o.xml)) {
-                    out.entry(name).or_insert((p.id, at));
+                    out.entry(name).or_insert(Pos { para: p.id, at });
                 }
             }
         }

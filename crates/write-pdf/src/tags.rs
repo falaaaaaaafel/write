@@ -2,7 +2,10 @@
 //!
 //! While pages are drawn, each piece is marked with what it belongs to. Afterwards the marks are put into
 //! the order of the document.
-use crate::{Source, places::Places};
+use crate::{
+    Source,
+    places::{Places, title},
+};
 use krilla::{
     geom,
     tagging::{
@@ -16,13 +19,14 @@ use std::{
     sync::Arc,
 };
 use write_doc::{
+    Pos,
     format::Merge,
     model::{Block, Group, GroupKind, IdMap, NodeId, Para},
     table::Grid,
 };
 use write_layout::{
     line::ParaBox,
-    object::{Art, Drawing, Rect, TextBox},
+    object::{Drawing, Rect},
     shape::NoteRef,
 };
 
@@ -31,8 +35,8 @@ use write_layout::{
 pub enum Part {
     /// Something that is not read out, such as a line or a header.
     Aside(ArtifactType),
-    /// The text of a paragraph from a character on.
-    Text { para: NodeId, from: u32, label: bool, lang: Option<Arc<str>> },
+    /// The text of a paragraph from a character on. `instead` is what drawn letters say.
+    Text { para: NodeId, from: u32, label: bool, lang: Option<Arc<str>>, instead: Option<Arc<str>> },
     /// A picture or shape, by the paragraph and the character that holds it.
     Drawing(NodeId, u32),
 }
@@ -41,7 +45,9 @@ impl Part {
     pub fn tag(&self) -> ContentTag<'_> {
         match self {
             Part::Aside(kind) => ContentTag::Artifact(Artifact::with_kind(*kind)),
-            Part::Text { lang, .. } => ContentTag::Span(SpanTag::empty().with_lang(lang.as_deref())),
+            Part::Text { lang, instead, .. } => {
+                ContentTag::Span(SpanTag::empty().with_lang(lang.as_deref()).with_actual_text(instead.as_deref()))
+            }
             Part::Drawing(..) => ContentTag::Other,
         }
     }
@@ -54,7 +60,7 @@ type Start = (bool, u32);
 pub struct Marks {
     text: IdMap<Vec<(Start, Identifier)>>,
     drawings: HashMap<(NodeId, u32), Drawn>,
-    links: HashMap<(NodeId, usize), Vec<Node>>,
+    links: HashMap<Pos, Vec<Node>>,
     lines: HashSet<(NodeId, usize)>,
     cells: HashSet<NodeId>,
 }
@@ -83,8 +89,8 @@ impl Marks {
         }
     }
 
-    pub fn link(&mut self, para: NodeId, from: usize, id: Identifier) {
-        self.links.entry((para, from)).or_default().push(id.into());
+    pub fn link(&mut self, from: Pos, id: Identifier) {
+        self.links.entry(from).or_default().push(id.into());
     }
 
     /// Whether a line shows for the first time. The first rows of a table may be there again on the next page.
@@ -205,18 +211,17 @@ impl<'a> Tree<'a, '_> {
             }
             None => {
                 lists.close(None, out);
-                let tag = level.map_or(Tag::P.into(), |l| TagKind::from(Tag::Hn(l, Some(p.plain()))));
+                let tag = level.map_or(Tag::P.into(), |l| TagKind::from(Tag::Hn(l, Some(title(shown)))));
                 out.push(TagGroup::with_children(tag, label.into_iter().chain(text).collect()).into());
             }
         }
-        let mut boxes = vec![];
-        shown.shaped.drawings().for_each(|(_, d)| texts(&d.art, &mut boxes));
-        for b in boxes {
+        for b in shown.shaped.drawings().flat_map(|(_, d)| d.art.boxes()) {
             let inside = self.blocks(&b.blocks);
             lists.follow(inside, out);
         }
         for (_, note) in &shown.shaped.notes {
-            let group = self.notes.get(note).copied();
+            // Taken away, as one could refer to itself.
+            let group = self.notes.remove(note);
             let inside = group.map_or(vec![], |g| self.blocks(&g.kids));
             let inside = (!inside.is_empty()).then(|| TagGroup::with_children(Tag::Note, inside).into());
             match note.endnote {
@@ -242,7 +247,7 @@ impl<'a> Tree<'a, '_> {
                 |end: usize| -> Vec<Node> { std::iter::from_fn(|| all.next_if(|n| n.0 < end)).map(|n| n.1).collect() };
             out.extend(until(l.range.start));
             let mut link = until(l.range.end);
-            link.extend(self.marks.links.remove(&(p.id, l.range.start)).unwrap_or_default());
+            link.extend(self.marks.links.remove(&Pos { para: p.id, at: l.range.start }).unwrap_or_default());
             if !link.is_empty() {
                 out.push(TagGroup::with_children(Tag::Link, link).into());
             }
@@ -271,13 +276,27 @@ impl<'a> Tree<'a, '_> {
             Grid::of(g).rows.iter().flat_map(|r| &r.cells).map(|c| (c.group.id, c.group)).collect();
         let shows: Vec<bool> =
             table.rows.iter().map(|r| r.cells.iter().any(|c| self.marks.cells.contains(&c.id))).collect();
+        let all = table.rows.iter().filter_map(|r| r.cells.last()).map(|c| c.columns.end).max().unwrap_or(0);
+        let more = |n: usize| NonZeroU32::new(n as u32).filter(|n| n.get() > 1);
+        // A row may begin later than others, end sooner or go on with a cell of a page that is not there.
+        let empty = |columns: usize| -> Option<Node> {
+            (columns > 0).then(|| TagGroup::new(Tag::TD.with_col_span(more(columns))).into())
+        };
+        // Up to which row the last cell of each column goes on.
+        let mut until = vec![0; all];
         let mut out = vec![];
         for (n, row) in table.rows.iter().enumerate().filter(|(n, _)| shows[*n]) {
-            let mut cells = vec![];
-            for c in row.cells.iter().filter(|c| c.merge != Merge::Continue) {
+            let (mut cells, mut at) = (vec![], 0);
+            for c in &row.cells {
+                cells.extend(empty(c.columns.start.saturating_sub(at)));
+                at = c.columns.end;
+                if c.merge == Merge::Continue {
+                    cells.extend(empty(if until[c.columns.start] > n { 0 } else { c.columns.len() }));
+                    continue;
+                }
+                until[c.columns.start] = n + c.rows;
                 let inside = groups.get(&c.id).map_or(vec![], |g| self.blocks(&g.kids));
                 let rows = shows[n..].iter().take(c.rows).filter(|s| **s).count();
-                let more = |n: usize| NonZeroU32::new(n as u32).filter(|n| n.get() > 1);
                 let (rows, columns) = (more(rows), more(c.columns.len()));
                 let tag: TagKind = match row.header {
                     true => Tag::TH(TableHeaderScope::Column).with_row_span(rows).with_col_span(columns).into(),
@@ -285,6 +304,7 @@ impl<'a> Tree<'a, '_> {
                 };
                 cells.push(TagGroup::with_children(tag, inside).into());
             }
+            cells.extend(empty(all.saturating_sub(at)));
             out.push(TagGroup::with_children(Tag::TR, cells).into());
         }
         out
@@ -301,24 +321,13 @@ impl<'a> Tree<'a, '_> {
         let drawings = std::mem::take(&mut self.marks.drawings).into_iter().filter(|d| !d.1.marks.is_empty());
         out.extend(drawings.map(|((id, _), d)| (id, d.figure(""))));
         let links = std::mem::take(&mut self.marks.links).into_iter();
-        out.extend(links.map(|((id, _), all)| (id, TagGroup::with_children(Tag::Link, all).into())));
+        out.extend(links.map(|(from, all)| (from.para, TagGroup::with_children(Tag::Link, all).into())));
         out.sort_by_key(|n| n.0);
         out.into_iter().map(|n| n.1).collect()
     }
 }
 
-/// The text inside of shapes.
-fn texts<'a>(art: &'a Art, out: &mut Vec<&'a TextBox>) {
-    match art {
-        Art::Shape(s) => out.extend(s.text.as_deref()),
-        Art::Group(all) => all.iter().for_each(|(_, a)| texts(a, out)),
-        Art::Image(_) | Art::Missing(_) => {}
-    }
-}
-
 /// Whether something is only there for the text in it.
 pub fn is_frame(d: &Drawing) -> bool {
-    let mut inside = vec![];
-    texts(&d.art, &mut inside);
-    d.alt.trim().is_empty() && !inside.is_empty()
+    d.alt.trim().is_empty() && !d.art.boxes().is_empty()
 }

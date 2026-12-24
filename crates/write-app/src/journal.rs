@@ -10,6 +10,7 @@ use std::{
     sync::{Mutex, PoisonError},
     time::SystemTime,
 };
+use write_doc::time::Moment;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// When the file is longer than this, a new one begins. The one before is kept.
@@ -48,16 +49,8 @@ impl Journal {
 
 /// Seconds since 1970 as a date and a time, in UTC.
 fn clock(seconds: u64) -> String {
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    // Years are counted from March, so that the day that leap years add comes last.
-    let z = days + 719_468;
-    let (era, of_era) = (z / 146_097, z % 146_097);
-    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let m = (5 * of_year + 2) / 153;
-    let (day, month) = (of_year - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
-    let year = year + era * 400 + u64::from(month <= 2);
-    format!("{year}-{month:02}-{day:02} {:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
+    let Moment { year, month, day, hour, minute, second } = Moment::of(seconds);
+    format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// A message without what stands between backticks. The language quotes text there that it could not cut,

@@ -38,6 +38,49 @@ pub fn open(body: &str) -> Session {
     Session::of(document(body), fonts())
 }
 
+/// The fonts of the tests with another word about what may be done with them.
+pub fn licensed(bits: u16) -> (tempfile::TempDir, Fonts) {
+    let folder = tempfile::tempdir().unwrap();
+    for f in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts")).unwrap() {
+        let f = f.unwrap();
+        if f.path().is_dir() {
+            continue;
+        }
+        let mut bytes = std::fs::read(f.path()).unwrap();
+        // The table with the licence is found from the list at the start of a font file.
+        let entry = bytes.windows(4).position(|w| w == b"OS/2");
+        if let Some(at) = entry {
+            let table = u32::from_be_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
+            bytes[table + 8..table + 10].copy_from_slice(&bits.to_be_bytes());
+        }
+        std::fs::write(folder.path().join(f.file_name()), bytes).unwrap();
+    }
+    let fonts = Fonts::new(folder.path(), false);
+    (folder, fonts)
+}
+
+/// The same document after a part was changed, together with what the change puts into the package.
+pub fn changed(s: &Session, part: &str, f: impl FnOnce(String, &mut Package) -> String) -> Session {
+    let mut p = Package::read(&s.draft().save().unwrap()).unwrap();
+    let xml = String::from_utf8(p.get(part).unwrap().to_vec()).unwrap();
+    let new = f(xml, &mut p);
+    p.set(part, new.into_bytes());
+    Session::of(Document::open(&p.write().unwrap()).unwrap(), fonts())
+}
+
+/// A shape on the page with some paragraphs in it, as a run.
+pub fn text_in_shape(blocks: &str) -> String {
+    format!(
+        "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" relativeHeight=\"1\" behindDoc=\"0\">\
+         <wp:positionH relativeFrom=\"page\"><wp:posOffset>1270000</wp:posOffset></wp:positionH>\
+         <wp:positionV relativeFrom=\"page\"><wp:posOffset>3270000</wp:posOffset></wp:positionV>\
+         <wp:extent cx=\"1270000\" cy=\"1270000\"/><wp:wrapNone/><wp:docPr id=\"1\" name=\"x\"/><a:graphic><a:graphicData uri=\"u\">\
+         <wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></wps:spPr>\
+         <wps:txbx><w:txbxContent>{blocks}</w:txbxContent></wps:txbx></wps:wsp>\
+         </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+    )
+}
+
 pub fn p(text: &str) -> String {
     format!("<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
 }

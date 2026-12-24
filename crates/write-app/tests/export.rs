@@ -173,9 +173,9 @@ fn closing_waits_for_the_file(cx: &mut TestAppContext) {
     assert_eq!((pages(&file).len(), app.windows()), (5, 0));
 }
 
-#[gpui::test]
-fn what_is_missing_in_the_file_is_told(cx: &mut TestAppContext) {
-    let folder = Folder::new("export-missing");
+/// A document with two charts, which Write cannot draw yet, and with a character that no font has.
+fn with_charts(name: &str, cx: &mut TestAppContext) -> App {
+    let folder = Folder::new(name);
     let mut p = Package::read(&write_doc::Document::new(write_doc::Paper::A4).save().unwrap()).unwrap();
     let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
     let chart = "<w:p><w:r><w:t>\u{10ffff}</w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx=\"1270000\" cy=\"1270000\"/><wp:docPr id=\"1\" name=\"x\"/>\
@@ -184,7 +184,12 @@ fn what_is_missing_in_the_file_is_told(cx: &mut TestAppContext) {
     p.set("word/document.xml", (xml[..at].to_string() + &chart.repeat(2) + &xml[at..]).into_bytes());
     std::fs::write(folder.at("chart.docx"), p.write().unwrap()).unwrap();
     let file = folder.at("chart.docx");
-    let mut app = start_in(folder, Some(file), cx);
+    start_in(folder, Some(file), cx)
+}
+
+#[gpui::test]
+fn what_is_missing_in_the_file_is_told(cx: &mut TestAppContext) {
+    let mut app = with_charts("export-missing", cx);
     ask(&mut app);
     app.tap("Archive file (PDF/A)");
     export(&mut app, "chart.pdf");
@@ -195,4 +200,19 @@ fn what_is_missing_in_the_file_is_told(cx: &mut TestAppContext) {
              It does not follow the rules for archives (PDF/A). Some characters are not in any font on this computer."
         )
     );
+}
+
+/// The user could not hear of it from a window that is gone.
+#[gpui::test]
+fn a_window_does_not_close_over_what_is_missing(cx: &mut TestAppContext) {
+    let mut app = with_charts("export-close", cx);
+    let file = app.folder.at("a.pdf");
+    for act in [Act::ExportTo(file.clone(), PdfWishes::default()), Act::Close] {
+        app.cx.update(|w, cx| w.dispatch_action(Box::new(Do(act)), cx));
+    }
+    app.cx.run_until_parked();
+    assert_eq!((pages(&file).len(), app.windows()), (1, 1));
+    assert!(app.notice().is_some_and(|n| n.contains("chart")));
+    app.run(Act::Close);
+    assert_eq!(app.windows(), 0);
 }

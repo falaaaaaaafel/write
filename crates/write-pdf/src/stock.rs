@@ -6,14 +6,14 @@ use std::{collections::HashMap, sync::Arc};
 pub struct Stock<'a> {
     source: &'a Source<'a>,
     /// The fonts by their number, once they were needed.
-    fonts: Vec<Option<Option<Letters>>>,
+    fonts: Vec<Option<Option<Typeface>>>,
     /// The pictures by the part they are in, or `None` for one that cannot be read.
     pictures: HashMap<Arc<str>, Option<Picture>>,
 }
 
 /// A font, or the shapes of its letters when it may not or cannot be put into the file.
 #[derive(Clone)]
-pub struct Letters {
+pub struct Typeface {
     pub font: Font,
     pub outlined: bool,
 }
@@ -30,11 +30,11 @@ impl<'a> Stock<'a> {
         Stock { source, fonts: vec![None; source.layout.faces.len()], pictures: HashMap::new() }
     }
 
-    pub fn letters(&mut self, n: usize) -> Option<Letters> {
+    pub fn typeface(&mut self, n: usize) -> Option<Typeface> {
         let face = &self.source.layout.faces[n];
         let read = || {
             let font = Font::new(face.data.clone().into(), face.index)?;
-            Some(Letters { font, outlined: face.restricted })
+            Some(Typeface { font, outlined: face.restricted })
         };
         self.fonts[n].get_or_insert_with(read).clone()
     }
@@ -44,7 +44,11 @@ impl<'a> Stock<'a> {
             return p.as_ref().map(|p| p.image.clone());
         }
         let bytes = (self.source.file)(part);
-        let whole = bytes.as_ref().and_then(as_it_is).map(|image| Picture { image, whole: true });
+        let whole = bytes
+            .as_ref()
+            .filter(|b| (self.source.fits)(b))
+            .and_then(as_it_is)
+            .map(|image| Picture { image, whole: true });
         let new = whole.or_else(|| self.pixels(part));
         self.pictures.entry(part.clone()).or_insert(new).as_ref().map(|p| p.image.clone())
     }
@@ -71,8 +75,8 @@ impl<'a> Stock<'a> {
     /// From now on only the shapes of the letters of a font are used. It returns whether that is new.
     pub fn do_without_font(&mut self, bad: &Font) -> bool {
         let mut all = self.fonts.iter_mut().flatten().flatten();
-        let Some(letters) = all.find(|l| l.font == *bad) else { return false };
-        !std::mem::replace(&mut letters.outlined, true)
+        let Some(face) = all.find(|l| l.font == *bad) else { return false };
+        !std::mem::replace(&mut face.outlined, true)
     }
 }
 
