@@ -1,6 +1,6 @@
 //! Every command of the Home tab, pressed in the window and looked up in the saved file.
 mod util;
-use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use util::*;
 
 /// A document with these paragraphs, all of them selected.
@@ -269,6 +269,24 @@ fn the_gallery_of_styles(cx: &mut TestAppContext) {
     assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
 }
 
+/// The islands of the tab fill the window, and none of them is cut off by its edge.
+#[gpui::test]
+fn the_ribbon_fits_in_the_window(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    for wide in (940..=2000).step_by(20) {
+        app.cx.simulate_resize(size(px(wide as f32), px(800.0)));
+        app.cx.run_until_parked();
+        let (first, last) = (app.place("Undo group"), app.place("Editing group"));
+        assert!(first.left() == px(12.0) && last.right() <= px(wide as f32 - 12.0), "{wide}: {first:?}, {last:?}");
+        if app.shows("Heading 1") {
+            assert_eq!(last.right(), px(wide as f32 - 12.0), "{wide}");
+        }
+    }
+    app.cx.simulate_resize(size(px(1440.0), px(900.0)));
+    app.cx.run_until_parked();
+    assert!(app.shows("Heading 3"), "five styles are in sight in a window of the usual size");
+}
+
 #[gpui::test]
 fn keys_for_formatting(cx: &mut TestAppContext) {
     let mut app = written(&["Tide"], cx);
@@ -317,4 +335,17 @@ fn keys_for_formatting(cx: &mut TestAppContext) {
     }
     app.keys("ctrl-shift-l");
     assert!(app.xml().contains("<numPr>"));
+}
+
+/// Names of styles that are longer than others do not move what is next to them.
+#[gpui::test]
+fn long_names_in_the_gallery(cx: &mut TestAppContext) {
+    let mut app = start(Some(sample()), cx);
+    app.tap("All Styles");
+    app.tap("Subtitle");
+    let group = app.place("Styles group");
+    for name in ["Subtitle", "Subtle Emphasis", "Intense Emphasis", "All Styles"] {
+        let b = app.place(name);
+        assert!(group.contains(&b.origin) && group.contains(&b.bottom_right()), "{name}: {b:?} in {group:?}");
+    }
 }

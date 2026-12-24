@@ -1,10 +1,11 @@
-use write_app::{act, assets, window};
+use write_app::{act, assets, motion, window};
 
 fn main() {
     let files: Vec<_> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
     gpui_platform::application().with_assets(assets::Assets).run(move |cx| {
         assets::load_fonts(cx);
         act::bind_keys(cx);
+        motion::follow_system(cx);
         let mut starts: Vec<_> = files.into_iter().map(Some).collect();
         if starts.is_empty() {
             starts.push(None);

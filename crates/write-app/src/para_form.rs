@@ -2,7 +2,7 @@
 use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
-    kit::{button, check, icon, labelled},
+    kit::{button, card, icon, labelled, line, pair, segments, switch_line},
     theme::theme,
 };
 use gpui::{
@@ -41,10 +41,10 @@ const FLAGS: [Flag; 5] = [
 ];
 
 const ALIGNS: [(&str, &str, Align); 4] = [
-    ("text-align-left-duo", "Left aligned", Align::Left),
-    ("text-align-center-duo", "Centered", Align::Center),
-    ("text-align-right-duo", "Right aligned", Align::Right),
-    ("text-align-justify-duo", "Justified", Align::Justify),
+    ("text-align-left", "Left aligned", Align::Left),
+    ("text-align-center", "Centered", Align::Center),
+    ("text-align-right", "Right aligned", Align::Right),
+    ("text-align-justify", "Justified", Align::Justify),
 ];
 
 const FIRST: [&str; 3] = ["None", "First line", "Hanging"];
@@ -278,9 +278,9 @@ impl ParaForm {
         out.extend(self.after.read(cx).changed(cx)?.map(ParaChange::After));
 
         let named = self.was.line.map_or("", |l| line_name(l).0);
-        let line = self.line.read(cx).value(cx);
-        let numbered = ["Multiple", "At least", "Exactly"].contains(&&*line);
-        if *line != *named || (numbered && self.at.read(cx).changed(cx)?.is_some()) {
+        let kind = self.line.read(cx).value(cx);
+        let numbered = ["Multiple", "At least", "Exactly"].contains(&&*kind);
+        if *kind != *named || (numbered && self.at.read(cx).changed(cx)?.is_some()) {
             out.push(ParaChange::Line(self.line_height(cx).ok_or("Give a number for the line spacing.")?));
         }
         for ((flag, now), was) in FLAGS.iter().zip(self.flags).zip(self.was.flags) {
@@ -315,7 +315,7 @@ impl ParaForm {
 
     // --- Drawing --------------------------------------------------------------------------------
 
-    fn spacing(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn spacing(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         let aligns = ALIGNS.map(|(image, name, a)| {
             let on = self.align == Some(a);
@@ -327,16 +327,11 @@ impl ParaForm {
                 .debug_selector(|| name.to_string())
                 .tab_index(0)
                 .w(px(44.0))
-                .h(px(28.0))
+                .h(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(7.0))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .when(on, |d| d.bg(t.surface).border_color(t.chosen_edge))
-                .when(!on, |d| d.hover(|s| s.bg(t.press)))
-                .focus_visible(|s| s.border_color(t.accent))
+                .when(!on, |d| d.hover(|s| s.bg(t.hover)))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |f, _, _, cx| {
                     f.align = Some(a);
@@ -344,58 +339,48 @@ impl ParaForm {
                 }))
                 .child(icon(image, 18.0, if on { t.accent } else { t.text }))
         });
-        let pair = || div().flex().gap(px(12.0));
+        let at = ALIGNS.iter().position(|a| self.align == Some(a.2));
+        let aligns = segments("aligns", at, aligns.into(), w, cx).role(Role::RadioGroup).aria_label("Alignment");
         let kind = self.first.read(cx).value(cx);
         let by = (!["", "None"].contains(&&*kind)).then(|| self.by.clone());
-        let line = self.line.read(cx).value(cx);
-        let at = ["Multiple", "At least", "Exactly"].contains(&&*line).then(|| self.at.clone());
+        let kind = self.line.read(cx).value(cx);
+        let at_ = ["Multiple", "At least", "Exactly"].contains(&&*kind).then(|| self.at.clone());
+        let amount = |name, a: &Entity<Amount>| line(name, div().w(px(104.0)).flex_none().child(a.clone()));
+        let choice = |name, c: &Entity<Combo>| line(name, div().w(px(126.0)).flex_none().child(c.clone()));
         // A box that has no use for now leaves its place empty, so that nothing moves.
-        let maybe = |name, a: Option<Entity<Amount>>| match a {
-            Some(a) => labelled(name, a),
-            None => div().flex_1(),
-        };
-        let aligns = div()
-            .id("aligns")
-            .role(Role::RadioGroup)
-            .aria_label("Alignment")
-            .flex()
-            .gap(px(2.0))
-            .p(px(2.0))
-            .rounded(px(9.0))
-            .bg(t.back)
-            .children(aligns);
+        let maybe = |name, a: Option<Entity<Amount>>| a.map_or(div().min_h(px(44.0)), |a| amount(name, &a));
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(div().flex().child(labelled("Alignment", div().flex().child(aligns))))
-            .child(
-                pair()
-                    .child(labelled("Left indent", self.left.clone()))
-                    .child(labelled("Right indent", self.right.clone()))
-                    .child(labelled("First line", self.first.clone()))
-                    .child(maybe("By", by)),
-            )
-            .child(
-                pair()
-                    .child(labelled("Space before", self.before.clone()))
-                    .child(labelled("Space after", self.after.clone()))
-                    .child(labelled("Line spacing", self.line.clone()))
-                    .child(maybe("At", at)),
-            )
-            .child(self.flag(0, cx))
+            .child(card(None, vec![line("Alignment", aligns).into_any_element()]))
+            .child(card(
+                Some("Indentation"),
+                vec![
+                    pair(amount("Left indent", &self.left), amount("Right indent", &self.right)).into_any_element(),
+                    pair(choice("First line", &self.first), maybe("By", by)).into_any_element(),
+                ],
+            ))
+            .child(card(
+                Some("Spacing"),
+                vec![
+                    pair(amount("Space before", &self.before), amount("Space after", &self.after)).into_any_element(),
+                    pair(choice("Line spacing", &self.line), maybe("At", at_)).into_any_element(),
+                    self.flag(0, cx),
+                ],
+            ))
             .child(self.picture(cx))
             .into_any_element()
     }
 
-    fn flag(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn flag(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let (name, meaning, ..) = FLAGS[i];
-        let box_ = check(name, self.flags[i]).tab_index(0).on_click(cx.listener(move |f, _, _, cx| {
-            f.flags[i] = Some(f.flags[i] != Some(true));
-            cx.notify();
-        }));
-        let told = (!meaning.is_empty()).then(|| div().pl(px(25.0)).text_color(theme().quiet).child(meaning));
-        div().flex().flex_col().items_start().child(box_).children(told)
+        switch_line(name, meaning, self.flags[i])
+            .on_click(cx.listener(move |f, _, _, cx| {
+                f.flags[i] = Some(f.flags[i] != Some(true));
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     /// The paragraph between two others, with lines in place of text.
@@ -454,10 +439,9 @@ impl ParaForm {
             .id("picture")
             .role(Role::Image)
             .aria_label("Preview of the paragraph between two others")
-            .h(px(148.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(t.line)
+            .h(px(142.0))
+            .rounded(px(16.0))
+            .bg(t.surface)
             .overflow_hidden()
             .child(
                 canvas(
@@ -471,8 +455,7 @@ impl ParaForm {
     }
 
     fn breaks(&self, cx: &mut Context<Self>) -> AnyElement {
-        let flags: Vec<_> = (1..FLAGS.len()).map(|i| self.flag(i, cx).into_any_element()).collect();
-        div().flex().flex_col().gap(px(14.0)).children(flags).into_any_element()
+        card(None, (1..FLAGS.len()).map(|i| self.flag(i, cx)).collect()).into_any_element()
     }
 
     fn stops(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -484,15 +467,12 @@ impl ParaForm {
             let leader = tab.leader.map_or(String::new(), |c| c.to_string().repeat(80));
             let name = format!("Remove the tab stop at {at}");
             div()
-                .h(px(34.0))
-                .flex_none()
-                .pl(px(12.0))
-                .pr(px(4.0))
+                .h(px(40.0))
+                .pl(px(14.0))
+                .pr(px(7.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .rounded(px(9.0))
-                .bg(t.tile)
                 .child(div().w(px(80.0)).flex_none().child(at))
                 .child(div().w(px(70.0)).flex_none().text_color(t.quiet).child(align))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(t.faint).child(leader))
@@ -508,7 +488,7 @@ impl ParaForm {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(7.0))
+                        .rounded_full()
                         .border_1()
                         .border_color(gpui::transparent_black())
                         .focus_visible(|s| s.border_color(t.accent))
@@ -520,6 +500,7 @@ impl ParaForm {
                         }))
                         .child(icon("x", 11.0, t.quiet)),
                 )
+                .into_any_element()
         };
         let rows: Vec<_> = self.tabs.iter().enumerate().map(row).collect();
         let none = match (&self.was.tabs, rows.is_empty()) {
@@ -529,13 +510,16 @@ impl ParaForm {
             (_, true) => Some("No tab stops of its own. The Tab key goes to the next usual stop."),
             _ => None,
         };
-        let add = button("Add", false).h(px(30.0)).rounded(px(8.0)).on_click(cx.listener(|f, _, _, cx| f.add_tab(cx)));
+        let add = button("Add", false).h(px(30.0)).on_click(cx.listener(|f, _, _, cx| f.add_tab(cx)));
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
             .child(
                 div()
+                    .p(px(14.0))
+                    .rounded(px(16.0))
+                    .bg(t.surface)
                     .flex()
                     .items_end()
                     .gap(px(12.0))
@@ -544,9 +528,9 @@ impl ParaForm {
                     .child(labelled("Leader", self.tab_leader.clone()))
                     .child(add),
             )
-            .children(self.said.clone().map(|s| div().text_color(t.danger).child(s)))
-            .children(none.map(|n| div().text_color(t.quiet).child(n)))
-            .child(div().flex().flex_col().gap(px(4.0)).children(rows))
+            .children(self.said.clone().map(|s| div().px(px(14.0)).text_color(t.danger).child(s)))
+            .children(none.map(|n| div().px(px(14.0)).text_color(t.quiet).child(n)))
+            .when(!rows.is_empty(), |d| d.child(card(None, rows)))
             .into_any_element()
     }
 }
@@ -557,9 +541,9 @@ fn range_of(unit: Measure) -> (f32, f32) {
 }
 
 impl Render for ParaForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.part {
-            Part::Spacing => self.spacing(cx),
+            Part::Spacing => self.spacing(w, cx),
             Part::Breaks => self.breaks(cx),
             Part::Tabs => self.stops(cx),
         }

@@ -4,7 +4,7 @@ use crate::{
     act::Act,
     desk::Desk,
     field::{Field, Typed},
-    kit::{boxed, check, icon, press, strong, tiny},
+    kit::{framed, icon, press, strong, switch, tiny},
     theme::{floating, theme},
 };
 use gpui::{
@@ -174,14 +174,14 @@ impl Render for Finder {
                 .px(px(12.0))
                 .flex()
                 .items_center()
-                .rounded(px(8.0))
-                .bg(t.back)
+                .rounded_full()
+                .bg(t.fill)
                 .when(some, |d| d.hover(|s| s.bg(t.press)))
                 .child(strong(div()).child(name))
         };
         let look = row()
             .child(
-                boxed(first)
+                framed(first)
                     .flex_1()
                     .gap(px(8.0))
                     .child(icon("magnifying-glass", 14.0, t.quiet))
@@ -201,13 +201,13 @@ impl Render for Finder {
             .child(tiny("caret-down", "Next", Act::FindNext(false), some))
             .child(tiny("x", "Close Find", Act::CloseFind, true));
         let flag = |name: &'static str, on: bool, flip: fn(&mut Query), cx: &mut Context<Self>| {
-            check(name, Some(on)).tab_index(0).on_click(cx.listener(move |f, _, _, cx| {
+            switch(name, Some(on)).on_click(cx.listener(move |f, _, _, cx| {
                 flip(&mut f.query);
                 f.look(cx);
             }))
         };
         let flags: Div = row()
-            .gap(px(16.0))
+            .gap(px(18.0))
             .child(flag("Match case", self.query.case, |q| q.case = !q.case, cx))
             .child(flag("Whole words", self.query.whole, |q| q.whole = !q.whole, cx));
         div()
@@ -217,7 +217,7 @@ impl Render for Finder {
             .occlude()
             .w(px(420.0))
             .p(px(12.0))
-            .rounded(px(18.0))
+            .rounded(px(24.0))
             .bg(t.surface)
             .shadow(floating())
             .flex()
@@ -229,7 +229,7 @@ impl Render for Finder {
                 d.child(
                     row()
                         .child(
-                            boxed(second)
+                            framed(second)
                                 .flex_1()
                                 .gap(px(8.0))
                                 .child(icon("swap", 14.0, t.quiet))

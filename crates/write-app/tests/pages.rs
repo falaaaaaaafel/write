@@ -170,7 +170,7 @@ fn page_setup_by_its_numbers(cx: &mut TestAppContext) {
     let before = setup(&mut app);
     app.tap("Layout tab");
     app.tap("Page Setup…");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(setup(&mut app), before, "nothing changes that was not touched");
 
     app.tap("Page Setup…");
@@ -188,7 +188,7 @@ fn page_setup_by_its_numbers(cx: &mut TestAppContext) {
     fill(&mut app, "Footer from bottom", "0.6 in");
     app.tap("Different first page");
     app.tap("Different odd and even pages");
-    app.tap("OK");
+    app.tap("Done");
     has(&mut app, "<pgSz w=\"14400\" h=\"17280\"/>");
     has(
         &mut app,
@@ -201,7 +201,7 @@ fn page_setup_by_its_numbers(cx: &mut TestAppContext) {
     app.tap("Page Setup…");
     app.tap("Landscape");
     app.tap("Mirror margins");
-    app.tap("OK");
+    app.tap("Done");
     has(&mut app, "<pgSz w=\"17280\" h=\"14400\" orient=\"landscape\"/>");
     has(&mut app, "<pgMar top=\"2160\" right=\"1440\" bottom=\"720\" left=\"2880\"");
     assert!(app.part("word/settings.xml").contains("<w:mirrorMargins/>"));
@@ -213,10 +213,10 @@ fn page_setup_by_its_numbers(cx: &mut TestAppContext) {
     app.tap("option A5");
     app.tap("Margins");
     fill(&mut app, "Left margin", "20 in");
-    app.tap("OK");
+    app.tap("Done");
     assert!(app.shows("wrong"));
     fill(&mut app, "Left margin", "1 in");
-    app.tap("OK");
+    app.tap("Done");
     assert!(!app.shows("wrong"));
     has(&mut app, "<pgSz w=\"11906\" h=\"8391\" orient=\"landscape\"/>");
 }
@@ -230,13 +230,13 @@ fn setup_for_one_section_or_all(cx: &mut TestAppContext) {
     app.tap("Layout tab");
     app.tap("Page Setup…");
     app.tap("Landscape");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(wide(&mut app), [true, false, false, false, true]);
     app.tap("Page Setup…");
     app.tap("Portrait");
     app.tap("Apply to list");
     app.tap("option Whole document");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(wide(&mut app), [false; 5]);
     app.keys("ctrl-z");
     assert_eq!(wide(&mut app), [true, false, false, false, true]);
@@ -351,7 +351,7 @@ fn page_numbers_from_the_list(cx: &mut TestAppContext) {
     app.tap("Format Page Numbers…");
     app.tap("Page numbering list");
     app.tap("option Start at 1");
-    app.tap("OK");
+    app.tap("Done");
     has(&mut app, "<pgNumType fmt=\"lowerRoman\"/>");
 
     app.tap("Page Number");

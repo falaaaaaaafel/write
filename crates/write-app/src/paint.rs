@@ -345,7 +345,7 @@ impl Painter {
                     Picture::Ready(i) => {
                         let _ = w.paint_image(v.rect(outer), v.rect(whole), Corners::default(), i, 0, false);
                     }
-                    Picture::Loading => w.paint_quad(fill(v.rect(outer), theme().tile)),
+                    Picture::Loading => w.paint_quad(fill(v.rect(outer), theme().fill)),
                     Picture::Bad => {
                         let kind = part.rsplit('.').next().unwrap_or("").to_uppercase();
                         missing(v, r, &format!("{kind} picture"), w, cx);
@@ -557,7 +557,7 @@ fn missing(v: &View, r: Rect, name: &str, w: &mut Window, cx: &mut App) {
         return;
     }
     let t = theme();
-    let mut quad = fill(b, t.tile);
+    let mut quad = fill(b, t.fill);
     quad.corner_radii = Corners::all(v.len(3.0));
     quad.border_widths = gpui::Edges::all(hair(w));
     quad.border_color = t.edge;
@@ -566,7 +566,7 @@ fn missing(v: &View, r: Rect, name: &str, w: &mut Window, cx: &mut App) {
     let text = SharedString::from(name.to_string());
     let run = TextRun {
         len: text.len(),
-        font: font("Figtree"),
+        font: font(crate::kit::FONT),
         color: t.faint,
         background_color: None,
         underline: None,

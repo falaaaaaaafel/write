@@ -5,7 +5,7 @@ use crate::{
     combo::{Chosen, Combo, Face, Leaving},
     desk::Desk,
     field::{Field, Typed},
-    kit::{bare, big, group, icon, mark, press, small, split, unfolder},
+    kit::{bare, big, group, icon, mark, press, shelf, small, split, unfolder},
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
@@ -54,6 +54,9 @@ const UNDERLINES: [(&str, &str); 8] = [
     ("Dot-Dash Underline", "dotDash"),
     ("Wave Underline", "wave"),
 ];
+
+/// The least width of a style in the ribbon.
+const CARD: f32 = 80.0;
 
 /// The ten colours that Word offers below those of the theme.
 const STANDARD: [Rgb; 10] = [
@@ -226,31 +229,25 @@ impl Shell {
 
         // Wide windows show more of the styles, and names next to small pictures.
         let own_frame = matches!(w.window_decorations(), gpui::Decorations::Client { .. });
-        let room = f32::from(w.viewport_size().width) - if own_frame { 24.0 } else { 0.0 } - 32.0;
-        let cards = |rest: f32| ((room - rest) / 90.0).floor().max(0.0) as usize;
-        let (full, narrow) = (cards(934.0), cards(842.0));
+        let room = f32::from(w.viewport_size().width) - if own_frame { 24.0 } else { 0.0 } - 24.0;
+        let cards = |rest: f32| ((room - rest) / (CARD + 6.0)).floor().max(0.0) as usize;
+        let (full, narrow) = (cards(985.0), cards(939.0));
         let (names, cards) = if full >= 2 { (true, full) } else { (false, if narrow >= 2 { narrow } else { 0 }) };
 
         let column = || div().flex().flex_col().justify_center();
         let undo = column()
             .gap(px(4.0))
-            .child(bare("arrow-u-up-left-duo", t.text, "Undo", Act::Undo, s.can_undo()))
-            .child(bare("arrow-u-up-right-duo", t.text, "Redo", Act::Redo, s.can_redo()));
+            .child(bare("arrow-u-up-left", t.text, "Undo", Act::Undo, s.can_undo()))
+            .child(bare("arrow-u-up-right", t.text, "Redo", Act::Redo, s.can_redo()));
         let some = s.any_selected();
         let clip = |image, name, act| match names {
             true => small(image, t.blue, name, act, some).into_any_element(),
             false => bare(image, t.blue, name, act, some).into_any_element(),
         };
-        let clipboard = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(big("clipboard-duo", t.blue, "Paste", Act::Paste, true))
-            .child(column().gap(px(4.0)).child(clip("scissors-duo", "Cut", Act::Cut)).child(clip(
-                "copy-duo",
-                "Copy",
-                Act::Copy,
-            )));
+        let clipboard =
+            div().flex().items_center().gap(px(4.0)).child(big("clipboard", t.blue, "Paste", Act::Paste, true)).child(
+                column().gap(px(4.0)).child(clip("scissors", "Cut", Act::Cut)).child(clip("copy", "Copy", Act::Copy)),
+            );
 
         let row = || div().flex().items_center().gap(px(2.0));
         let on = |t: Toggle| look.has(t);
@@ -262,7 +259,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
+                .rounded_full()
                 .hover(|s| s.bg(t.hover))
                 .active(|s| s.bg(t.press))
                 .child(div().text_size(px(if up { 17.0 } else { 14.0 })).font_weight(FontWeight::MEDIUM).child("A"))
@@ -287,24 +284,24 @@ impl Shell {
                     .child(div().w(px(62.0)).child(self.home.size.clone()))
                     .child(step("Increase Font Size", true))
                     .child(step("Decrease Font Size", false))
-                    .child(mark("eraser-duo", t.text, "Clear All Formatting", Act::ClearAll, false)),
+                    .child(mark("eraser", t.text, "Clear All Formatting", Act::ClearAll, false)),
             )
             .child(
                 row()
-                    .child(turn("text-b-duo", "Bold", Toggle::Bold))
-                    .child(turn("text-italic-duo", "Italic", Toggle::Italic))
+                    .child(turn("text-b", "Bold", Toggle::Bold))
+                    .child(turn("text-italic", "Italic", Toggle::Italic))
                     .child(split(
                         Drop::Underline,
-                        turn("text-underline-duo", "Underline", Toggle::Underline),
+                        turn("text-underline", "Underline", Toggle::Underline),
                         "Kinds of Underline",
                     ))
-                    .child(turn("text-strikethrough-duo", "Strikethrough", Toggle::Strike))
-                    .child(turn("text-subscript-duo", "Subscript", Toggle::Sub))
-                    .child(turn("text-superscript-duo", "Superscript", Toggle::Super))
+                    .child(turn("text-strikethrough", "Strikethrough", Toggle::Strike))
+                    .child(turn("text-subscript", "Subscript", Toggle::Sub))
+                    .child(turn("text-superscript", "Superscript", Toggle::Super))
                     .child(split(
                         Drop::Highlight,
                         ink(
-                            "highlighter-circle-duo",
+                            "highlighter",
                             t.amber,
                             "Text Highlight Color",
                             Act::Letters(CharChange::Highlight(self.home.highlight)),
@@ -315,7 +312,7 @@ impl Shell {
                     .child(split(
                         Drop::Color,
                         ink(
-                            "palette-duo",
+                            "text-a-underline",
                             t.rose,
                             "Font Color",
                             Act::Letters(CharChange::Color(self.home.color)),
@@ -340,60 +337,57 @@ impl Shell {
                 row()
                     .child(split(
                         Drop::Bullets,
-                        mark("list-bullets-duo", t.green, "Bullets", kind(bulleted, &self.home.bullet), bulleted),
+                        mark("list-bullets", t.green, "Bullets", kind(bulleted, &self.home.bullet), bulleted),
                         "Kinds of Bullets",
                     ))
                     .child(split(
                         Drop::Numbers,
-                        mark("list-numbers-duo", t.green, "Numbering", kind(numbered, &self.home.number), numbered),
+                        mark("list-numbers", t.green, "Numbering", kind(numbered, &self.home.number), numbered),
                         "Kinds of Numbers",
                     ))
                     .child(split(
                         Drop::Levels,
-                        mark(
-                            "tree-structure-duo",
-                            t.green,
-                            "Multilevel List",
-                            kind(levels, &ListKind::Outline(1)),
-                            levels,
-                        ),
+                        mark("tree-structure", t.green, "Multilevel List", kind(levels, &ListKind::Outline(1)), levels),
                         "Kinds of Multilevel Lists",
                     ))
-                    .child(mark("text-outdent-duo", t.green, "Decrease Indent", deeper(false), false))
-                    .child(mark("text-indent-duo", t.green, "Increase Indent", deeper(true), false)),
+                    .child(mark("text-outdent", t.green, "Decrease Indent", deeper(false), false))
+                    .child(mark("text-indent", t.green, "Increase Indent", deeper(true), false)),
             )
             .child(
                 row()
-                    .child(side("text-align-left-duo", "Align Left", Align::Left))
-                    .child(side("text-align-center-duo", "Center", Align::Center))
-                    .child(side("text-align-right-duo", "Align Right", Align::Right))
-                    .child(side("text-align-justify-duo", "Justify", Align::Justify))
+                    .child(side("text-align-left", "Align Left", Align::Left))
+                    .child(side("text-align-center", "Center", Align::Center))
+                    .child(side("text-align-right", "Align Right", Align::Right))
+                    .child(side("text-align-justify", "Justify", Align::Justify))
                     .child(split(
                         Drop::Spacing,
-                        mark("arrows-down-up-duo", t.text, "Line Spacing", Act::Drop(Drop::Spacing), false),
+                        mark("arrows-down-up", t.text, "Line Spacing", Act::Drop(Drop::Spacing), false),
                         "Line and Paragraph Spacing",
                     )),
             );
         let styles = self.gallery(&s, cards);
-        let edit = |image, name, act| small(image, t.violet, name, act, true).h(px(24.0));
+        let edit = |image, name, act| match room >= 990.0 {
+            true => small(image, t.violet, name, act, true).h(px(24.0)).gap(px(7.0)).pl(px(6.0)).pr(px(9.0)),
+            false => bare(image, t.violet, name, act, true).h(px(24.0)),
+        };
         let editing = column()
             .gap(px(1.0))
-            .child(edit("magnifying-glass-duo", "Find", Act::Find))
-            .child(edit("swap-duo", "Replace", Act::Replace))
-            .child(edit("selection-all-duo", "Select All", Act::SelectAll));
+            .child(edit("magnifying-glass", "Find", Act::Find))
+            .child(edit("swap", "Replace", Act::Replace))
+            .child(edit("selection-all", "Select All", Act::SelectAll));
         drop(look);
         drop(s);
-        div()
-            .id("home")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
-            .child(group("Undo", false, undo))
-            .child(group("Clipboard", false, clipboard))
-            .child(group("Font", false, font))
-            .child(group("Paragraph", false, paragraph))
-            .child(group("Styles", false, styles))
-            .child(group("Editing", true, editing))
+        shelf()
+            .child(group("Undo", undo))
+            .child(group("Clipboard", clipboard))
+            .child(group("Font", font))
+            .child(group("Paragraph", paragraph))
+            .child(match cards {
+                0 => group("Styles", styles),
+                // As wide as there is room for, whatever the names in it are.
+                n => group("Styles", styles).flex_1().min_w(px(n as f32 * (CARD + 6.0) + 38.0)),
+            })
+            .child(group("Editing", editing))
             .into_any_element()
     }
 
@@ -402,8 +396,8 @@ impl Shell {
         let t = theme();
         let open = self.menu.as_ref().is_some_and(|m| m.of == Some(Drop::Styles));
         if cards == 0 {
-            let button = big("paint-brush-duo", t.violet, "Styles", Act::Drop(Drop::Styles), true)
-                .when(open, |d| d.bg(t.chosen));
+            let button =
+                big("paint-brush", t.violet, "Styles", Act::Drop(Drop::Styles), true).when(open, |d| d.bg(t.chosen));
             return spotted(button, Drop::Styles, &self.home.spots).into_any_element();
         }
         let all = s.styles();
@@ -415,10 +409,13 @@ impl Shell {
             let (act, more) = (Act::Style(name.clone()), Act::StyleMenu(name));
             let on = now == Some(i);
             press(("style", i), style_name(&all[i].draft.name), act, true)
-                .w(px(84.0))
-                .h(px(72.0))
-                .rounded(px(12.0))
-                .bg(if on { t.chosen } else { t.tile })
+                .flex_1()
+                .min_w(px(CARD))
+                .max_w(px(112.0))
+                .overflow_hidden()
+                .h(px(70.0))
+                .rounded(px(14.0))
+                .bg(if on { t.chosen } else { t.fill })
                 .when(on, |d| d.border_color(t.chosen_edge))
                 .hover(|s| s.bg(t.chosen))
                 .active(|s| s.bg(t.press))
@@ -428,9 +425,15 @@ impl Shell {
                 })
                 .child(card(s, &all[i]))
         });
-        let more = unfolder("All Styles", Drop::Styles, open).w(px(20.0)).h(px(72.0));
-        spotted(div().flex().items_center().gap(px(6.0)).children(shown).child(more), Drop::Styles, &self.home.spots)
-            .into_any_element()
+        let more = unfolder("All Styles", Drop::Styles, open).w(px(20.0)).h(px(70.0));
+        spotted(
+            div().w_full().min_w_0().flex().items_center().gap(px(6.0)).children(shown).child(more),
+            Drop::Styles,
+            &self.home.spots,
+        )
+        .flex_1()
+        .min_w_0()
+        .into_any_element()
     }
 
     /// Opens the list of a button, below it.
@@ -592,10 +595,10 @@ impl Shell {
                 rows.into_iter()
                     .chain([
                         Item::Line,
-                        Item::act("arrow-line-up-duo", t.green, above, up, true),
-                        Item::act("arrow-line-down-duo", t.green, below, down, true),
+                        Item::act("arrow-line-up", t.green, above, up, true),
+                        Item::act("arrow-line-down", t.green, below, down, true),
                         Item::Line,
-                        Item::act("paragraph-duo", t.green, "Line Spacing Options…", Act::Paragraph, true),
+                        Item::act("paragraph", t.green, "Line Spacing Options…", Act::Paragraph, true),
                     ])
                     .collect()
             }
@@ -620,11 +623,11 @@ impl Shell {
                 if !others.is_empty() {
                     items.extend([Item::Head("Other Styles in This Document"), Item::Grid(5, size, 6.0, others)]);
                 }
-                items.extend([Item::Foot, Item::act("plus-circle-duo", t.violet, "New Style…", Act::NewStyle, true)]);
+                items.extend([Item::Foot, Item::act("plus-circle", t.violet, "New Style…", Act::NewStyle, true)]);
                 if let Some(i) = now {
                     items.extend(style_items(&all[i].draft.name));
                 }
-                items.push(Item::act("eraser-duo", t.text, "Clear All Formatting", Act::ClearAll, true));
+                items.push(Item::act("eraser", t.text, "Clear All Formatting", Act::ClearAll, true));
                 items
             }
         }
@@ -633,7 +636,7 @@ impl Shell {
     /// What can be done with a style, at the mouse.
     pub(crate) fn style_menu(&mut self, name: &SharedString, w: &mut Window, cx: &mut Context<Self>) {
         let apply = Item::act(
-            "paint-brush-duo",
+            "paint-brush",
             theme().violet,
             format!("Apply {}", style_name(name)),
             Act::Style(name.clone()),
@@ -674,8 +677,8 @@ fn style_items(name: &str) -> [Item; 2] {
     let (t, shown, name) = (theme(), style_name(name), SharedString::from(name.to_string()));
     let update = format!("Update {shown} to Match Selection");
     [
-        Item::act("arrows-clockwise-duo", t.violet, update, Act::MatchStyle(name.clone()), true),
-        Item::act("pencil-simple-duo", t.violet, format!("Modify {shown}…"), Act::ModifyStyle(name), true),
+        Item::act("arrows-clockwise", t.violet, update, Act::MatchStyle(name.clone()), true),
+        Item::act("pencil-simple", t.violet, format!("Modify {shown}…"), Act::ModifyStyle(name), true),
     ]
 }
 
@@ -697,6 +700,7 @@ fn card_with(c: &StyleChoice, face: Option<SharedString>) -> AnyElement {
     let raised = c.letters.baseline != Baseline::Normal;
     div()
         .size_full()
+        .min_w_0()
         .px(px(9.0))
         .flex()
         .flex_col()
@@ -704,6 +708,7 @@ fn card_with(c: &StyleChoice, face: Option<SharedString>) -> AnyElement {
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .child(dressed(&c.letters, face, if raised { 11.0 } else { size }).child(sample(c))),

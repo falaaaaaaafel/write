@@ -1,7 +1,7 @@
 //! A real window without a screen, and hands to use it with.
 #![allow(dead_code)]
 use gpui::{
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
     TestAppContext, VisualTestContext,
 };
 use std::path::{Path, PathBuf};
@@ -57,6 +57,8 @@ pub fn start_in(folder: Folder, file: Option<PathBuf>, cx: &mut TestAppContext) 
     cx.update(|cx| {
         assets::load_fonts(cx);
         act::bind_keys(cx);
+        // Everything is at its place at once, as for people who asked for less movement.
+        cx.set_reduce_motion(true);
         cx.set_global(State(folder.at("state")));
     });
     let window = cx.update(|cx| open_window(file, cx));
@@ -139,9 +141,13 @@ impl App {
     }
     /// Clicks on something that shows, by its name.
     pub fn tap(&mut self, name: &'static str) {
-        let b = self.cx.debug_bounds(name).unwrap_or_else(|| panic!("there is no “{name}” in the window"));
+        let b = self.place(name);
         self.cx.simulate_click(b.center(), Modifiers::none());
         self.cx.run_until_parked();
+    }
+    /// Where something is that shows, by its name.
+    pub fn place(&mut self, name: &'static str) -> Bounds<Pixels> {
+        self.cx.debug_bounds(name).unwrap_or_else(|| panic!("there is no “{name}” in the window"))
     }
     pub fn shows(&mut self, name: &'static str) -> bool {
         self.cx.debug_bounds(name).is_some()

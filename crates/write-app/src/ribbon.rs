@@ -1,9 +1,9 @@
 //! The tabs of the ribbon and what is on them.
 use crate::{
     act::{Act, After},
-    kit::{big, group, icon, press, strong, toggle},
+    kit::{big, group, icon, press, shelf, strong, toggle},
     spread::Zoom,
-    theme::{raised, theme},
+    theme::theme,
     window::{Shell, Tab},
 };
 use gpui::{AnyElement, App, Context, IntoElement, Role, Window, div, prelude::*, px};
@@ -12,7 +12,6 @@ use write_session::session_name;
 
 impl Shell {
     pub(crate) fn ribbon(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
         let content = match self.tab {
             Tab::File => self.file_tab(),
             Tab::Home => self.home_tab(w, cx),
@@ -26,14 +25,11 @@ impl Shell {
             .id("ribbon")
             .role(Role::Toolbar)
             .flex_none()
-            .mx(px(12.0))
-            .mb(px(10.0))
-            .px(px(4.0))
-            .rounded(px(16.0))
-            .bg(t.surface)
-            .shadow(raised())
+            .px(px(12.0))
+            .pt(px(5.0))
+            .pb(px(13.0))
             .flex()
-            .overflow_hidden()
+            .overflow_x_scroll()
             .child(content)
     }
 
@@ -47,15 +43,15 @@ impl Shell {
             press(("recent", i), format!("Open {}", p.display()), Act::OpenFile(p), true)
                 .w(px(168.0))
                 .h(px(72.0))
-                .rounded(px(12.0))
-                .bg(t.tile)
+                .rounded(px(14.0))
+                .bg(t.fill)
                 .hover(|s| s.bg(t.chosen))
                 .active(|s| s.bg(t.press))
                 .px(px(12.0))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(icon("file-doc-duo", 28.0, t.blue))
+                .child(icon("file-doc", 28.0, t.blue))
                 .child(
                     div()
                         .flex_1()
@@ -64,20 +60,18 @@ impl Shell {
                         .child(div().text_size(px(11.0)).text_color(t.faint).truncate().child(folder)),
                 )
         });
-        div()
-            .flex()
+        shelf()
             .child(group(
                 "Document",
-                none,
                 div()
                     .flex()
                     .gap(px(2.0))
-                    .child(big("file-plus-duo", t.blue, "New", Act::New, true))
-                    .child(big("folder-open-duo", t.amber, "Open", Act::Open, true))
-                    .child(big("floppy-disk-duo", t.green, "Save", Act::Save(After::Stay), true))
-                    .child(big("floppy-disk-back-duo", t.green, "Save As", Act::SaveAs(After::Stay), true)),
+                    .child(big("file-plus", t.blue, "New", Act::New, true))
+                    .child(big("folder-open", t.amber, "Open", Act::Open, true))
+                    .child(big("floppy-disk", t.green, "Save", Act::Save(After::Stay), true))
+                    .child(big("floppy-disk-back", t.green, "Save As", Act::SaveAs(After::Stay), true)),
             ))
-            .when(!none, |d| d.child(group("Recent", true, div().flex().gap(px(6.0)).children(cards))))
+            .when(!none, |d| d.child(group("Recent", div().flex().gap(px(6.0)).children(cards))))
             .into_any_element()
     }
 
@@ -88,35 +82,22 @@ impl Shell {
         let fit = |z: Zoom| zoom.is_some_and(|(now, _)| now == z);
         let whole = zoom.is_some_and(|(_, s)| (s - 1.0).abs() < 0.001);
         let row = |d: gpui::Div| d.flex().gap(px(2.0));
-        row(div())
-            .gap(px(0.0))
-            .child(group(
-                "Show",
-                false,
-                toggle("sidebar-simple-duo", t.blue, "Navigation Pane", Act::ToggleNav, self.show_nav),
-            ))
+        shelf()
+            .child(group("Show", toggle("sidebar-simple", t.blue, "Navigation Pane", Act::ToggleNav, self.show_nav)))
             .child(group(
                 "Zoom",
-                false,
                 row(div())
-                    .child(big("magnifying-glass-minus-duo", t.green, "Zoom Out", Act::ZoomOut, true))
-                    .child(big("magnifying-glass-plus-duo", t.green, "Zoom In", Act::ZoomIn, true))
-                    .child(toggle("file-duo", t.green, "100%", Act::Zoom(Zoom::Free(1.0)), whole)),
+                    .child(big("magnifying-glass-minus", t.green, "Zoom Out", Act::ZoomOut, true))
+                    .child(big("magnifying-glass-plus", t.green, "Zoom In", Act::ZoomIn, true))
+                    .child(toggle("file", t.green, "100%", Act::Zoom(Zoom::Free(1.0)), whole)),
             ))
             .child(group(
                 "Fit",
-                true,
                 row(div())
-                    .child(toggle("file-duo", t.amber, "One Page", Act::Zoom(Zoom::Page), fit(Zoom::Page)))
+                    .child(toggle("file", t.amber, "One Page", Act::Zoom(Zoom::Page), fit(Zoom::Page)))
+                    .child(toggle("squares-four", t.amber, "Multiple Pages", Act::Zoom(Zoom::Many), fit(Zoom::Many)))
                     .child(toggle(
-                        "squares-four-duo",
-                        t.amber,
-                        "Multiple Pages",
-                        Act::Zoom(Zoom::Many),
-                        fit(Zoom::Many),
-                    ))
-                    .child(toggle(
-                        "arrows-horizontal-duo",
+                        "arrows-horizontal",
                         t.amber,
                         "Page Width",
                         Act::Zoom(Zoom::Width),

@@ -2,7 +2,8 @@
 use crate::{
     act::{Act, Do, Drop, key_name},
     field::Field,
-    kit::{boxed, button, icon, strong},
+    kit::{button, framed, icon, strong},
+    motion::{From, appear, dim},
     theme::{floating, theme},
 };
 use gpui::{
@@ -102,6 +103,7 @@ impl Question {
         let buttons = self.answers.iter().enumerate().map(|(i, (name, act, weight))| {
             let act = act.clone();
             button(name, *weight == Weight::Main)
+                .flex_1()
                 .track_focus(self.ring.part(i))
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
         });
@@ -112,26 +114,24 @@ impl Question {
             .aria_description(self.text.clone())
             .track_focus(&self.ring.whole)
             .key_context("List")
-            .w(px(440.0))
-            .p(px(22.0))
-            .rounded(px(18.0))
-            .bg(t.surface)
+            .w(px(400.0))
+            .p(px(20.0))
+            .rounded(px(28.0))
+            .bg(t.sheet)
             .shadow(floating())
             .flex()
             .flex_col()
             .gap(px(8.0))
+            .text_center()
             .child(strong(div()).text_size(px(16.0)).line_height(px(22.0)).child(self.title.clone()))
             .child(div().text_color(t.quiet).child(self.text.clone()))
-            .child(div().pt(px(12.0)).flex().justify_end().gap(px(8.0)).children(buttons));
-        veil.absolute()
-            .inset_0()
-            .occlude()
-            .bg(t.shade.opacity(0.28))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(card)
-            .into_any_element()
+            .child(div().pt(px(12.0)).flex().gap(px(8.0)).children(buttons));
+        let shade = veil.absolute().inset_0().occlude().flex().items_center().justify_center().child(appear(
+            "question",
+            From::Below,
+            card,
+        ));
+        dim(shade).into_any_element()
     }
 }
 
@@ -280,10 +280,10 @@ impl Menu {
                         .role(Role::MenuItem)
                         .aria_label(name.clone())
                         .debug_selector(|| name.to_string())
-                        .h(px(32.0))
+                        .h(px(34.0))
                         .flex_none()
-                        .px(px(10.0))
-                        .rounded(px(8.0))
+                        .px(px(11.0))
+                        .rounded(px(13.0))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -302,11 +302,12 @@ impl Menu {
                         .into_any_element()
                 }
                 Item::Row(p) => choice(p, focus())
-                    .min_h(px(32.0))
+                    .min_h(px(34.0))
                     .flex_none()
-                    .pl(px(8.0))
+                    .pl(px(9.0))
                     .pr(px(14.0))
-                    .rounded(px(8.0))
+                    .rounded(px(13.0))
+                    .when(p.on, |d| d.bg(t.chosen))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -320,7 +321,7 @@ impl Menu {
                         choice(p, focus())
                             .w(px(*wide))
                             .h(px(*high))
-                            .rounded(px(if *high > 40.0 { 10.0 } else { 6.0 }))
+                            .rounded(px(if *high > 40.0 { 13.0 } else { 8.0 }))
                             .border_1()
                             .border_color(if p.on { t.chosen_edge } else { gpui::transparent_black() })
                             .when(p.on, |d| d.bg(t.chosen))
@@ -348,7 +349,7 @@ impl Menu {
                     .px(px(10.0))
                     .py(px(4.0))
                     .child(div().text_color(t.quiet).child(*before))
-                    .child(boxed(focus().is_focused(w)).w(px(110.0)).child(f.clone()))
+                    .child(framed(focus().is_focused(w)).w(px(110.0)).child(f.clone()))
                     .into_any_element(),
             })
             .collect();
@@ -362,10 +363,10 @@ impl Menu {
             .occlude()
             .min_w(px(220.0))
             .max_h((w.viewport_size().height - px(40.0)).min(px(600.0)))
-            .p(px(6.0))
+            .p(px(7.0))
             .flex()
             .flex_col()
-            .rounded(px(14.0))
+            .rounded(px(20.0))
             .bg(t.surface)
             .shadow(floating())
             .on_mouse_down_out(close)
@@ -381,7 +382,7 @@ impl Menu {
             )
             .children(foot);
         let place = anchored().position(self.at).snap_to_window_with_margin(px(8.0));
-        deferred(place.child(list)).with_priority(2).into_any_element()
+        deferred(place.child(appear("menu", From::Above, list))).with_priority(2).into_any_element()
     }
 }
 

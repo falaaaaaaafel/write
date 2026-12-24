@@ -3,7 +3,7 @@ use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
     dialog::{Deed, Form},
-    kit::{check, icon, labelled},
+    kit::{card, icon, labelled, line, pair, segments, switch_line},
     theme::theme,
 };
 use gpui::{
@@ -308,44 +308,39 @@ impl PageForm {
 
     // --- Drawing --------------------------------------------------------------------------------
 
-    fn flag(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn flag(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let (name, meaning) = FLAGS[i];
-        let tick = check(name, Some(self.flags[i])).tab_index(0).on_click(cx.listener(move |f, _, _, cx| {
-            f.flags[i] = !f.flags[i];
-            cx.notify();
-        }));
-        let told = div().pl(px(25.0)).text_color(theme().quiet).child(meaning);
-        div().flex().flex_col().items_start().child(tick).child(told)
+        switch_line(name, meaning, Some(self.flags[i]))
+            .on_click(cx.listener(move |f, _, _, cx| {
+                f.flags[i] = !f.flags[i];
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
-    fn way(&self, name: &'static str, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = theme();
-        let on = self.wide == wide;
-        let size = if wide { (842.0, 595.0) } else { (595.0, 842.0) };
-        let margins = Edges { top: 90.0, bottom: 90.0, left: 80.0, right: 80.0 };
-        div()
-            .id(name)
-            .role(Role::RadioButton)
-            .aria_label(name)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .debug_selector(|| name.to_string())
-            .tab_index(0)
-            .flex_1()
-            .h(px(64.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(10.0))
-            .rounded(px(10.0))
-            .bg(if on { t.chosen } else { t.tile })
-            .border_1()
-            .border_color(if on { t.chosen_edge } else { gpui::transparent_black() })
-            .focus_visible(|s| s.border_color(t.accent))
-            .hover(|s| s.bg(t.chosen))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(cx.listener(move |f, _, _, cx| f.turn(wide, cx)))
-            .child(Sheet { size, margins, gutter: 0.0, number: None }.picture(44.0, 44.0))
-            .child(name)
+    fn ways(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let margins = Edges { top: 120.0, bottom: 120.0, left: 110.0, right: 110.0 };
+        let way = |(name, wide): (&'static str, bool)| {
+            let size = if wide { (842.0, 595.0) } else { (595.0, 842.0) };
+            div()
+                .id(name)
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_toggled(if self.wide == wide { Toggled::True } else { Toggled::False })
+                .debug_selector(|| name.to_string())
+                .tab_index(0)
+                .h(px(28.0))
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |f, _, _, cx| f.turn(wide, cx)))
+                .child(Sheet { size, margins, gutter: 0.0, number: None }.picture(18.0, 18.0))
+                .child(name)
+        };
+        let parts = [("Portrait", false), ("Landscape", true)].map(way).into();
+        segments("orientation", Some(usize::from(self.wide)), parts, w, cx).role(Role::RadioGroup)
     }
 
     /// The page as it will be, or two of them that face each other.
@@ -368,8 +363,8 @@ impl PageForm {
             .aria_label("Preview of the page")
             .h(px(262.0))
             .flex_none()
-            .rounded(px(12.0))
-            .bg(t.back)
+            .rounded(px(16.0))
+            .bg(t.fill)
             .flex()
             .items_center()
             .justify_center()
@@ -380,37 +375,49 @@ impl PageForm {
 }
 
 impl Render for PageForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pair = || div().flex().gap(px(12.0));
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let column = || div().flex().flex_col().gap(px(14.0));
-        let two = |a: AnyElement, b: AnyElement| pair().child(a).child(b);
-        let named = |name, a: &Entity<Amount>| labelled(name, a.clone()).into_any_element();
+        let amount = |name, a: &Entity<Amount>| line(name, div().w(px(104.0)).flex_none().child(a.clone()));
         let [top, bottom, left, right] = &self.margins;
         let sides = if self.flags[2] { ["Inside", "Outside"] } else { ["Left", "Right"] };
-        let boxes = match self.tab {
-            0 => column()
-                .child(two(named("Top", top), named("Bottom", bottom)))
-                .child(two(named(sides[0], left), named(sides[1], right)))
-                .child(two(named("Gutter, for the binding", &self.gutter), div().flex_1().into_any_element()))
-                .child(labelled(
-                    "Orientation",
-                    pair().child(self.way("Portrait", false, cx)).child(self.way("Landscape", true, cx)),
-                ))
-                .child(self.flag(2, cx)),
-            1 => column()
-                .child(labelled("Paper size", self.paper.clone()))
-                .child(two(named("Width", &self.size[0]), named("Height", &self.size[1]))),
-            _ => column()
-                .child(two(named("Header from top", &self.from[0]), named("Footer from bottom", &self.from[1])))
-                .child(self.flag(0, cx))
-                .child(self.flag(1, cx)),
+        let cards = match self.tab {
+            0 => vec![
+                card(
+                    None,
+                    vec![
+                        pair(amount("Top", top), amount("Bottom", bottom)).into_any_element(),
+                        pair(amount(sides[0], left), amount(sides[1], right)).into_any_element(),
+                        amount("Gutter, for the binding", &self.gutter).into_any_element(),
+                    ],
+                ),
+                card(None, vec![line("Orientation", self.ways(w, cx)).into_any_element()]),
+                card(None, vec![self.flag(2, cx)]),
+            ],
+            1 => vec![card(
+                None,
+                vec![
+                    line("Paper size", div().w(px(180.0)).child(self.paper.clone())).into_any_element(),
+                    amount("Width", &self.size[0]).into_any_element(),
+                    amount("Height", &self.size[1]).into_any_element(),
+                ],
+            )],
+            _ => vec![
+                card(
+                    Some("Distance from the edge of the page"),
+                    vec![
+                        amount("Header from top", &self.from[0]).into_any_element(),
+                        amount("Footer from bottom", &self.from[1]).into_any_element(),
+                    ],
+                ),
+                card(Some("Headers and footers"), vec![self.flag(0, cx), self.flag(1, cx)]),
+            ],
         };
         let reach = self.reach.clone().map(|r| labelled("Apply to", r).flex_none());
         div()
             .h_full()
             .flex()
-            .gap(px(20.0))
-            .child(div().flex_1().min_w_0().child(boxes))
+            .gap(px(16.0))
+            .child(column().flex_1().min_w_0().children(cards))
             .child(column().w(px(184.0)).flex_none().child(self.preview(cx)).children(reach))
     }
 }
@@ -429,7 +436,7 @@ impl Form for Entity<PageForm> {
         self.clone().into()
     }
     fn size(&self) -> (f32, Option<f32>) {
-        (580.0, Some(372.0))
+        (640.0, Some(328.0))
     }
     fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
         let (whole, changes) = self.read(cx).changes(cx)?;
@@ -498,23 +505,22 @@ impl NumberForm {
 impl Render for NumberForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let starts = &*self.from.read(cx).value(cx) == STARTS;
-        let first = if starts { labelled("First number", self.start.clone()) } else { div().flex_1() };
         let hint = if self.first { "Pages count from the start of the document." } else { "This is for one section." };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(div().flex().gap(px(12.0)).child(labelled("Number format", self.look.clone())).child(first))
-            .child(div().flex().child(labelled("Page numbering", self.from.clone())))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_color(theme().quiet)
-                    .child(icon("hash-duo", 16.0, theme().rose))
-                    .child(hint),
-            )
+        let choice = |name, c: &Entity<Combo>| line(name, div().w(px(210.0)).child(c.clone())).into_any_element();
+        let mut lines = vec![choice("Number format", &self.look), choice("Page numbering", &self.from)];
+        if starts {
+            lines.push(line("First number", div().w(px(104.0)).child(self.start.clone())).into_any_element());
+        }
+        div().flex().flex_col().gap(px(8.0)).child(card(None, lines)).child(
+            div()
+                .px(px(14.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_color(theme().quiet)
+                .child(icon("hash", 16.0, theme().rose))
+                .child(hint),
+        )
     }
 }
 

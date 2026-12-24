@@ -7,20 +7,21 @@ use crate::{
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
     home::{Home, style_name},
-    kit::{Hushed, bare, icon, press, strong, zoom_slider},
+    kit::{FONT, Hushed, bare, icon, island, press, segments, strong, tile, tiny, zoom_slider},
+    motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
     page_form::{NumberForm, PageForm},
     pages::Boxes,
     picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
     spread::{LEAST, MOST},
-    theme::{raised, theme},
+    theme::{between, ground, theme},
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity, FocusHandle, Focusable,
-    HitboxBehavior, Hsla, MouseButton, Pixels, Point, Render, ResizeEdge, Role, SharedString, Size, Stateful,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, canvas,
-    div, point, prelude::*, px, size,
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity,
+    FocusHandle, Focusable, HitboxBehavior, Hsla, MouseButton, Pixels, Point, Render, ResizeEdge, Role, SharedString,
+    Size, Stateful, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle,
+    WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use std::path::PathBuf;
 use write_session::{Session, recent::Recent};
@@ -66,6 +67,8 @@ pub struct Shell {
     pub(crate) question: Option<Question>,
     pub(crate) menu: Option<Menu>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
+    /// The colours that the ground of the window had and has, and how often it changed.
+    section: (usize, usize, usize),
     pub(crate) home: Home,
     pub(crate) boxes: Boxes,
     pub(crate) finder: Option<Entity<Finder>>,
@@ -124,6 +127,7 @@ impl Shell {
             question: None,
             menu: None,
             dialog: None,
+            section: (0, 0, 0),
             saving: None,
             next: None,
             safe: false,
@@ -328,10 +332,10 @@ impl Shell {
                     (s.any_selected(), s.numbers(), picture_menu(&s))
                 };
                 let mut items = vec![
-                    Item::act("scissors-duo", t.blue, "Cut", Act::Cut, some),
-                    Item::act("copy-duo", t.blue, "Copy", Act::Copy, some),
-                    Item::act("clipboard-duo", t.blue, "Paste", Act::Paste, true),
-                    Item::act("clipboard-text-duo", t.blue, "Paste Text Only", Act::PasteText, true),
+                    Item::act("scissors", t.blue, "Cut", Act::Cut, some),
+                    Item::act("copy", t.blue, "Copy", Act::Copy, some),
+                    Item::act("clipboard", t.blue, "Paste", Act::Paste, true),
+                    Item::act("clipboard-text", t.blue, "Paste Text Only", Act::PasteText, true),
                     Item::Line,
                 ];
                 if !picture.is_empty() {
@@ -339,17 +343,16 @@ impl Shell {
                     self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
                     return cx.notify();
                 }
-                items
-                    .extend([Item::act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true), Item::Line]);
+                items.extend([Item::act("selection-all", t.violet, "Select All", Act::SelectAll, true), Item::Line]);
                 if let Some(n) = numbers {
                     let act = |image, name, act, on| Item::act(image, t.green, name, act, on);
                     items.extend([
-                        act("list-numbers-duo", "Restart at 1", Act::RestartNumbers, true),
-                        act("arrow-line-down-duo", "Continue Numbering", Act::ContinueNumbers, n.can_continue),
-                        act("numpad-duo", "Set Numbering Value…", Act::NumberValue, true),
+                        act("list-numbers", "Restart at 1", Act::RestartNumbers, true),
+                        act("arrow-line-down", "Continue Numbering", Act::ContinueNumbers, n.can_continue),
+                        act("numpad", "Set Numbering Value…", Act::NumberValue, true),
                     ]);
                 }
-                items.push(Item::act("paragraph-duo", t.green, "Paragraph…", Act::Paragraph, true));
+                items.push(Item::act("paragraph", t.green, "Paragraph…", Act::Paragraph, true));
                 self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
             }
         }
@@ -382,7 +385,7 @@ impl Shell {
         }
     }
 
-    fn title_bar(&self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         let own = matches!(w.window_decorations(), Decorations::Client { .. });
         let tab = |tab: Tab, name: &'static str, cx: &mut Context<Self>| {
@@ -394,18 +397,10 @@ impl Shell {
                 .aria_selected(on)
                 .debug_selector(|| format!("{name} tab"))
                 .track_focus(&self.tabs[tab as usize].clone().tab_stop(true))
-                .px(px(12.0))
-                .py(px(7.0))
-                .rounded(px(9.0))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.border_color(t.accent))
-                .when(on, |d| {
-                    d.bg(t.surface).text_color(t.accent).font_weight(gpui::FontWeight::SEMIBOLD).shadow(vec![
-                        gpui::BoxShadow::new(px(0.0), px(1.0), t.shade.opacity(0.16)).blur_radius(px(3.0)),
-                    ])
-                })
-                .when(!on, |d| d.text_color(t.quiet).hover(|s| s.bg(t.surface.opacity(0.6))))
+                .px(px(18.0))
+                .py(px(6.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .when(!on, |d| d.hover(|s| s.bg(t.hover)))
                 .on_mouse_down(MouseButton::Left, |_, w, cx| {
                     w.prevent_default();
                     cx.stop_propagation();
@@ -421,11 +416,12 @@ impl Shell {
                 .id(name)
                 .role(Role::Button)
                 .aria_label(name)
-                .size(px(32.0))
+                .size(px(30.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(9.0))
+                .rounded_full()
+                .bg(t.fill)
                 .hover(move |s| s.bg(if close { t.danger } else { t.press }))
                 .group(name)
                 .on_mouse_down(MouseButton::Left, |_, w, cx| {
@@ -452,12 +448,17 @@ impl Shell {
             (.., true) => Some("Saved"),
             _ => None,
         };
+        let save = Act::Save(After::Stay);
+        let there: Vec<_> = TABS.into_iter().filter(|(t, _)| self.offers(*t)).collect();
+        let on = there.iter().position(|(t, _)| *t == self.tab);
+        let parts = there.into_iter().map(|(t, name)| tab(t, name, cx)).collect();
+        let tabs = segments("tabs", on, parts, w, cx).role(Role::TabList);
         div()
             .id("title-bar")
             .relative()
             .flex()
             .items_center()
-            .h(px(52.0))
+            .h(px(51.0))
             .flex_none()
             .px(px(12.0))
             .gap(px(14.0))
@@ -468,31 +469,26 @@ impl Shell {
                 },
             )
             .child(
-                div().size(px(34.0)).rounded(px(10.0)).bg(t.accent).flex().items_center().justify_center().child(icon(
-                    "file-text-fill",
-                    20.0,
-                    t.on_accent,
-                )),
-            )
-            .child(bare("floppy-disk-duo", t.blue, "Save", Act::Save(After::Stay), self.desk.is_some()))
-            .child(
                 div()
-                    .id("tabs")
-                    .role(Role::TabList)
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .gap(px(2.0))
-                    .children(TABS.iter().filter(|(t, _)| self.offers(*t)).map(|(t, name)| tab(*t, name, cx))),
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(tile("file-text", t.blue, 34.0).rounded_full())
+                    .child(island(18.0).child(bare("floppy-disk", t.blue, "Save", save, self.desk.is_some()))),
             )
+            .child(tabs)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .justify_center()
+                    .justify_end()
                     .items_baseline()
                     .gap(px(8.0))
                     .child(strong(div()).min_w_0().truncate().child(name))
-                    .children(state.map(|s| div().flex_none().text_size(px(12.0)).text_color(t.faint).child(s))),
+                    .children(state.map(|s| div().flex_none().text_size(px(12.0)).text_color(t.quiet).child(s))),
             )
             .when(own, |d| {
                 let max = if w.is_maximized() { ("Restore", "copy-simple") } else { ("Maximize", "square") };
@@ -509,7 +505,7 @@ impl Shell {
 
     /// Something to know, in a strip above the pages.
     fn strip(id: &'static str, image: &'static str, tone: Hsla, text: SharedString) -> Stateful<Div> {
-        div()
+        island(22.0)
             .id(id)
             .role(Role::Alert)
             .aria_label(text.clone())
@@ -518,9 +514,6 @@ impl Shell {
             .mb(px(10.0))
             .p(px(6.0))
             .pl(px(14.0))
-            .rounded(px(12.0))
-            .bg(theme().surface)
-            .shadow(raised())
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -531,7 +524,7 @@ impl Shell {
     fn banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme();
         let problem = self.problem.clone().map(|text| {
-            Self::strip("problem", "warning-circle-duo", t.danger, text).child(
+            Self::strip("problem", "warning-circle", t.danger, text).child(
                 div()
                     .id("dismiss")
                     .role(Role::Button)
@@ -541,10 +534,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(8.0))
+                    .rounded_full()
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.border_color(t.accent))
+                    .focus_visible(|s| s.border_color(t.chosen_edge))
                     .hover(|s| s.bg(t.hover))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(|me, _, _, cx| {
@@ -557,52 +550,94 @@ impl Shell {
         let lost = lost(cx).map(|l| {
             let text = format!("“{}” was not saved when Write stopped {}.", l.name, ago(l.time));
             let button = |name, act| {
-                press(name, name, act, true).px(px(12.0)).py(px(6.0)).rounded(px(8.0)).child(strong(div()).child(name))
+                press(name, name, act, true).px(px(14.0)).py(px(6.0)).rounded_full().child(strong(div()).child(name))
             };
-            Self::strip("lost", "first-aid-kit-duo", t.green, text.into())
+            Self::strip("lost", "first-aid-kit", t.green, text.into())
                 .child(button("Discard", Act::Discard).hover(|s| s.bg(t.hover)))
                 .child(button("Recover", Act::Recover).bg(t.chosen).text_color(t.accent).hover(|s| s.bg(t.press)))
         });
         lost.into_iter().chain(problem).map(|d| d.into_any_element()).collect()
     }
 
-    fn status(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
-        let bar = div()
+    /// Where the user is in the document, on an island that floats over the foot of the pages.
+    fn status(&self, desk: &Entity<Desk>, cx: &App) -> Stateful<Div> {
+        let d = desk.read(cx);
+        let s = d.session().borrow();
+        let (page, layout) = (d.current(), s.layout());
+        let mut texts = vec![format!("Page {} of {}", page + 1, layout.pages.len())];
+        if layout.sections.len() > 1
+            && let Some(p) = layout.pages.get(page)
+        {
+            texts.push(format!("Section {} of {}", p.section + 1, layout.sections.len()));
+        }
+        let (words, chosen) = (s.words(), s.words_selected());
+        let of = if chosen > 0 { format!("{} of ", thousands(chosen)) } else { String::new() };
+        texts.push(format!("{of}{} {}", thousands(words), if words == 1 { "word" } else { "words" }));
+        island(17.0)
             .id("status")
+            .debug_selector(|| "Status".into())
             .role(Role::Status)
-            .flex_none()
-            .h(px(30.0))
+            .aria_label(texts.join(", "))
             .px(px(16.0))
+            .gap(px(18.0))
+            .children(texts.into_iter().map(|t| div().whitespace_nowrap().child(t)))
+    }
+
+    /// The zoom, across from it.
+    fn zoom(&self, desk: &Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let scale = desk.read(cx).scale();
+        island(17.0)
+            .px(px(5.0))
+            .gap(px(2.0))
+            .child(tiny("minus", "Smaller", Act::ZoomOut, true).size(px(26.0)))
+            .child(zoom_slider(scale, LEAST, MOST, window, cx))
+            .child(tiny("plus", "Larger", Act::ZoomIn, true).size(px(26.0)))
+            .child(div().w(px(42.0)).pr(px(6.0)).text_right().child(format!("{:.0}%", scale * 100.0)))
+    }
+
+    /// The strip over the foot of the pages. Only what lies on it takes the mouse.
+    fn foot(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (desk, _) = self.desk.clone()?;
+        let (status, zoom) = (self.status(&desk, cx), self.zoom(&desk, window, cx));
+        let on = |d: Div| d.h(px(34.0)).flex().items_center().occlude();
+        let row = div()
+            .absolute()
+            .left(px(12.0))
+            .right(px(16.0))
+            .bottom(px(12.0))
             .flex()
-            .items_center()
-            .gap(px(20.0))
+            .justify_between()
             .text_size(px(12.0))
-            .text_color(t.quiet);
-        let Some((desk, _)) = &self.desk else { return bar };
-        let (scale, texts) = {
-            let d = desk.read(cx);
+            .text_color(theme().quiet)
+            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
+        Some(row.child(status.h(px(34.0)).flex().items_center().occlude()).child(on(zoom)))
+    }
+
+    /// Which of the colours for sections the window has now.
+    pub fn tint(&self, cx: &App) -> usize {
+        self.desk.as_ref().map_or(0, |(d, _)| {
+            let d = d.read(cx);
             let s = d.session().borrow();
-            let (page, layout) = (d.current(), s.layout());
-            let mut texts = vec![format!("Page {} of {}", page + 1, layout.pages.len())];
-            if layout.sections.len() > 1
-                && let Some(p) = layout.pages.get(page)
-            {
-                texts.push(format!("Section {} of {}", p.section + 1, layout.sections.len()));
-            }
-            let (words, chosen) = (s.words(), s.words_selected());
-            let of = if chosen > 0 { format!("{} of ", thousands(chosen)) } else { String::new() };
-            texts.push(format!("{of}{} {}", thousands(words), if words == 1 { "word" } else { "words" }));
-            (d.scale(), texts)
-        };
-        bar.children(texts.into_iter().map(|t| div().child(t))).child(div().flex_1()).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(zoom_slider(scale, LEAST, MOST, window, cx))
-                .child(div().w(px(38.0)).text_right().child(format!("{:.0}%", scale * 100.0))),
-        )
+            let layout = s.layout();
+            let several = layout.sections.len() > 1;
+            layout.pages.get(d.current()).filter(|_| several).map_or(0, |p| p.section % 3)
+        })
+    }
+
+    /// The colour of the section that is being written, behind everything.
+    fn ground(&mut self, window: &Window, cx: &App) -> AnyElement {
+        let now = self.tint(cx);
+        if now != self.section.1 {
+            self.section = (self.section.1, now, self.section.2 + 1);
+        }
+        let (from, to, turn) = self.section;
+        let [from, to] = [from, to].map(|i| theme().tints[i].ground);
+        let slowly = Animation::new(GROUND).with_easing(ease_out);
+        rounded(div().id("ground"), window)
+            .absolute()
+            .inset_0()
+            .with_animation(("section", turn), slowly, move |d, part| d.bg(ground(between(from, to, part))))
+            .into_any_element()
     }
 }
 
@@ -633,39 +668,41 @@ impl Render for Shell {
         let fill = |v: gpui::StyleRefinement| v.size_full();
         let (desk, nav) = self.desk.clone().unzip();
         let finder = self.finder.clone().filter(|f| f.read(cx).shown());
-        let panel = finder.map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(f));
+        let panel = finder
+            .map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(appear("find", From::Above, div().child(f))));
+        let foot = self.foot(window, cx);
         let work = div()
             .flex_1()
             .min_h_0()
             .flex()
             .when_some(nav.filter(|_| self.show_nav), |d, nav| {
                 d.child(
-                    div()
+                    island(22.0)
                         .flex_none()
                         .w(px(nav::WIDTH))
                         .ml(px(12.0))
-                        .rounded(px(16.0))
-                        .bg(t.surface)
-                        .shadow(raised())
+                        .mb(px(12.0))
                         .overflow_hidden()
                         .child(nav.cached(fill(gpui::StyleRefinement::default()))),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().relative().children(desk).children(panel).when_some(
-                self.opening.clone(),
-                |d, name| {
-                    d.child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(14.0))
-                            .text_color(t.quiet)
-                            .child(format!("Opening {name}…")),
-                    )
-                },
-            ));
+            .child(
+                div().flex_1().min_w_0().h_full().relative().children(desk).children(foot).children(panel).when_some(
+                    self.opening.clone(),
+                    |d, name| {
+                        d.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(14.0))
+                                .text_color(t.quiet)
+                                .child(format!("Opening {name}…")),
+                        )
+                    },
+                ),
+            );
         // The menu is gone before the desk hears of the same press, which may open another.
         let close = cx.listener(|me, e: &gpui::MouseDownEvent, w, cx| {
             // The button of a list closes it on its own.
@@ -677,15 +714,15 @@ impl Render for Shell {
         });
         let menu = self.menu.as_ref().map(|m| m.show(window, close));
         let dialog = self.dialog.as_ref().map(|(d, _)| {
-            rounded(div().id("shade"), window)
+            let shade = rounded(div().id("shade"), window)
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(t.shade.opacity(0.16))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(d.clone())
+                .child(appear("sheet", From::Below, div().child(d.clone())));
+            dim(shade)
         });
         let inside = div()
             .id("write")
@@ -696,17 +733,17 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .font_family("Figtree")
+            .font_family(FONT)
             .text_size(px(13.0))
             .line_height(px(18.0))
             .text_color(t.text)
             .bg(t.back)
             .cursor(CursorStyle::Arrow)
+            .child(self.ground(window, cx))
             .child(self.title_bar(window, cx))
             .child(self.ribbon(window, cx))
             .children(self.banners(cx))
             .child(work)
-            .child(self.status(window, cx))
             .children(menu)
             .children(dialog)
             .children(self.question.as_ref().map(|q| q.show(rounded(div().id("veil"), window))));
@@ -717,7 +754,7 @@ impl Render for Shell {
 // --- The frame that Write draws itself when the desktop leaves that to it -----------------------
 
 const SHADOW: Pixels = px(12.0);
-const ROUND: Pixels = px(14.0);
+const ROUND: Pixels = px(18.0);
 
 /// Gives something as large as the window the corners that the window has.
 fn rounded(d: Stateful<Div>, window: &Window) -> Stateful<Div> {

@@ -235,7 +235,7 @@ impl Render for Amount {
                 .child(icon(if up { "caret-up" } else { "caret-down" }, 9.0, t.quiet))
         };
         boxed(self.focus_handle(cx).is_focused(w))
-            .pr(px(3.0))
+            .pr(px(6.0))
             .child(self.field.clone())
             .child(div().flex_none().flex().flex_col().child(arrow(true, cx)).child(arrow(false, cx)))
     }

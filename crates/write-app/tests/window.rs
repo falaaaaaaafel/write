@@ -225,6 +225,25 @@ fn what_is_typed_stays_in_sight(cx: &mut TestAppContext) {
         assert!(y > px(150.0) && y < height - px(30.0), "{y:?}");
     }
     assert!(app.view().0 > 0);
+    // Not even behind what floats over the foot of the pages.
+    let (caret, foot) = (app.desk(|d| d.caret_bounds().unwrap()), app.place("Status"));
+    assert!(caret.bottom() <= foot.top(), "{caret:?} is behind {foot:?}");
+}
+
+/// The window takes the colour of the section that is written in.
+#[gpui::test]
+fn the_ground_follows_the_section(cx: &mut TestAppContext) {
+    let mut app = start(Some(sample()), cx);
+    let tint = |app: &mut App| app.shell.read_with(&app.cx, |s, cx| s.tint(cx)).unwrap();
+    assert_eq!(tint(&mut app), 0);
+    // The second section begins on the third page.
+    app.keys("ctrl-pagedown ctrl-pagedown");
+    assert_eq!((app.view().0, tint(&mut app)), (2, 1));
+    app.keys("ctrl-home");
+    assert_eq!(tint(&mut app), 0);
+    // A document with one section has the first colour.
+    let mut app = start(None, &mut app.cx);
+    assert_eq!(tint(&mut app), 0);
 }
 
 #[gpui::test]

@@ -14,7 +14,8 @@ tanpa kehilangan isi.
 | Style | Galeri style, menerapkan, mengubah, dan membuat style |
 | Gambar dan tabel | Gambar sebaris dan mengambang dasar; tabel dengan garis, arsiran, lebar kolom, gabung sel |
 | Halaman | Ukuran, orientasi, margin, page break, header, footer, nomor halaman |
-| Tampilan | Ribbon gaya B, panel miniatur halaman, zoom, lapisan struktur |
+| Tampilan | Ribbon, panel miniatur halaman, zoom, lapisan struktur |
+| Tanpa mouse | Navigasi ribbon dengan tombol Alt, dan isi halaman untuk pembaca layar |
 
 Section, kolom, catatan kaki, dan daftar isi yang sudah ada di dalam file **ditampilkan dan
 disimpan utuh**, tetapi baru bisa dibuat dan diatur di gelombang 2.
@@ -32,7 +33,7 @@ gambar dan tabel saat salah satunya terpilih.
 
 ## Tahap
 
-Setiap tahap berakhir dengan uji otomatis yang lolos, commit di `main`, dan tangkapan layar
+Uji ditulis lebih dulu. Setiap tahap berakhir dengan uji otomatis yang lolos, pemeriksaan kode dan tampilan, commit di `main`, dan tangkapan layar
 (kecuali tahap 1).
 
 1. **Fondasi.** Kerangka proyek, CI, dan uji Loro pada dokumen ratusan halaman. Jika Loro terlalu
@@ -40,7 +41,8 @@ Setiap tahap berakhir dengan uji otomatis yang lolos, commit di `main`, dan tang
 2. **Buka dan tampilkan.** `.docx` dibaca, ditata per halaman, dan tampil di jendela dengan ribbon.
 3. **Mengetik dan menyimpan.** Kursor, seleksi, IME, undo, salin-tempel, simpan tanpa kehilangan.
 4. **Format.** Huruf, paragraf, style, daftar, cari dan ganti.
-5. **Gambar, tabel, dan halaman.**
+5. **Gambar, tabel, dan halaman.** Di antaranya: tampilan bernuansa iOS, pemeriksaan besar atas kode
+   dan antarmuka, navigasi Alt, dan pembaca layar.
 6. **Lapisan struktur dan PDF.**
 7. **Ukur dan kemas.** Skor kecocokan dihitung, lalu paket untuk Linux dibuat.
 

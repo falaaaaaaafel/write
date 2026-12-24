@@ -4,6 +4,7 @@ use crate::{
     amount::Confirmed,
     field::{Field, Typed},
     kit::{boxed, icon},
+    motion::{From, appear},
     theme::{floating, theme},
 };
 use gpui::{
@@ -202,7 +203,7 @@ impl Combo {
                     .w_full()
                     .h(px(ROW))
                     .px(px(10.0))
-                    .rounded(px(8.0))
+                    .rounded(px(11.0))
                     .flex()
                     .items_center()
                     .whitespace_nowrap()
@@ -231,8 +232,8 @@ impl Combo {
             .role(Role::ListBox)
             .occlude()
             .min_w(px(wide))
-            .p(px(6.0))
-            .rounded(px(14.0))
+            .p(px(7.0))
+            .rounded(px(20.0))
             .bg(t.surface)
             .shadow(floating())
             .on_mouse_down_out(cx.listener(|c, _, _, cx| {
@@ -241,7 +242,12 @@ impl Combo {
             }))
             .child(list);
         let place = anchored().snap_to_window_with_margin(px(8.0));
-        div().absolute().left_0().right_0().top(px(34.0)).child(deferred(place.child(card)).with_priority(3))
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(34.0))
+            .child(deferred(place.child(appear("list", From::Above, card))).with_priority(3))
     }
 }
 
@@ -251,7 +257,7 @@ impl Render for Combo {
         let open = self.open.is_some();
         boxed(self.focus_handle(cx).is_focused(w))
             .relative()
-            .pr(px(2.0))
+            .pr(px(4.0))
             .on_action(cx.listener(|c, Do(act): &Do, _, cx| {
                 // Escape first closes the list, and only then what the box is in.
                 if *act == Act::Escape && c.open.is_some() {
@@ -282,7 +288,7 @@ impl Render for Combo {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.0))
+                    .rounded_full()
                     .hover(|s| s.bg(t.hover))
                     .on_mouse_down(
                         MouseButton::Left,

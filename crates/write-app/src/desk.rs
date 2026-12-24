@@ -9,7 +9,7 @@ use crate::{
     pages::margin_name,
     paint::{Painter, View, stroke},
     pictures::Pictures,
-    spread::{LEAST, MOST, Spread, Zoom},
+    spread::{FOOT, LEAST, MOST, Spread, Zoom},
     theme::{paper, theme},
 };
 use gpui::{
@@ -371,12 +371,13 @@ impl Desk {
     /// Scrolls no further than needed to show the caret or the selected picture.
     fn follow(&mut self) {
         let Some((_, r)) = self.focus_at() else { return };
+        // What floats over the foot of the desk hides that much of it.
         let near = |at: f32, from: f32, to: f32, room: f32, edge: f32, cover: f32| {
             let edge = edge.min((room - cover - (to - from)).max(0.0) / 2.0);
             at.max(to + edge - room).min(from - edge - cover)
         };
         self.scroll.0 = near(self.scroll.0, r.x, r.right(), self.room.0, EDGE.0, 0.0);
-        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1, EDGE.1, self.cover);
+        self.scroll.1 = near(self.scroll.1, r.y, r.bottom(), self.room.1 - FOOT, EDGE.1, self.cover);
         self.keep_inside();
     }
 
@@ -404,7 +405,7 @@ impl Desk {
     pub(crate) fn go_far<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> T) -> T {
         let out = self.show(false, cx, f);
         if let Some((_, r)) = self.focus_at() {
-            let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - EDGE.1);
+            let (top, bottom) = (self.scroll.1 + self.cover + EDGE.1, self.scroll.1 + self.room.1 - FOOT - EDGE.1);
             if r.y < top || r.bottom() > bottom {
                 self.scroll.1 = r.y - self.cover - (self.room.1 - self.cover) * 0.35;
                 self.keep_inside();
@@ -882,7 +883,7 @@ impl Desk {
                 .when(!on, |d| d.border_color(t.rose.opacity(0.55)).hover(|s| s.bg(t.hover)))
                 .cursor_default()
                 .child(icon(
-                    if footer { "page-footer-duo" } else { "page-header-duo" },
+                    if footer { "page-footer" } else { "page-header" },
                     14.0,
                     if on { t.on_accent } else { t.rose },
                 ))

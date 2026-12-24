@@ -14,7 +14,7 @@ yang mematahkannya, dan catat alasannya di sini.
 | Pengguna pertama | Penulis dokumen panjang: style, penomoran bab, daftar isi, caption, sitasi, footnote, section |
 | Format asli | `.docx`. Bagian yang tidak dikenali disimpan kembali apa adanya |
 | Susunan layar | Ribbon seperti Word: tab, kelompok, dan letak tombol |
-| Arah visual | B, "Bidang warna": ikon dua warna, panel miniatur, section sebagai bidang berwarna di halaman. Lihat `desain/maket-visual` |
+| Arah visual | Bernuansa iOS, "Pulau melayang": kelompok ribbon, panel, dan bilah status berupa pulau putih membulat di atas latar lembut. Lihat bagian "Tampilan" di bawah |
 | Logika visual | Lapisan struktur: satu tombol menampilkan batas section, jangkar gambar, page break, dan header yang terhubung |
 | Tambahan di atas Word | Sitasi lengkap: BibTeX, RIS, DOI, dan gaya CSL |
 | AI | Opsional, mati secara bawaan, memakai kunci API sendiri atau model lokal. Gelombang akhir |
@@ -26,6 +26,25 @@ yang mematahkannya, dan catat alasannya di sini.
 | Mesin tata letak | Ditulis sendiri. F-Office dan WordCraft tidak dipakai dan tidak dijalankan |
 | Gelombang 1 | Editor inti. Rinciannya di [gelombang-1.md](gelombang-1.md) |
 | Cara kerja | Tangkapan layar aplikasi sungguhan dikirim di setiap tahap yang terlihat. Berhenti hanya jika butuh keputusan |
+
+## Tampilan
+
+Diputuskan pada 24 Desember 2026. Arah pertama (gaya B, "Bidang warna", di `desain/maket-visual`)
+disempurnakan menjadi bernuansa iOS. Dari tiga maket di `desain/maket-ios` terpilih A, "Pulau
+melayang", ditambah tiga hal dari maket lain. Gabungannya ada di sana sebagai maket D.
+
+| Hal | Keputusan |
+|---|---|
+| Kadar iOS | Campuran: kartu putih membulat, warna sistem iOS, tombol pil, sakelar. Susunan ribbon tetap seperti Word |
+| Ikon | Garis tipis untuk tombol kecil. Tombol besar dan judul section berupa ikon putih di ubin berwarna |
+| Latar jendela | Mengikuti warna section yang sedang ditulis: biru, hijau, jingga, lalu berulang |
+| Dialog | Daftar kartu putih di atas abu-abu, "Cancel" di kiri atas dan "Done" di kanan atas |
+| Kaca | GPUI tidak bisa mengaburkan isi jendela, jadi kaca ditiru dengan warna tembus, tepi terang, dan bayangan |
+| Gerakan | Halus dan singkat, 0,1–0,25 detik: segmen bergeser, menu dan dialog muncul dari asalnya. Mengetik tidak pernah dianimasikan. Setelan "kurangi gerakan" di sistem diikuti, juga saat berubah |
+| Huruf dan ikon | Inter dan Phosphor. Font dan ikon Apple tidak boleh dipakai di luar perangkat Apple |
+| Warna | Teks minimal 4,5:1 terhadap latarnya dan ikon 3:1, dihitung oleh uji di `theme.rs` |
+
+Navigasi dengan tombol Alt dan isi halaman untuk pembaca layar masuk gelombang 1.
 
 ## Ditetapkan tanpa ditanyakan
 

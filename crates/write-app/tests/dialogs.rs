@@ -49,7 +49,7 @@ fn a_paragraph_by_its_numbers(cx: &mut TestAppContext) {
     let both = |props: &str| para(props, "Ebb") + &para(props, "Flow");
     // Nothing is changed that was not touched.
     paragraph(&mut app);
-    app.tap("OK");
+    app.tap("Done");
     assert!(!app.shows("Cancel"));
     assert_eq!(app.xml(), both(""));
 
@@ -59,7 +59,7 @@ fn a_paragraph_by_its_numbers(cx: &mut TestAppContext) {
     fill(&mut app, "Right", "0.5 in");
     fill(&mut app, "Before", "6");
     fill(&mut app, "After", "3 pt");
-    app.tap("OK");
+    app.tap("Done");
     let expected = "<spacing before=\"120\" after=\"60\"/><ind left=\"1440\" right=\"720\"/><jc val=\"center\"/>";
     assert_eq!(app.xml(), both(expected));
     app.keys("ctrl-z");
@@ -75,16 +75,16 @@ fn a_paragraph_by_its_numbers(cx: &mut TestAppContext) {
     paragraph(&mut app);
     app.tap("First line list");
     app.tap("option Hanging");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), both("<ind left=\"720\" hanging=\"720\"/>"));
     paragraph(&mut app);
     fill(&mut app, "Left", "72pt");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), both("<ind hanging=\"720\" left=\"2160\"/>"));
     paragraph(&mut app);
     app.tap("First line list");
     app.tap("option None");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), both("<ind left=\"1440\"/>"));
     app.keys("ctrl-q");
 
@@ -102,7 +102,7 @@ fn a_paragraph_by_its_numbers(cx: &mut TestAppContext) {
         if let Some(n) = number {
             fill(&mut app, "At", n);
         }
-        app.tap("OK");
+        app.tap("Done");
         assert_eq!(app.xml(), both(&format!("<spacing {xml}/>")), "{kind}");
     }
 }
@@ -119,17 +119,17 @@ fn breaks_and_tab_stops(cx: &mut TestAppContext) {
         paragraph(&mut app);
         app.tap("Line and Page Breaks");
         app.tap(name);
-        app.tap("OK");
+        app.tap("Done");
         assert_eq!(app.xml(), para(xml, "Ebb"), "{name}");
         paragraph(&mut app);
         app.tap("Line and Page Breaks");
         app.tap(name);
-        app.tap("OK");
+        app.tap("Done");
         assert_eq!(app.xml(), para("", "Ebb"), "{name}");
     }
     paragraph(&mut app);
     app.tap("No space between paragraphs of the same style");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), para("<contextualSpacing/>", "Ebb"));
     app.keys("ctrl-q");
 
@@ -143,7 +143,7 @@ fn breaks_and_tab_stops(cx: &mut TestAppContext) {
     app.tap("Leader list");
     app.tap("option Dots");
     app.tap("Add");
-    app.tap("OK");
+    app.tap("Done");
     let first = "<tab val=\"right\" leader=\"dot\" pos=\"1440\"/>";
     assert_eq!(app.xml(), para(&format!("<tabs>{first}<tab val=\"left\" pos=\"2880\"/></tabs>"), "Ebb"));
     paragraph(&mut app);
@@ -154,7 +154,7 @@ fn breaks_and_tab_stops(cx: &mut TestAppContext) {
         "Remove the tab stop at 2\""
     };
     app.tap(name);
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), para(&format!("<tabs>{first}</tabs>"), "Ebb"));
 }
 
@@ -167,11 +167,11 @@ fn what_differs_is_left_alone(cx: &mut TestAppContext) {
         para(&props, "Ebb")
     };
     paragraph(&mut app);
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), ebb("") + &para("", "Flow"));
     paragraph(&mut app);
     fill(&mut app, "After", "12");
-    app.tap("OK");
+    app.tap("Done");
     assert_eq!(app.xml(), ebb(" after=\"240\"") + &para("<spacing after=\"240\"/>", "Flow"));
 }
 
@@ -194,7 +194,7 @@ fn a_dialog_keeps_the_keyboard(cx: &mut TestAppContext) {
     }
     // A wrong number is told, and nothing is done until it is right.
     fill(&mut app, "Before", "99999");
-    app.tap("OK");
+    app.tap("Done");
     assert!(app.shows("wrong") && app.shows("Cancel"));
     fill(&mut app, "Before", "a lot");
     app.keys("enter");
@@ -242,7 +242,7 @@ fn a_new_style(cx: &mut TestAppContext) {
     fill(&mut app, "Color code", "#1b2a52");
     app.tap("Indents and Spacing");
     fill(&mut app, "Before", "9");
-    app.tap("OK");
+    app.tap("Done");
     assert!(!app.shows("Cancel"));
     assert_eq!(app.xml(), para("<pStyle val=\"FieldNote\"/>", "Ebb") + &para("", "Flow"));
     let xml = style(&mut app, "Field note");
@@ -282,7 +282,7 @@ fn changing_a_style(cx: &mut TestAppContext) {
     app.tap("Automatic");
     app.tap("Line and Page Breaks");
     app.tap("Page break before");
-    app.tap("OK");
+    app.tap("Done");
     let xml = style(&mut app, "heading 1");
     for part in ["<u val=\"single\"/>", "<sz val=\"62\"/>", "<pageBreakBefore/>"] {
         assert!(xml.contains(part), "{part}: {xml}");
@@ -297,7 +297,7 @@ fn changing_a_style(cx: &mut TestAppContext) {
     app.tap("Modify Heading 1…");
     app.tap("Based on list");
     app.tap("option No style");
-    app.tap("OK");
+    app.tap("Done");
     assert!(!style(&mut app, "heading 1").contains("basedOn"));
 
     // The style takes on what was changed by hand.

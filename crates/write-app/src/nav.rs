@@ -1,7 +1,7 @@
 //! The pages as small pictures, grouped by section.
 use crate::{
     desk::Desk,
-    kit::{scroll_bar, strong},
+    kit::{scroll_bar, strong, tile},
     paint::View,
     theme::{Tint, theme},
 };
@@ -19,7 +19,7 @@ const INNER: f32 = WIDTH - 2.0 * 12.0 - 2.0 * 10.0;
 const GAP: f32 = 10.0;
 /// Between the cards.
 const APART: f32 = 9.0;
-const HEAD: f32 = 32.0;
+const HEAD: f32 = 35.0;
 /// The tallest that the picture of a page gets.
 const TALLEST: f32 = 260.0;
 /// The number below a page, and the room around it.
@@ -175,11 +175,25 @@ impl Nav {
                     (_, true) => format!("{}, landscape", many(section, last)).into(),
                     _ => many(section, last).into(),
                 };
-                let head = strong(div()).text_size(px(12.0)).text_color(t.text).child(name);
-                div()
-                    .when(i > 0, |d| d.pt(px(APART)))
-                    .child(div().h(px(HEAD)).bg(t.soft).rounded_t(px(12.0)).px(px(10.0)).pt(px(8.0)).child(head))
-                    .into_any_element()
+                let head =
+                    strong(div()).flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(t.text).child(name);
+                let columns = layout.sections.iter().take(last + 1).skip(section).any(|s| s.columns.len() > 1);
+                let sign = match (wide, columns) {
+                    (true, _) => "rectangle",
+                    (_, true) => "columns",
+                    _ => "file",
+                };
+                let bar = div()
+                    .h(px(HEAD))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .bg(t.soft)
+                    .rounded_t(px(14.0))
+                    .child(tile(sign, t.strong, 20.0))
+                    .child(head);
+                div().when(i > 0, |d| d.pt(px(APART))).child(bar).into_any_element()
             }
             Row::Pages(section, pages, end) => {
                 let t = tint(section);
@@ -190,7 +204,7 @@ impl Nav {
                     .flex()
                     .gap(px(GAP))
                     .px(px(10.0))
-                    .when(end, |d| d.rounded_b(px(12.0)))
+                    .when(end, |d| d.rounded_b(px(14.0)))
                     .children(thumbs)
                     .into_any_element()
             }
@@ -226,7 +240,7 @@ impl Nav {
             },
         );
         let label = SharedString::from(page.label.clone());
-        let ring = if on { t.accent } else { gpui::transparent_black() };
+        let ring = if on { t.chosen_edge } else { gpui::transparent_black() };
         div()
             .id(("page", n))
             .role(Role::Button)
@@ -313,7 +327,7 @@ impl Render for Nav {
                     .items_baseline()
                     .px(px(16.0))
                     .pb(px(9.0))
-                    .child(strong(div()).text_size(px(14.0)).child("Pages"))
+                    .child(strong(div()).text_size(px(15.0)).child("Pages"))
                     .child(div().text_size(px(12.0)).text_color(theme().faint).child(count.to_string())),
             )
             .child(

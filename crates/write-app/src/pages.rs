@@ -4,7 +4,7 @@ use crate::{
     amount::{Amount, Confirmed, Measure, Moved},
     desk::Desk,
     files::paper,
-    kit::{bare, big, flag, group, icon, opener, small},
+    kit::{bare, big, flag, group, icon, opener, shelf, small},
     page_form::{Sheet, paper_name},
     popup::{Item, Pick},
     theme::theme,
@@ -160,30 +160,24 @@ impl Shell {
         let t = theme();
         let can_break = self.session(cx, |s| s.can_break()).unwrap_or(false);
         let row = || div().flex().gap(px(2.0));
-        div()
-            .id("insert")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
+        shelf()
             .child(group(
                 "Pages",
-                false,
-                row().child(big("file-duo", t.blue, "Blank Page", Act::BlankPage, can_break)).child(big(
-                    "page-break-duo",
+                row().child(big("file", t.blue, "Blank Page", Act::BlankPage, can_break)).child(big(
+                    "page-break",
                     t.blue,
                     "Page Break",
                     Act::PageBreak,
                     can_break,
                 )),
             ))
-            .child(group("Pictures", false, big("image-duo", t.amber, "Picture…", Act::InsertPicture, true)))
+            .child(group("Pictures", big("image", t.amber, "Picture…", Act::InsertPicture, true)))
             .child(group(
                 "Header & Footer",
-                true,
                 row()
-                    .child(big("page-header-duo", t.rose, "Header", Act::Margin(false), true))
-                    .child(big("page-footer-duo", t.rose, "Footer", Act::Margin(true), true))
-                    .child(self.opener("page-number-duo", t.rose, "Page Number", Drop::PageNumber)),
+                    .child(big("page-header", t.rose, "Header", Act::Margin(false), true))
+                    .child(big("page-footer", t.rose, "Footer", Act::Margin(true), true))
+                    .child(self.opener("page-number", t.rose, "Page Number", Drop::PageNumber)),
             ))
             .into_any_element()
     }
@@ -192,48 +186,40 @@ impl Shell {
         let t = theme();
         let can_break = self.session(cx, |s| s.can_break()).unwrap_or(false);
         let b = &self.boxes;
-        let title = |name| div().text_size(px(12.0)).line_height(px(14.0)).text_color(t.quiet).child(name);
-        div()
-            .id("layout")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
+        shelf()
             .child(group(
                 "Page Setup",
-                false,
                 div()
                     .flex()
                     .gap(px(2.0))
-                    .child(self.opener("page-margins-duo", t.blue, "Margins", Drop::Margins))
-                    .child(self.opener("page-turn-duo", t.blue, "Orientation", Drop::Orientation))
-                    .child(self.opener("page-size-duo", t.blue, "Size", Drop::Size))
-                    .child(big("page-break-duo", t.blue, "Page Break", Act::PageBreak, can_break))
-                    .child(big("sliders-horizontal-duo", t.text, "Page Setup…", Act::PageSetup(0), true)),
+                    .child(self.opener("page-margins", t.blue, "Margins", Drop::Margins))
+                    .child(self.opener("page-turn", t.blue, "Orientation", Drop::Orientation))
+                    .child(self.opener("page-size", t.blue, "Size", Drop::Size))
+                    .child(big("page-break", t.blue, "Page Break", Act::PageBreak, can_break))
+                    .child(big("sliders-horizontal", t.quiet, "Page Setup…", Act::PageSetup(0), true)),
             ))
             .child(group(
                 "Paragraph",
-                true,
                 div()
                     .flex()
                     .items_center()
                     .gap(px(18.0))
+                    .pl(px(6.0))
                     .child(
                         column()
-                            .gap(px(3.0))
-                            .w(px(166.0))
-                            .child(title("Indent"))
-                            .child(row_of("text-indent-duo", "Left", &b.left).h(px(28.0)))
-                            .child(row_of("text-outdent-duo", "Right", &b.right).h(px(28.0))),
+                            .gap(px(6.0))
+                            .w(px(206.0))
+                            .child(row_of("text-indent", "Left indent", &b.left))
+                            .child(row_of("text-outdent", "Right indent", &b.right)),
                     )
                     .child(
                         column()
-                            .gap(px(3.0))
-                            .w(px(176.0))
-                            .child(title("Spacing"))
-                            .child(row_of("arrow-line-up-duo", "Before", &b.before).h(px(28.0)))
-                            .child(row_of("arrow-line-down-duo", "After", &b.after).h(px(28.0))),
+                            .gap(px(6.0))
+                            .w(px(216.0))
+                            .child(row_of("arrow-line-up", "Space before", &b.before))
+                            .child(row_of("arrow-line-down", "Space after", &b.after)),
                     )
-                    .child(bare("paragraph-duo", t.green, "Paragraph…", Act::Paragraph, true)),
+                    .child(bare("paragraph", t.green, "Paragraph…", Act::Paragraph, true)),
             ))
             .into_any_element()
     }
@@ -247,54 +233,43 @@ impl Shell {
         });
         let Some((footer, [before, after], first, even)) = now.flatten() else { return div().into_any_element() };
         let b = &self.boxes;
-        div()
-            .id("header-footer")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
-            .child(group("Insert", false, self.opener("page-number-duo", t.rose, "Page Number", Drop::PageNumber)))
+        shelf()
+            .child(group("Insert", self.opener("page-number", t.rose, "Page Number", Drop::PageNumber)))
             .child(group(
                 "Navigation",
-                false,
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(big("page-header-duo", t.rose, "Go to Header", Act::Margin(false), footer))
-                    .child(big("page-footer-duo", t.rose, "Go to Footer", Act::Margin(true), !footer))
+                    .child(big("page-header", t.rose, "Go to Header", Act::Margin(false), footer))
+                    .child(big("page-footer", t.rose, "Go to Footer", Act::Margin(true), !footer))
                     .child(
                         column()
-                            .child(small(
-                                "arrow-circle-left-duo",
-                                t.violet,
-                                "Previous",
-                                Act::MarginBeside(false),
-                                before,
-                            ))
-                            .child(small("arrow-circle-right-duo", t.violet, "Next", Act::MarginBeside(true), after)),
+                            .child(small("arrow-circle-left", t.violet, "Previous", Act::MarginBeside(false), before))
+                            .child(small("arrow-circle-right", t.violet, "Next", Act::MarginBeside(true), after)),
                     ),
             ))
             .child(group(
                 "Options",
-                false,
                 column()
+                    .gap(px(6.0))
+                    .px(px(6.0))
                     .items_start()
                     .child(flag("Different First Page", first, Act::Pages(vec![PageChange::FirstDiffers(!first)])))
                     .child(flag("Different Odd & Even Pages", even, Act::Pages(vec![PageChange::EvenDiffers(!even)]))),
             ))
             .child(group(
                 "Position",
-                false,
-                column().w(px(252.0)).child(row_of("arrow-line-up-duo", "Header from Top", &b.header)).child(row_of(
-                    "arrow-line-down-duo",
-                    "Footer from Bottom",
-                    &b.footer,
-                )),
+                column()
+                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .w(px(264.0))
+                    .child(row_of("arrow-line-up", "Header from Top", &b.header))
+                    .child(row_of("arrow-line-down", "Footer from Bottom", &b.footer)),
             ))
             .child(group(
                 "Close",
-                true,
-                big("x-circle-duo", t.danger, "Close Header and Footer", Act::LeaveMargin, true)
+                big("x-circle", t.danger, "Close Header and Footer", Act::LeaveMargin, true)
                     .w(px(112.0))
                     .gap(px(3.0))
                     .text_center(),
@@ -345,7 +320,7 @@ impl Shell {
                     })
                 };
                 let all = MARGINS.into_iter().map(|m| choice(m, false)).chain([choice(MIRRORED, true)]);
-                let custom = Item::act("sliders-horizontal-duo", t.blue, "Custom Margins…", Act::PageSetup(0), true);
+                let custom = Item::act("sliders-horizontal", t.blue, "Custom Margins…", Act::PageSetup(0), true);
                 all.chain([Item::Line, custom]).collect()
             }
             Drop::Orientation => {
@@ -397,7 +372,7 @@ impl Shell {
                         on: now == Some(name),
                     })
                 };
-                let more = Item::act("sliders-horizontal-duo", t.blue, "More Paper Sizes…", Act::PageSetup(1), true);
+                let more = Item::act("sliders-horizontal", t.blue, "More Paper Sizes…", Act::PageSetup(1), true);
                 PAPERS.iter().map(paper).chain([Item::Foot, more]).collect()
             }
             _ => {
@@ -430,11 +405,11 @@ impl Shell {
                     Item::Head("Bottom of Page"),
                     grid(true, ["Bottom Left", "Bottom Center", "Bottom Right"]),
                     Item::Line,
-                    act("page-number-duo", "Page Number at the Caret", Act::NumberHere(false), true),
-                    act("hash-duo", "Number of Pages at the Caret", Act::NumberHere(true), true),
+                    act("page-number", "Page Number at the Caret", Act::NumberHere(false), true),
+                    act("hash", "Number of Pages at the Caret", Act::NumberHere(true), true),
                     Item::Line,
-                    act("sliders-horizontal-duo", "Format Page Numbers…", Act::PageNumbers, true),
-                    act("trash-duo", "Remove Page Numbers", Act::RemoveNumbers, s.has_numbers()),
+                    act("sliders-horizontal", "Format Page Numbers…", Act::PageNumbers, true),
+                    act("trash", "Remove Page Numbers", Act::RemoveNumbers, s.has_numbers()),
                 ]
             }
         }

@@ -3,9 +3,9 @@
 An open-source word processor in Rust that opens and saves `.docx` natively, keeps the
 ribbon people already know, and shows the parts of a document that are usually hidden.
 
-![Write with the list of styles open over a page, and the pages of each section on the left](docs/gambar/tahap-4-format.png)
+![A page with a selected picture in Write, and the pages of each section on the left](docs/gambar/tahap-5-tampilan.png)
 
-> **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures, tables and page setup come next.
+> **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures and page setup work too; tables come next.
 
 Try it (Linux, with [Rust](https://rustup.rs) and the headers of `fontconfig`, `libxkbcommon`, `libxkbcommon-x11` and `libxcb`):
 

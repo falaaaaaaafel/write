@@ -5,7 +5,7 @@ use crate::{
     desk::Source,
     dialog::{Deed, Form},
     field::{Field, Typed},
-    kit::{big, boxed, group, small},
+    kit::{big, framed, group, shelf, small},
     pages::{column, row_of},
     popup::{Item, Pick},
     theme::theme,
@@ -186,23 +186,23 @@ pub(crate) fn picture_menu(s: &Session) -> Vec<Item> {
     let t = theme();
     let act = |image, name, act, on| Item::act(image, t.amber, name, act, on);
     let mut items = vec![
-        act("images-duo", "Change Picture…", Act::ChangePicture, p.image),
-        act("arrow-counter-clockwise-duo", "Reset Size", Act::ResetPicture, s.can_reset_picture()),
-        act("subtitles-duo", "Alt Text…", Act::AltText, true),
+        act("images", "Change Picture…", Act::ChangePicture, p.image),
+        act("arrow-counter-clockwise", "Reset Size", Act::ResetPicture, s.can_reset_picture()),
+        act("subtitles", "Alt Text…", Act::AltText, true),
         Item::Line,
     ];
     if p.floats {
         let (front, back) = s.can_layer();
         let layer = |image, name, to, on| Item::act(image, t.violet, name, Act::Layer(to), on);
         items.extend([
-            layer("arrow-line-up-duo", "Bring to Front", Layer::Front, front),
-            layer("arrow-line-down-duo", "Send to Back", Layer::Back, back),
+            layer("arrow-line-up", "Bring to Front", Layer::Front, front),
+            layer("arrow-line-down", "Send to Back", Layer::Back, back),
             Item::Line,
-            Item::act("wrap-text-duo", t.violet, "Put in Line with Text", Act::Wrap(Wrapping::Inline), true),
+            Item::act("wrap-text", t.violet, "Put in Line with Text", Act::Wrap(Wrapping::Inline), true),
         ]);
     } else {
         let act = Act::Wrap(Wrapping::Square);
-        items.push(Item::act("wrap-text-duo", t.violet, "Let Text Flow Around", act, true));
+        items.push(Item::act("wrap-text", t.violet, "Let Text Flow Around", act, true));
     }
     items
 }
@@ -213,62 +213,50 @@ impl Shell {
         let now = self.session(cx, |s| s.picture().map(|p| (p.image, s.can_reset_picture(), s.can_layer())));
         let Some((image, sized, (front, back))) = now.flatten() else { return div().into_any_element() };
         let layer = |image, name, to, on| small(image, t.violet, name, Act::Layer(to), on);
-        div()
-            .id("picture")
-            .flex()
-            .min_w_0()
-            .overflow_x_scroll()
+        shelf()
             .child(group(
                 "Picture",
-                false,
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(big("images-duo", t.amber, "Change Picture…", Act::ChangePicture, image))
+                    .child(big("images", t.amber, "Change Picture…", Act::ChangePicture, image))
                     .child(
                         column()
                             .items_start()
-                            .child(small(
-                                "arrow-counter-clockwise-duo",
-                                t.amber,
-                                "Reset Size",
-                                Act::ResetPicture,
-                                sized,
-                            ))
-                            .child(small("subtitles-duo", t.amber, "Alt Text…", Act::AltText, true)),
+                            .child(small("arrow-counter-clockwise", t.amber, "Reset Size", Act::ResetPicture, sized))
+                            .child(small("subtitles", t.amber, "Alt Text…", Act::AltText, true)),
                     ),
             ))
             .child(group(
                 "Arrange",
-                false,
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(self.opener("picture-in-picture-duo", t.violet, "Position", Drop::Position))
-                    .child(self.opener("wrap-text-duo", t.violet, "Wrap Text", Drop::Wrap))
+                    .child(self.opener("picture-in-picture", t.violet, "Position", Drop::Position))
+                    .child(self.opener("wrap-text", t.violet, "Wrap Text", Drop::Wrap))
                     .child(
                         column()
                             .items_start()
-                            .child(layer("bring-forward-duo", "Bring Forward", Layer::Forward, front))
-                            .child(layer("send-backward-duo", "Send Backward", Layer::Backward, back)),
+                            .child(layer("bring-forward", "Bring Forward", Layer::Forward, front))
+                            .child(layer("send-backward", "Send Backward", Layer::Backward, back)),
                     )
                     .child(
                         column()
                             .items_start()
-                            .child(layer("arrow-line-up-duo", "Bring to Front", Layer::Front, front))
-                            .child(layer("arrow-line-down-duo", "Send to Back", Layer::Back, back)),
+                            .child(layer("arrow-line-up", "Bring to Front", Layer::Front, front))
+                            .child(layer("arrow-line-down", "Send to Back", Layer::Back, back)),
                     ),
             ))
             .child(group(
                 "Size",
-                true,
-                column().w(px(176.0)).child(row_of("arrows-vertical-duo", "Height", &self.boxes.height)).child(row_of(
-                    "arrows-horizontal-duo",
-                    "Width",
-                    &self.boxes.width,
-                )),
+                column()
+                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .w(px(188.0))
+                    .child(row_of("arrows-vertical", "Height", &self.boxes.height))
+                    .child(row_of("arrows-horizontal", "Width", &self.boxes.width)),
             ))
             .into_any_element()
     }
@@ -335,8 +323,8 @@ impl Render for AltForm {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(div().text_color(theme().quiet).child(hint))
-            .child(boxed(self.text.focus_handle(cx).is_focused(w)).child(self.text.clone()))
+            .child(div().px(px(14.0)).text_color(theme().quiet).child(hint))
+            .child(framed(self.text.focus_handle(cx).is_focused(w)).child(self.text.clone()))
     }
 }
 

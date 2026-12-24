@@ -7,6 +7,8 @@ pub const PER_POINT: f32 = 96.0 / 72.0;
 const GAP: f32 = 22.0;
 const TOP: f32 = 8.0;
 const SIDE: f32 = 24.0;
+/// The strip at the foot of the desk where the page count and the zoom float over the pages.
+pub const FOOT: f32 = 54.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
@@ -30,7 +32,7 @@ impl Zoom {
         let (w, h) = pages.get(at).copied().unwrap_or((612.0, 792.0));
         let whole = |across: f32| {
             let side = (room.0 - 2.0 * SIDE - (across - 1.0) * GAP) / across / (w * PER_POINT);
-            side.min((room.1 - TOP - GAP) / (h * PER_POINT))
+            side.min((room.1 - TOP - FOOT) / (h * PER_POINT))
         };
         let s = match self {
             Zoom::Free(s) => s,
@@ -77,7 +79,7 @@ impl Spread {
             }
             y += height + GAP;
         }
-        Spread { scale, pages, size: (full, y) }
+        Spread { scale, pages, size: (full, y - GAP + FOOT) }
     }
 
     /// Points on the page to pixels.
@@ -122,6 +124,8 @@ mod tests {
         assert_eq!(s.visible(0.0, 100.0), 0..1);
         assert_eq!(s.nearest(700.0, s.pages[1].y + 10.0), Some(1));
         assert_eq!(s.nearest(0.0, 1e9), Some(2));
+        // The end of the last page can be brought above what floats over the foot of the desk.
+        assert!(s.size.1 >= s.pages[2].bottom() + FOOT - 1.0);
     }
 
     #[test]
@@ -137,7 +141,7 @@ mod tests {
         let room = (900.0, 700.0);
         let k = |z: Zoom| z.scale(&[A4, (842.0, 595.0)], 0, room) * PER_POINT;
         assert!(842.0 * k(Zoom::Width) <= room.0);
-        assert!(842.0 * k(Zoom::Page) <= room.1);
+        assert!(842.0 * k(Zoom::Page) <= room.1 - TOP - FOOT + 1.0);
         assert!(k(Zoom::Many) <= k(Zoom::Page));
         assert_eq!(Zoom::Free(90.0).scale(&[A4], 0, room), MOST);
     }

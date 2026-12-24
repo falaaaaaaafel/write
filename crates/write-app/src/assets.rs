@@ -13,20 +13,24 @@ macro_rules! icons {
 }
 
 icons! {
-    "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check" "swap" "paragraph-duo" "plus-circle-duo" "arrows-clockwise-duo" "pencil-simple-duo" "numpad-duo"
-    "file-plus-duo" "folder-open-duo" "file-doc-duo" "sidebar-simple-duo" "magnifying-glass-plus-duo"
-    "magnifying-glass-minus-duo" "floppy-disk-duo" "floppy-disk-back-duo" "arrow-u-up-left-duo"
-    "arrow-u-up-right-duo" "clipboard-duo" "clipboard-text-duo" "scissors-duo" "copy-duo" "selection-all-duo"
-    "first-aid-kit-duo" "file-duo" "squares-four-duo" "arrows-horizontal-duo" "warning-circle-duo"
-    "text-b-duo" "text-italic-duo" "text-underline-duo" "text-strikethrough-duo" "text-subscript-duo"
-    "text-superscript-duo" "highlighter-circle-duo" "palette-duo" "eraser-duo" "list-bullets-duo"
-    "list-numbers-duo" "tree-structure-duo" "text-indent-duo" "text-outdent-duo" "text-align-left-duo"
-    "text-align-center-duo" "text-align-right-duo" "text-align-justify-duo" "arrows-down-up-duo"
-    "magnifying-glass-duo" "swap-duo" "arrow-line-up-duo" "arrow-line-down-duo" "paint-brush-duo"
-    "page-header-duo" "page-footer-duo" "page-number-duo" "page-margins-duo" "page-turn-duo" "page-size-duo"
-    "page-break-duo" "x-circle-duo" "arrow-circle-left-duo" "arrow-circle-right-duo" "sliders-horizontal-duo"
-    "hash-duo" "trash-duo" "image-duo" "images-duo" "arrow-counter-clockwise-duo" "subtitles-duo"
-    "picture-in-picture-duo" "arrows-vertical-duo" "wrap-text-duo" "bring-forward-duo" "send-backward-duo"
+    "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
+    "arrow-u-up-left" "arrow-u-up-right" "arrows-clockwise" "arrows-down-up" "arrows-horizontal"
+    "arrows-horizontal-fill" "arrows-vertical" "bring-forward" "caret-down" "caret-up" "check" "clipboard"
+    "clipboard-fill" "clipboard-text" "columns-fill" "copy" "copy-simple" "eraser" "file" "file-doc"
+    "file-fill" "file-plus" "file-plus-fill" "file-text-fill" "first-aid-kit" "floppy-disk" "floppy-disk-back"
+    "floppy-disk-back-fill" "floppy-disk-fill" "folder-open" "folder-open-fill" "hash" "highlighter"
+    "image" "image-fill" "images" "images-fill" "list-bullets" "list-numbers" "magnifying-glass"
+    "magnifying-glass-minus" "magnifying-glass-minus-fill" "magnifying-glass-plus"
+    "magnifying-glass-plus-fill" "minus" "numpad" "page-break" "page-break-fill" "page-footer"
+    "page-footer-fill" "page-header" "page-header-fill" "page-margins" "page-margins-fill" "page-number"
+    "page-number-fill" "page-size" "page-size-fill" "page-turn" "page-turn-fill" "paint-brush"
+    "paint-brush-fill" "palette" "paragraph" "pencil-simple" "picture-in-picture" "picture-in-picture-fill"
+    "plus" "plus-circle" "rectangle-fill" "scissors" "selection-all" "send-backward" "sidebar-simple"
+    "sidebar-simple-fill" "sliders-horizontal" "sliders-horizontal-fill" "square" "squares-four"
+    "squares-four-fill" "subtitles" "swap" "text-a-underline" "text-align-center" "text-align-justify" "text-align-left"
+    "text-align-right" "text-b" "text-indent" "text-italic" "text-outdent" "text-strikethrough"
+    "text-subscript" "text-superscript" "text-underline" "trash" "tree-structure" "warning-circle" "wrap-text"
+    "wrap-text-fill" "x" "x-circle" "x-circle-fill"
 }
 
 /// Whether there is an icon with this name.

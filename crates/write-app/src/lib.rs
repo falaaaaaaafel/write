@@ -13,6 +13,7 @@ mod grips;
 mod home;
 mod input;
 mod kit;
+pub mod motion;
 mod nav;
 mod page_form;
 mod pages;

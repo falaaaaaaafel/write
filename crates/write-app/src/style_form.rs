@@ -5,7 +5,7 @@ use crate::{
     desk::Desk,
     field::{Field, Typed},
     home::{dressed, font_choices, hex, read_size, size_name, style_name, swatch, typeface},
-    kit::{boxed, icon, labelled},
+    kit::{card, framed, icon, line},
     theme::theme,
 };
 use gpui::{
@@ -51,10 +51,10 @@ impl Focusable for StyleForm {
 }
 
 const TOGGLES: [(&str, &str, Toggle); 4] = [
-    ("text-b-duo", "Bold", Toggle::Bold),
-    ("text-italic-duo", "Italic", Toggle::Italic),
-    ("text-underline-duo", "Underline", Toggle::Underline),
-    ("text-strikethrough-duo", "Strikethrough", Toggle::Strike),
+    ("text-b", "Bold", Toggle::Bold),
+    ("text-italic", "Italic", Toggle::Italic),
+    ("text-underline", "Underline", Toggle::Underline),
+    ("text-strikethrough", "Strikethrough", Toggle::Strike),
 ];
 
 fn named(id: &Id, all: &[(SharedString, Id)]) -> SharedString {
@@ -228,15 +228,15 @@ impl Render for StyleForm {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
+                .rounded_full()
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .when(on, |d| d.bg(t.chosen).border_color(t.chosen_edge))
+                .when(on, |d| d.bg(t.chosen))
                 .when(!on, |d| d.hover(|s| s.bg(t.hover)))
                 .focus_visible(|s| s.border_color(t.accent))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |f, _, w, cx| f.press(&what.change(!on), w, cx)))
-                .child(icon(image, 18.0, t.text))
+                .child(icon(image, 18.0, if on { t.accent } else { t.text }))
         });
         let ink = |i: usize, paint: Option<Paint>, cx: &mut Context<Self>| {
             let name: SharedString = paint.map_or("Automatic".into(), |p| hex(p.rgb).into());
@@ -260,11 +260,12 @@ impl Render for StyleForm {
                 .on_click(cx.listener(move |f, _, w, cx| f.press(&CharChange::Color(paint), w, cx)))
                 .child(match paint {
                     Some(p) => swatch(Some(p.rgb)).size_full(),
-                    None => swatch(None).size_full().flex().items_center().justify_center().child(icon(
-                        "palette-duo",
-                        14.0,
-                        t.text,
-                    )),
+                    None => swatch(None)
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("palette", 14.0, t.text)),
                 })
         };
         let inks: Vec<_> = std::iter::once(None)
@@ -272,7 +273,6 @@ impl Render for StyleForm {
             .enumerate()
             .map(|(i, p)| ink(i, p, cx))
             .collect();
-        let row = || div().flex().gap(px(12.0));
         let size = (letters.size * 4.0 / 3.0).clamp(10.0, 26.0);
         let sample = dressed(&letters, face, size)
             .whitespace_normal()
@@ -284,40 +284,43 @@ impl Render for StyleForm {
                 _ => d,
             })
             .child("The tide comes in twice a day and leaves the shore a little different.");
-        let field = |f: &Entity<Field>, w: &Window, cx: &App| boxed(f.focus_handle(cx).is_focused(w)).child(f.clone());
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(labelled("Name", field(&self.name, w, cx)))
-            .child(row().child(labelled("Based on", self.based_on.clone())).when(self.is_for_paragraphs(), |d| {
-                d.child(labelled("Style of the next paragraph", self.next.clone()))
-            }))
-            .child(
-                row()
-                    .items_end()
-                    .child(labelled("Font", self.font.clone()))
-                    .child(div().w(px(76.0)).flex().child(labelled("Size", self.size.clone())))
-                    .child(div().flex().gap(px(2.0)).children(toggles)),
+        let field = |f: &Entity<Field>, w: &Window, cx: &App| framed(f.focus_handle(cx).is_focused(w)).child(f.clone());
+        let choice = |name, wide, c: &Entity<Combo>| line(name, div().w(px(wide)).child(c.clone())).into_any_element();
+        let mut names = vec![
+            line("Name", div().w(px(300.0)).child(field(&self.name, w, cx))).into_any_element(),
+            choice("Based on", 300.0, &self.based_on),
+        ];
+        if self.is_for_paragraphs() {
+            names.push(choice("Style of the next paragraph", 300.0, &self.next));
+        }
+        let end = || div().flex().items_center().justify_end();
+        let letters = vec![
+            line(
+                "Font",
+                end()
+                    .gap(px(8.0))
+                    .child(div().w(px(218.0)).child(self.font.clone()))
+                    .child(div().w(px(74.0)).child(self.size.clone())),
             )
-            .child(
-                row()
-                    .items_end()
-                    .child(labelled("Color", div().flex().gap(px(2.0)).h(px(30.0)).items_center().children(inks)))
-                    .child(div().w(px(110.0)).flex().child(labelled("Code", field(&self.hex, w, cx)))),
+            .into_any_element(),
+            line("Emphasis", end().gap(px(2.0)).children(toggles)).into_any_element(),
+            line(
+                "Color",
+                end().gap(px(2.0)).children(inks).child(div().w(px(96.0)).ml(px(6.0)).child(field(&self.hex, w, cx))),
             )
-            .child(
-                div()
-                    .id("sample")
-                    .role(Role::Image)
-                    .aria_label("Preview of the style")
-                    .h(px(124.0))
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(t.line)
-                    .overflow_hidden()
-                    .child(sample),
-            )
+            .into_any_element(),
+        ];
+        div().flex().flex_col().gap(px(12.0)).child(card(None, names)).child(card(Some("Letters"), letters)).child(
+            div()
+                .id("sample")
+                .role(Role::Image)
+                .aria_label("Preview of the style")
+                .h(px(188.0))
+                .p(px(16.0))
+                .rounded(px(16.0))
+                .bg(t.surface)
+                .overflow_hidden()
+                .child(sample),
+        )
     }
 }

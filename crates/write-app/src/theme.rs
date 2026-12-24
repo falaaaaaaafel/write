@@ -1,6 +1,6 @@
-//! Colours of the window: calm blue-grey surfaces, one accent, and four icon colours that tell
-//! kinds of commands apart.
-use gpui::{BoxShadow, Hsla, Rgba, px};
+//! Colours of the window: frosted islands on a ground that takes the colour of the section, one blue
+//! for what is chosen, and a few colours that tell kinds of commands apart.
+use gpui::{Background, BoxShadow, Hsla, Rgba, linear_color_stop, linear_gradient, px};
 use std::sync::OnceLock;
 use write_doc::format::Rgb;
 
@@ -30,22 +30,32 @@ pub fn color(c: Rgb) -> Hsla {
     Rgba { r: f32::from(c.0) / 255.0, g: f32::from(c.1) / 255.0, b: f32::from(c.2) / 255.0, a: 1.0 }.into()
 }
 
-/// Colours of a section: a strong one, a soft surface and text on that surface.
+/// Colours of a section: a strong one, a soft surface, text on that surface, and the ground of the window.
 pub struct Tint {
     pub strong: Hsla,
     pub soft: Hsla,
     pub text: Hsla,
+    pub ground: Hsla,
 }
 
 pub struct Theme {
+    /// The ground of the window, away from the corner that has the colour of the section.
     pub back: Hsla,
+    /// What lies on the ground and lets a little of it through.
+    pub glass: Hsla,
+    /// The bright edge of glass.
+    pub glint: Hsla,
+    /// The ground of a dialog, on which its cards lie.
+    pub sheet: Hsla,
     pub surface: Hsla,
+    /// Boxes, plain buttons and other controls that can be recognized without a frame.
+    pub fill: Hsla,
     pub text: Hsla,
     pub quiet: Hsla,
     pub faint: Hsla,
     pub line: Hsla,
     pub edge: Hsla,
-    /// The frame of a box, which must stand out from what is around it.
+    /// The frame of a box that may be empty, and of a switch that is off.
     pub box_edge: Hsla,
     pub accent: Hsla,
     pub accent_hover: Hsla,
@@ -53,7 +63,6 @@ pub struct Theme {
     pub press: Hsla,
     pub chosen: Hsla,
     pub chosen_edge: Hsla,
-    pub tile: Hsla,
     pub on_accent: Hsla,
     pub blue: Hsla,
     pub green: Hsla,
@@ -72,47 +81,98 @@ pub struct Theme {
 
 pub fn theme() -> &'static Theme {
     static T: OnceLock<Theme> = OnceLock::new();
+    // Greys that let what is behind them through look right on glass, on cards and on tints alike.
+    let grey = |a: f32| oklch(0.565, 0.017, 286.0).opacity(a);
     T.get_or_init(|| Theme {
-        back: oklch(0.955, 0.018, 255.0),
+        back: oklch(0.945, 0.013, 262.0),
+        glass: gpui::white().opacity(0.88),
+        glint: gpui::white().opacity(0.9),
+        sheet: oklch(0.963, 0.007, 286.0),
         surface: gpui::white(),
-        text: oklch(0.26, 0.05, 265.0),
-        quiet: oklch(0.45, 0.045, 262.0),
-        faint: oklch(0.53, 0.04, 262.0),
-        line: oklch(0.91, 0.02, 258.0),
-        edge: oklch(0.84, 0.03, 258.0),
-        box_edge: oklch(0.65, 0.04, 258.0),
-        accent: oklch(0.49, 0.2, 264.0),
-        accent_hover: oklch(0.44, 0.2, 264.0),
-        hover: oklch(0.965, 0.015, 258.0),
-        press: oklch(0.925, 0.03, 260.0),
-        chosen: oklch(0.94, 0.035, 262.0),
-        chosen_edge: oklch(0.72, 0.13, 264.0),
-        tile: oklch(0.975, 0.01, 258.0),
+        fill: grey(0.13),
+        text: oklch(0.227, 0.004, 286.0),
+        quiet: oklch(0.45, 0.01, 286.0),
+        faint: oklch(0.5, 0.01, 286.0),
+        line: grey(0.22),
+        edge: oklch(0.86, 0.008, 286.0),
+        box_edge: oklch(0.63, 0.01, 286.0),
+        accent: oklch(0.507, 0.18, 257.0),
+        accent_hover: oklch(0.455, 0.165, 257.0),
+        hover: grey(0.1),
+        press: grey(0.24),
+        chosen: oklch(0.603, 0.218, 257.0).opacity(0.14),
+        chosen_edge: oklch(0.603, 0.218, 257.0),
         on_accent: gpui::white(),
-        blue: oklch(0.55, 0.15, 235.0),
-        green: oklch(0.55, 0.13, 165.0),
-        amber: oklch(0.66, 0.16, 62.0),
-        rose: oklch(0.6, 0.21, 8.0),
-        violet: oklch(0.52, 0.2, 300.0),
-        shade: oklch(0.4, 0.1, 262.0),
-        select: oklch(0.62, 0.17, 262.0).opacity(0.28),
+        blue: oklch(0.563, 0.2, 257.5),
+        green: oklch(0.58, 0.155, 149.0),
+        amber: oklch(0.615, 0.15, 57.0),
+        rose: oklch(0.59, 0.21, 16.0),
+        violet: oklch(0.565, 0.21, 304.0),
+        shade: oklch(0.3, 0.04, 262.0),
+        select: oklch(0.603, 0.218, 257.0).opacity(0.26),
         found: oklch(0.86, 0.16, 88.0).opacity(0.5),
         found_now: oklch(0.8, 0.17, 68.0),
-        danger: oklch(0.52, 0.19, 25.0),
+        danger: oklch(0.52, 0.195, 28.0),
         tints: [
-            Tint { strong: oklch(0.5, 0.09, 262.0), soft: oklch(0.96, 0.012, 262.0), text: oklch(0.42, 0.04, 262.0) },
-            Tint { strong: oklch(0.5, 0.11, 168.0), soft: oklch(0.955, 0.035, 168.0), text: oklch(0.37, 0.075, 168.0) },
-            Tint { strong: oklch(0.53, 0.12, 55.0), soft: oklch(0.962, 0.04, 80.0), text: oklch(0.43, 0.085, 62.0) },
+            Tint {
+                strong: oklch(0.563, 0.2, 257.5),
+                soft: oklch(0.948, 0.025, 255.0),
+                text: oklch(0.411, 0.112, 256.0),
+                ground: oklch(0.915, 0.035, 255.0),
+            },
+            Tint {
+                strong: oklch(0.58, 0.155, 149.0),
+                soft: oklch(0.947, 0.036, 153.0),
+                text: oklch(0.42, 0.105, 149.0),
+                ground: oklch(0.935, 0.04, 154.0),
+            },
+            Tint {
+                strong: oklch(0.615, 0.15, 57.0),
+                soft: oklch(0.954, 0.039, 77.0),
+                text: oklch(0.445, 0.105, 60.0),
+                ground: oklch(0.94, 0.045, 72.0),
+            },
         ],
     })
 }
 
-/// The shadow under a surface that lies on the window.
+/// A colour between two others.
+pub fn between(a: Hsla, b: Hsla, part: f32) -> Hsla {
+    let (a, b): (Rgba, Rgba) = (a.into(), b.into());
+    let mix = |a: f32, b: f32| a + (b - a) * part;
+    Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) }.into()
+}
+
+/// The ground of the window: the colour of a section in one corner, which fades towards the other.
+pub fn ground(tint: Hsla) -> Background {
+    linear_gradient(160.0, linear_color_stop(tint, 0.0), linear_color_stop(theme().back, 0.6))
+}
+
+/// The two ends of the colour of a tile, on which a white sign stands.
+fn ends(tone: Hsla) -> [Hsla; 2] {
+    [between(tone, gpui::white(), 0.1), between(tone, gpui::black(), 0.09)]
+}
+
+pub fn tile_ground(tone: Hsla) -> Background {
+    let [top, bottom] = ends(tone);
+    linear_gradient(180.0, linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0))
+}
+
+/// The shadow under an island on the ground of the window.
 pub fn raised() -> Vec<BoxShadow> {
     let c = theme().shade;
     vec![
         BoxShadow::new(px(0.), px(1.), c.opacity(0.07)).blur_radius(px(2.)),
-        BoxShadow::new(px(0.), px(10.), c.opacity(0.24)).blur_radius(px(26.)).spread_radius(px(-12.)),
+        BoxShadow::new(px(0.), px(4.), c.opacity(0.11)).blur_radius(px(14.)).spread_radius(px(-5.)),
+    ]
+}
+
+/// The shadow under something small that can be slid or pressed.
+pub fn knob() -> Vec<BoxShadow> {
+    let c = theme().shade;
+    vec![
+        BoxShadow::new(px(0.), px(0.), c.opacity(0.08)).spread_radius(px(0.5)),
+        BoxShadow::new(px(0.), px(1.5), c.opacity(0.22)).blur_radius(px(4.)),
     ]
 }
 
@@ -120,8 +180,8 @@ pub fn raised() -> Vec<BoxShadow> {
 pub fn paper() -> Vec<BoxShadow> {
     let c = theme().shade;
     vec![
-        BoxShadow::new(px(0.), px(2.), c.opacity(0.08)).blur_radius(px(6.)),
-        BoxShadow::new(px(0.), px(20.), c.opacity(0.26)).blur_radius(px(44.)).spread_radius(px(-18.)),
+        BoxShadow::new(px(0.), px(1.), c.opacity(0.1)).blur_radius(px(3.)),
+        BoxShadow::new(px(0.), px(20.), c.opacity(0.17)).blur_radius(px(30.)).spread_radius(px(-18.)),
     ]
 }
 
@@ -129,8 +189,8 @@ pub fn paper() -> Vec<BoxShadow> {
 pub fn floating() -> Vec<BoxShadow> {
     let c = theme().shade;
     vec![
-        BoxShadow::new(px(0.), px(0.), c.opacity(0.16)).spread_radius(px(1.)),
-        BoxShadow::new(px(0.), px(12.), c.opacity(0.3)).blur_radius(px(32.)).spread_radius(px(-8.)),
+        BoxShadow::new(px(0.), px(0.), c.opacity(0.1)).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(14.), c.opacity(0.26)).blur_radius(px(40.)).spread_radius(px(-8.)),
     ]
 }
 
@@ -148,36 +208,55 @@ mod tests {
         }
     }
 
-    /// Text must keep a contrast of 4.5 to 1 with what is behind it.
-    #[test]
-    fn text_can_be_read() {
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
         let light = |c: Hsla| {
             let c: Rgba = c.into();
             let l = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
             0.2126 * l(c.r) + 0.7152 * l(c.g) + 0.0722 * l(c.b)
         };
-        let contrast = |a: Hsla, b: Hsla| {
-            let (a, b) = (light(a) + 0.05, light(b) + 0.05);
-            a.max(b) / a.min(b)
-        };
+        let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    /// A colour that lets some of the one below it through.
+    fn on(top: Hsla, below: Hsla) -> Hsla {
+        between(below, top.opacity(1.0), top.a)
+    }
+
+    /// Text must keep a contrast of 4.5 to 1 with what is behind it, and signs one of 3 to 1.
+    #[test]
+    fn text_can_be_read() {
         let t = theme();
-        let mut pairs = vec![
-            (t.text, t.back),
-            (t.quiet, t.back),
-            (t.faint, t.surface),
-            (t.accent, t.surface),
-            (t.accent, t.chosen),
-            (t.quiet, t.tile),
-            (t.on_accent, t.accent),
-            (t.danger, t.surface),
-        ];
+        let grounds = [t.tints[0].ground, t.tints[1].ground, t.tints[2].ground, t.back];
+        let glass = grounds.map(|g| on(t.glass, g));
+        let cards = [t.surface, t.sheet];
+        let (mut texts, mut signs) = (vec![(t.on_accent, t.accent), (t.on_accent, t.text)], vec![]);
+        for g in grounds {
+            texts.extend([(t.text, g), (t.quiet, g), (t.faint, g)]);
+            texts.extend([(t.text, on(t.fill, g)), (t.quiet, on(t.fill, g))]);
+        }
+        for g in glass.into_iter().chain(cards) {
+            texts.extend([t.text, t.quiet, t.faint, t.accent, t.danger].map(|c| (c, g)));
+            texts.extend([t.text, t.quiet].map(|c| (c, on(t.press, g))));
+            texts.extend([t.text, t.quiet, t.accent].map(|c| (c, on(t.chosen, g))));
+            texts.extend([t.text, t.quiet, t.faint].map(|c| (c, on(t.fill, g))));
+            signs.extend([t.blue, t.green, t.amber, t.rose, t.violet, t.box_edge, t.chosen_edge].map(|c| (c, g)));
+            signs.extend([t.blue, t.green, t.amber, t.rose, t.violet].map(|c| (c, on(t.hover, g))));
+        }
         for tint in &t.tints {
-            pairs.push((tint.text, tint.soft));
-            pairs.push((t.on_accent, tint.strong));
+            texts.push((tint.text, tint.soft));
+            texts.push((t.accent, tint.soft));
+            signs.push((t.chosen_edge, tint.soft));
+            signs.push((t.on_accent, tint.strong));
         }
-        for (i, (a, b)) in pairs.into_iter().enumerate() {
-            assert!(contrast(a, b) >= 4.5, "pair {i}: {}", contrast(a, b));
+        for tone in [t.blue, t.green, t.amber, t.rose, t.violet, t.quiet, t.danger] {
+            signs.extend(ends(tone).map(|c| (t.on_accent, c)));
         }
-        assert!(contrast(t.box_edge, t.surface) >= 3.0);
+        for (pairs, least) in [(texts, 4.5), (signs, 3.0)] {
+            for (i, (a, b)) in pairs.into_iter().enumerate() {
+                let (a_, b_): (Rgba, Rgba) = (a.into(), b.into());
+                assert!(contrast(a, b) >= least, "pair {i} of {least}: {} for {a_:?} on {b_:?}", contrast(a, b));
+            }
+        }
     }
 }

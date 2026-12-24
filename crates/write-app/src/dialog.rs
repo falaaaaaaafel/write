@@ -2,7 +2,7 @@
 use crate::{
     amount::{Amount, Confirmed, Measure},
     desk::Desk,
-    kit::{button, labelled, strong},
+    kit::{button, card, line, segments, strong},
     para_form::{ParaForm, Part},
     style_form::{Rebased, StyleForm},
     theme::{floating, theme},
@@ -234,7 +234,7 @@ impl Focusable for StartForm {
 
 impl Render for StartForm {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().flex().child(labelled("Start at", self.start.clone()))
+        card(None, vec![line("Start at", self.start.clone()).into_any_element()])
     }
 }
 
@@ -261,24 +261,21 @@ impl Render for Dialog {
         }
         let form = self.form.as_ref();
         pages.extend(form.iter().flat_map(|f| f.tabs()).enumerate().map(|(i, name)| (*name, Page::Of(i))));
-        let (wide, high) = form.map_or((580.0, Some(400.0)), |f| f.size());
-        let tabs = pages.into_iter().map(|(name, page)| {
-            let on = self.page == page;
+        let (wide, high) = form.map_or((580.0, Some(496.0)), |f| f.size());
+        let at = pages.iter().position(|(_, page)| self.page == *page);
+        let several = pages.len() > 1;
+        let tab = |(name, page): (&'static str, Page)| {
             div()
                 .id(name)
                 .role(Role::Tab)
                 .aria_label(name)
-                .aria_selected(on)
+                .aria_selected(self.page == page)
                 .debug_selector(|| name.to_string())
                 .tab_index(0)
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(9.0))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.border_color(t.accent))
-                .when(on, |d| d.bg(t.chosen).text_color(t.accent).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(t.quiet).hover(|s| s.bg(t.hover)))
+                .px(px(16.0))
+                .py(px(5.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .when(self.page != page, |d| d.hover(|s| s.bg(t.hover)))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |d, _, _, cx| {
                     d.page = page;
@@ -290,12 +287,17 @@ impl Render for Dialog {
                     cx.notify();
                 }))
                 .child(name)
-        });
+        };
+        let parts = pages.into_iter().map(tab).collect();
+        let tabs = segments("dialog-tabs", at, parts, w, cx).role(Role::TabList);
         let body = match self.page {
             Page::Style => div().children(self.style.clone()),
             Page::Para(_) => div().children(self.para.clone()),
             Page::Of(_) => div().children(form.map(|f| f.view())),
         };
+        let side = || div().flex_1().flex();
+        let cancel = button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
+        let done = button("Done", true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()
             .id("dialog")
@@ -304,20 +306,29 @@ impl Render for Dialog {
             .track_focus(&self.focus)
             .occlude()
             .w(px(wide))
-            .py(px(20.0))
-            .rounded(px(18.0))
-            .bg(t.surface)
+            .pt(px(14.0))
+            .pb(px(18.0))
+            .rounded(px(30.0))
+            .bg(t.sheet)
             .shadow(floating())
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(strong(div()).px(px(22.0)).text_size(px(16.0)).line_height(px(22.0)).child(self.title.clone()))
-            .child(div().id("pages").role(Role::TabList).px(px(14.0)).flex().gap(px(2.0)).children(tabs))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(side().child(cancel))
+                    .child(strong(div()).text_size(px(16.0)).line_height(px(22.0)).truncate().child(self.title.clone()))
+                    .child(side().justify_end().child(done)),
+            )
+            .when(several, |d| d.child(div().flex().justify_center().child(tabs)))
             .child(
                 div()
                     .id("page")
-                    .px(px(22.0))
-                    .py(px(2.0))
+                    .px(px(18.0))
                     .when_some(high, |d, high| d.h(px(high).min(most)))
                     .max_h(most)
                     .overflow_y_scroll()
@@ -329,18 +340,9 @@ impl Render for Dialog {
                     .role(Role::Alert)
                     .aria_label(wrong.clone())
                     .debug_selector(|| "wrong".into())
-                    .px(px(22.0))
+                    .px(px(32.0))
                     .text_color(t.danger)
                     .child(wrong)
             }))
-            .child(
-                div()
-                    .px(px(22.0))
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(button("OK", true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx))))
-                    .child(button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))),
-            )
     }
 }
