@@ -135,21 +135,36 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Art {
-    Image {
-        /// The part that holds the picture file.
-        part: Arc<str>,
-        /// How much is cut off on each side, as a part of the whole.
-        crop: Edges<f32>,
-        /// Clockwise, in degrees.
-        turn: f32,
-        flip: (bool, bool),
-        line: Option<Line>,
-    },
+    Image(Image),
     Shape(Box<Shape>),
     /// Each member with its place inside the group, in points.
     Group(Vec<(Rect, Art)>),
     /// Something Write cannot draw yet, by name. Its place is kept.
     Missing(&'static str),
+}
+
+impl Art {
+    /// How far it is turned clockwise, in degrees.
+    pub fn turn(&self) -> f32 {
+        match self {
+            Art::Image(i) => i.turn,
+            Art::Shape(s) => s.turn,
+            _ => 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    /// The part that holds the picture file.
+    pub part: Arc<str>,
+    /// How much is cut off on each side, as a part of the whole.
+    pub crop: Edges<f32>,
+    /// Clockwise, in degrees.
+    pub turn: f32,
+    /// Whether left and right, and above and below, change places.
+    pub flip: (bool, bool),
+    pub line: Option<Line>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -323,13 +338,13 @@ impl Ctx<'_> {
         let xfrm = props.and_then(|p| p.get("a:xfrm"));
         let cut =
             |a: &str| fill.get("a:srcRect").and_then(|r| r.attr(a)?.parse::<f32>().ok()).unwrap_or(0.0) / 100_000.0;
-        Some(Art::Image {
+        Some(Art::Image(Image {
             part,
             crop: Edges { top: cut("t"), left: cut("l"), bottom: cut("b"), right: cut("r") },
             turn: turn(xfrm),
             flip: (flag(xfrm, "flipH"), flag(xfrm, "flipV")),
             line: props.and_then(|p| self.line(p.get("a:ln")?)),
-        })
+        }))
     }
 
     fn shape(&self, e: &El) -> Art {
@@ -498,7 +513,7 @@ impl Ctx<'_> {
                     .unwrap_or(0.0)
             };
             let part = image.attr("r:id").or_else(|| image.attr("r:pict")).and_then(|id| self.image_part(id))?;
-            Art::Image {
+            Art::Image(Image {
                 part,
                 crop: Edges {
                     top: cut("croptop"),
@@ -509,7 +524,7 @@ impl Ctx<'_> {
                 turn: 0.0,
                 flip: (false, false),
                 line: None,
-            }
+            })
         } else if shape.name == "v:group" || shape.find("v:textpath").is_some() {
             Art::Missing("drawing")
         } else {

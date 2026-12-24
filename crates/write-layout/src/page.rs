@@ -385,15 +385,10 @@ impl Layout {
                 if *owner != (id, at as u32) {
                     continue;
                 }
-                let turn = match &**art {
-                    Art::Image { turn, .. } => *turn,
-                    Art::Shape(s) => s.turn,
-                    _ => 0.0,
-                };
                 found = Some(match found {
                     // The parts of a group are drawn one by one.
                     Some(f) => DrawingAt { rect: f.rect.around(rect), turn: 0.0, ..f },
-                    None => DrawingAt { page, rect: *rect, turn, anchored: *anchored },
+                    None => DrawingAt { page, rect: *rect, turn: art.turn(), anchored: *anchored },
                 });
             }
             found
@@ -418,12 +413,7 @@ impl Layout {
         for item in items.iter().rev().filter(|i| areas.contains(&i.area)) {
             match &item.what {
                 What::Art { rect, art, owner, .. } => {
-                    let turn = match &**art {
-                        Art::Image { turn, .. } => *turn,
-                        Art::Shape(s) => s.turn,
-                        _ => 0.0,
-                    };
-                    let (x, y) = rect.turned_back(turn, x, y);
+                    let (x, y) = rect.turned_back(art.turn(), x, y);
                     let (sx, sy) = ((SLACK - rect.w / 2.0).max(0.0), (SLACK - rect.h / 2.0).max(0.0));
                     if Rect::new(rect.x - sx, rect.y - sy, rect.w + 2.0 * sx, rect.h + 2.0 * sy).contains(x, y) {
                         return Some((owner.0, owner.1 as usize));

@@ -1,7 +1,7 @@
 //! Draws laid out pages.
 use crate::{
     assets::known_as,
-    pictures::{Bake, Picture, Pictures, around},
+    pictures::{Bake, Picture, Pictures},
     theme::{color, contrast, on, theme},
 };
 use gpui::{
@@ -18,15 +18,16 @@ use skrifa::{
 };
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use write_doc::{
-    format::{Border, CharFormat, LineStyle, Rgb},
+    format::{Border, LineStyle, Rgb},
     model::IdMap,
 };
 use write_layout::{
-    Area, Layout, What,
+    Area, CellAt, Layout, Placed, What,
+    draw::{self, Canvas, Letter, Span, Step, around, extend},
     fonts::Face,
-    line::{Line, ParaBox},
-    object::{Art, Outline, Rect, Shape},
-    shape::{Kind, Look, Object},
+    line::ParaBox,
+    object::{Image, Outline, Rect, Shape},
+    shape::Kind,
 };
 use write_session::Marked;
 
@@ -72,16 +73,6 @@ struct Ready {
     colourful: bool,
 }
 
-/// The shape of a letter in parts of the font size, with up as positive.
-type Strokes = Vec<Stroke>;
-enum Stroke {
-    Move(f32, f32),
-    Line(f32, f32),
-    Quad(f32, f32, f32, f32),
-    Cubic(f32, f32, f32, f32, f32, f32),
-    Close,
-}
-
 type FaceKey = (usize, u32);
 
 fn key(f: &Face) -> FaceKey {
@@ -97,31 +88,8 @@ struct Emoji {
 pub struct Painter {
     faces: HashMap<FaceKey, Ready>,
     emoji: HashMap<(FaceKey, u32), Option<Emoji>>,
-    strokes: HashMap<(FaceKey, u32), Rc<Strokes>>,
+    strokes: HashMap<(FaceKey, u32), Rc<Vec<Step>>>,
     pictures: Pictures,
-}
-
-/// A run of letters that share a decoration.
-struct Span<T> {
-    from: f32,
-    to: f32,
-    what: T,
-}
-
-/// Adds a stretch to a list, joining it to the last one if they touch and look the same.
-fn extend<T: PartialEq>(v: &mut Vec<Span<T>>, from: f32, to: f32, what: T) {
-    match v.last_mut() {
-        Some(s) if s.what == what && (s.to - from).abs() < 0.05 => s.to = to,
-        Some(s) if s.what == what && (s.from - to).abs() < 0.05 => s.from = from,
-        _ => v.push(Span { from, to, what }),
-    }
-}
-
-/// A line above, through or under letters.
-#[derive(Clone, Copy, PartialEq)]
-struct Stripe {
-    y: f32,
-    border: Border,
 }
 
 impl Painter {
@@ -130,172 +98,14 @@ impl Painter {
     }
 
     pub fn page(&mut self, v: &View, w: &mut Window, cx: &mut App) {
-        // Coloured areas so far, to choose between black and white for text without a colour.
-        let mut fills: Vec<(Rect, Rgb)> = Vec::new();
-        for item in &v.layout.pages[v.page].items {
-            let margin = matches!(item.area, Area::Header | Area::Footer);
-            if v.margins.is_some_and(|only| only != margin) {
-                continue;
-            }
-            // Headers and footers step back while the text is being written.
-            let fade = if margin && v.margins.is_none() { 0.62 } else { 1.0 };
-            match &item.what {
-                What::Fill { rect, color: c } => {
-                    if v.shows(*rect) {
-                        w.paint_quad(fill(v.rect(*rect), color(*c)));
-                    }
-                    fills.push((*rect, *c));
-                }
-                What::Cell(c) => {
-                    if v.selected.cells.contains_key(&c.id()) && v.shows(c.rect) {
-                        let under = behind(&fills, c.rect.x + 1.0, c.rect.y + 1.0);
-                        w.paint_quad(fill(v.rect(c.rect), tint(under)));
-                    }
-                }
-                What::Rule { from, to, border } => {
-                    let behind = behind(&fills, from.0, from.1);
-                    rule(v, *from, *to, border, ink(border.color, behind).opacity(fade), w);
-                }
-                What::Art { rect, art, .. } => {
-                    if let Art::Shape(s) = &**art
-                        && let Some((c, a)) = s.fill
-                        && a > 0.5
-                    {
-                        fills.push((*rect, c));
-                    }
-                    self.art(v, *rect, art, w, cx);
-                }
-                What::Text { para, lines, x, y } => {
-                    for n in lines.clone() {
-                        let l = &para.lines[n];
-                        // Letters can stand out of their line, for example in tight line spacing.
-                        let area = Rect::new(*x - 36.0, y + l.top - l.height, para.width + 72.0, l.height * 3.0);
-                        if v.shows(area) {
-                            let under = behind(&fills, x + 1.0, y + l.top + l.height / 2.0);
-                            self.line(v, para, n, (*x, y + l.top), under, fade, w);
-                        }
-                    }
-                }
-            }
-        }
+        draw::page(v.layout, v.page, &mut Screen { painter: self, v, w, cx, fade: 1.0 });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn line(
-        &mut self,
-        v: &View,
-        para: &ParaBox,
-        n: usize,
-        (x, y): (f32, f32),
-        under: Option<Rgb>,
-        fade: f32,
-        w: &mut Window,
-    ) {
-        let (l, shaped): (&Line, _) = (&para.lines[n], &*para.shaped);
-        let base = y + l.base;
-        let mut backs: Vec<Span<(Rgb, u16)>> = Vec::new();
-        let mut boxes: Vec<Span<(Border, u16)>> = Vec::new();
-        let mut stripes: Vec<Span<(Stripe, Hsla)>> = Vec::new();
-        let items = || l.pieces.iter().flat_map(|p| &p.items);
-        for item in items() {
-            para.each(item, |c, a, z| {
-                let look = &shaped.looks[usize::from(c.look)];
-                let f = &*look.format;
-                if let Some(c1) = f.highlight.or(f.shade) {
-                    extend(&mut backs, a, z, (c1, c.look));
-                }
-                if let Some(b) = f.border {
-                    extend(&mut boxes, a, z, (b, c.look));
-                }
-                let paint = ink(f.color, f.highlight.or(f.shade).or(under)).opacity(fade);
-                for s in lines_of(f, look, &v.layout.faces[usize::from(look.face.0)], c.kind) {
-                    extend(&mut stripes, a, z, (s, s.border.color.map_or(paint, color)));
-                }
-            });
-        }
-        for s in &backs {
-            let look = &shaped.looks[usize::from(s.what.1)];
-            let area = Rect::new(x + s.from, base - look.up, s.to - s.from, look.up + look.down);
-            w.paint_quad(fill(v.rect(area), color(s.what.0)));
-        }
-        let chosen = v.selected.text.get(&para.para.id);
-        let hits = v.found.get(&para.para.id).map_or(&[][..], |f| f);
-        for r in hits {
-            let ink = if chosen == Some(r) { theme().found_now } else { theme().found };
-            for (a, z) in para.spans(n, r) {
-                let place = v.rect(Rect::new(x + a, y, z - a, l.height));
-                w.paint_quad(fill(place, ink).corner_radii(v.len(2.0)));
-            }
-        }
-        if let Some(r) = chosen.filter(|r| !hits.contains(r)) {
-            let mut spans = para.spans(n, r);
-            // The paragraph mark shows as selected too, so that empty lines do.
-            if r.end > shaped.len && n + 1 == para.lines.len() {
-                let end = spans.last().map_or_else(|| para.caret_x(n, shaped.len), |s| s.1);
-                spans.push((end, end + shaped.mark.size * 0.35));
-            }
-            for (a, z) in spans {
-                w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(under)));
-            }
-        }
-        // Letters do not hide each other, so they can go to the window as one layer.
-        w.paint_layer(|w| {
-            for item in items() {
-                para.each(item, |c, a, z| {
-                    let look = &shaped.looks[usize::from(c.look)];
-                    if let Kind::Object(o) = c.kind {
-                        if let Object::Rule(_) = shaped.objects[usize::from(o)] {
-                            let b = Border { style: LineStyle::Single, width: 0.5, space: 0.0, color: None };
-                            let y = base - look.up * 0.3;
-                            let to = if z > a { z } else { para.width };
-                            rule(v, (x + a, y), (x + to, y), &b, ink(None, under), w);
-                        }
-                        return;
-                    }
-                    if c.kind == Kind::SoftHyphen && z <= a {
-                        return;
-                    }
-                    let f = &*look.format;
-                    let paint = ink(f.color, f.highlight.or(f.shade).or(under)).opacity(fade);
-                    let face = &v.layout.faces[usize::from(look.face.0)];
-                    for g in &shaped.glyphs[c.glyphs.start as usize..c.glyphs.end as usize] {
-                        let at = v.at(x + a + g.x, base - look.rise - g.y);
-                        self.letter(face, look, g.id, at, v.scale, paint, w);
-                    }
-                });
-            }
-        });
-        for s in &stripes {
-            let y = base + s.what.0.y;
-            rule(v, (x + s.from, y), (x + s.to, y), &s.what.0.border, s.what.1, w);
-        }
-        for s in &boxes {
-            let (b, look) = (s.what.0, &shaped.looks[usize::from(s.what.1)]);
-            let paint = ink(b.color, under).opacity(fade);
-            let (l, r, t, d) = (x + s.from, x + s.to, base - look.up, base + look.down);
-            for (from, to) in [((l, t), (r, t)), ((l, d), (r, d)), ((l, t), (l, d)), ((r, t), (r, d))] {
-                rule(v, from, to, &b, paint, w);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn letter(
-        &mut self,
-        face: &Arc<Face>,
-        look: &Look,
-        glyph: u32,
-        at: Point<Pixels>,
-        scale: f32,
-        paint: Hsla,
-        w: &mut Window,
-    ) {
+    fn letter(&mut self, v: &View, l: &Letter, paint: Hsla, w: &mut Window) {
+        let (face, glyph, at) = (l.face, l.glyph, v.at(l.x, l.y));
         let ready = *self.faces.entry(key(face)).or_insert_with(|| find(face, w));
-        let (f, size) = (&*look.format, look.size * scale);
-        // Word thickens and slants letters itself when the font has no such face.
-        let bolder = f.bold && face.weight < 600;
-        let slant = if f.italic && !face.italic { 0.21 } else { 0.0 };
-        let stretch = f.scale;
+        let size = l.look.size * v.scale;
+        let (bolder, slant, stretch) = (l.thickened(), l.slant(), l.look.format.scale);
         if let (Some(id), true) = (ready.id, slant == 0.0 && (stretch - 1.0).abs() < 0.001) {
             let glyph = GlyphId(glyph);
             let done = if ready.colourful {
@@ -328,95 +138,6 @@ impl Painter {
         }
     }
 
-    fn art(&mut self, v: &View, r: Rect, art: &Art, w: &mut Window, cx: &mut App) {
-        match art {
-            Art::Image { part, crop, turn, flip, line } => {
-                let bake = Bake::new(*turn, *flip, crop);
-                let (bw, bh) = around((r.w, r.h), *turn);
-                let outer = Rect::new(r.x + (r.w - bw) / 2.0, r.y + (r.h - bh) / 2.0, bw, bh);
-                if !v.shows(outer) {
-                    return;
-                }
-                // The whole picture is larger than what is left after cropping.
-                let whole = if bake.turn == 0 {
-                    let (l, t) = if flip.0 { (crop.right, crop.top) } else { (crop.left, crop.top) };
-                    let t = if flip.1 { crop.bottom } else { t };
-                    let left = |a: f32, b: f32| (1.0 - a - b).max(0.01);
-                    let (fw, fh) = (r.w / left(crop.left, crop.right), r.h / left(crop.top, crop.bottom));
-                    Rect::new(r.x - l * fw, r.y - t * fh, fw, fh)
-                } else {
-                    outer
-                };
-                let need = whole.w * v.scale * w.scale_factor();
-                match self.pictures.get(part, &bake, need, w, cx) {
-                    Picture::Ready(i) => {
-                        let _ = w.paint_image(v.rect(outer), v.rect(whole), Corners::default(), i, 0, false);
-                    }
-                    Picture::Loading => w.paint_quad(fill(v.rect(outer), theme().fill)),
-                    Picture::Bad => {
-                        let kind = part.rsplit('.').next().unwrap_or("").to_uppercase();
-                        missing(v, r, &format!("{kind} picture"), w, cx);
-                    }
-                }
-                if let Some(l) = line {
-                    let shape = Shape { outline: Outline::Rect, fill: None, line: Some(*l), turn: *turn, text: None };
-                    self.shape(v, r, &shape, w);
-                }
-            }
-            Art::Shape(s) => {
-                if v.shows(Rect::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0)) || s.turn != 0.0 {
-                    self.shape(v, r, s, w);
-                }
-            }
-            Art::Group(all) => all.iter().for_each(|(m, a)| self.art(v, m.moved(r.x, r.y), a, w, cx)),
-            Art::Missing(name) => missing(v, r, name, w, cx),
-        }
-    }
-
-    fn shape(&self, v: &View, r: Rect, s: &Shape, w: &mut Window) {
-        let b = v.rect(r);
-        let rounded = match s.outline {
-            Outline::Rect => Some(0.0),
-            Outline::Round(k) => Some(k * r.w.min(r.h)),
-            _ => None,
-        };
-        let solid = s.line.is_none_or(|l| l.style == LineStyle::Single);
-        if let (Some(radius), 0.0, true) = (rounded, s.turn, solid) {
-            let mut quad = fill(b, s.fill.map_or(gpui::transparent_black(), |(c, a)| color(c).opacity(a)));
-            quad.corner_radii = Corners::all(v.len(radius));
-            w.paint_quad(quad.clone());
-            if let Some(l) = s.line {
-                // Lines are centred on the edge.
-                let t = v.len(l.width).max(hair(w));
-                let mut edge = fill(b.dilate(t / 2.0), gpui::transparent_black());
-                edge.corner_radii = Corners::all(v.len(radius) + if radius > 0.0 { t / 2.0 } else { px(0.0) });
-                edge.border_widths = gpui::Edges::all(t);
-                edge.border_color = color(l.color);
-                w.paint_quad(edge);
-            }
-            return;
-        }
-        let (sin, cos) = s.turn.to_radians().sin_cos();
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        let place = |x: f32, y: f32| {
-            let (dx, dy) = (x * r.w - r.w / 2.0, y * r.h - r.h / 2.0);
-            v.at(cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
-        };
-        let (strokes, closed) = around_of(&s.outline, r);
-        if let Some((c, a)) = s.fill
-            && closed
-            && let Some(p) = trace(&strokes, PathBuilder::fill(), place)
-        {
-            w.paint_path(p, color(c).opacity(a));
-        }
-        if let Some(l) = s.line {
-            let width = v.len(l.width).max(hair(w));
-            if let Some(p) = trace(&strokes, dashes(PathBuilder::stroke(width), l.style, width), place) {
-                w.paint_path(p, color(l.color));
-            }
-        }
-    }
-
     /// A page as a small picture of itself: text as bars, everything else as it is.
     pub fn miniature(&mut self, v: &View, w: &mut Window, cx: &mut App) {
         let thin = hair(w);
@@ -428,7 +149,9 @@ impl Painter {
                     let paint = border.color.map_or(theme().edge, color).opacity(0.6);
                     rule(v, *from, *to, &Border { style: LineStyle::Single, ..*border }, paint, w);
                 }
-                What::Art { rect, art, .. } => self.art(v, *rect, art, w, cx),
+                What::Art { rect, art, .. } => {
+                    draw::art(*rect, art, &mut Screen { painter: self, v, w, cx, fade: 1.0 });
+                }
                 What::Text { para, lines, x, y } => {
                     for l in lines.clone().map(|n| &para.lines[n]) {
                         for p in &l.pieces {
@@ -465,14 +188,139 @@ impl Painter {
     }
 }
 
+/// The window as something that pages are drawn on.
+struct Screen<'a, 'v> {
+    painter: &'a mut Painter,
+    v: &'a View<'v>,
+    w: &'a mut Window,
+    cx: &'a mut App,
+    /// How strong the letters and lines are.
+    fade: f32,
+}
+
+impl Canvas for Screen<'_, '_> {
+    fn begins(&mut self, item: &Placed) -> bool {
+        let margin = matches!(item.area, Area::Header | Area::Footer);
+        // Headers and footers step back while the text is being written.
+        self.fade = if margin && self.v.margins.is_none() { 0.62 } else { 1.0 };
+        self.v.margins.is_none_or(|only| only == margin)
+    }
+
+    fn shows(&self, area: Rect) -> bool {
+        self.v.shows(area)
+    }
+
+    fn fill(&mut self, area: Rect, c: Rgb) {
+        if self.shows(area) {
+            self.w.paint_quad(fill(self.v.rect(area), color(c)));
+        }
+    }
+
+    fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, c: Rgb) {
+        rule(self.v, from, to, border, color(c).opacity(self.fade), self.w);
+    }
+
+    fn letters(&mut self, _: &ParaBox, letters: &[Letter]) {
+        let (painter, v, fade) = (&mut *self.painter, self.v, self.fade);
+        // Letters do not hide each other, so they can go to the window as one layer.
+        self.w.paint_layer(|w| letters.iter().for_each(|l| painter.letter(v, l, color(l.color).opacity(fade), w)));
+    }
+
+    fn image(&mut self, r: Rect, i: &Image) -> bool {
+        let v = self.v;
+        let bake = Bake::new(i.turn, i.flip, &i.crop);
+        let (bw, bh) = around((r.w, r.h), i.turn);
+        let outer = Rect::new(r.x + (r.w - bw) / 2.0, r.y + (r.h - bh) / 2.0, bw, bh);
+        // The whole picture is larger than what is left after cropping.
+        let whole = if bake.turn == 0 { i.whole(r) } else { outer };
+        let need = whole.w * v.scale * self.w.scale_factor();
+        match self.painter.pictures.get(&i.part, &bake, need, self.w, self.cx) {
+            Picture::Ready(i) => {
+                let _ = self.w.paint_image(v.rect(outer), v.rect(whole), Corners::default(), i, 0, false);
+            }
+            Picture::Loading => self.w.paint_quad(fill(v.rect(outer), theme().fill)),
+            Picture::Bad => return false,
+        }
+        true
+    }
+
+    fn shape(&mut self, r: Rect, s: &Shape) {
+        let (v, w) = (self.v, &mut *self.w);
+        let rounded = match s.outline {
+            Outline::Rect => Some(0.0),
+            Outline::Round(k) => Some(k * r.w.min(r.h)),
+            _ => None,
+        };
+        let solid = s.line.is_none_or(|l| l.style == LineStyle::Single);
+        if let (Some(radius), 0.0, true) = (rounded, s.turn, solid) {
+            let b = v.rect(r);
+            let mut quad = fill(b, s.fill.map_or(gpui::transparent_black(), |(c, a)| color(c).opacity(a)));
+            quad.corner_radii = Corners::all(v.len(radius));
+            w.paint_quad(quad.clone());
+            if let Some(l) = s.line {
+                // Lines are centred on the edge.
+                let t = v.len(l.width).max(hair(w));
+                let mut edge = fill(b.dilate(t / 2.0), gpui::transparent_black());
+                edge.corner_radii = Corners::all(v.len(radius) + if radius > 0.0 { t / 2.0 } else { px(0.0) });
+                edge.border_widths = gpui::Edges::all(t);
+                edge.border_color = color(l.color);
+                w.paint_quad(edge);
+            }
+            return;
+        }
+        let (steps, closed) = s.steps(r);
+        if let Some((c, a)) = s.fill
+            && closed
+            && let Some(p) = trace(&steps, PathBuilder::fill(), |x, y| v.at(x, y))
+        {
+            w.paint_path(p, color(c).opacity(a));
+        }
+        if let Some(l) = s.line {
+            let width = v.len(l.width).max(hair(w));
+            if let Some(p) = trace(&steps, dashed(PathBuilder::stroke(width), l.style, width), |x, y| v.at(x, y)) {
+                w.paint_path(p, color(l.color));
+            }
+        }
+    }
+
+    fn missing(&mut self, area: Rect, name: &str) {
+        missing(self.v, area, name, self.w, self.cx);
+    }
+
+    fn cell(&mut self, c: &CellAt, ground: Option<Rgb>) {
+        if self.v.selected.cells.contains_key(&c.id()) && self.shows(c.rect) {
+            self.w.paint_quad(fill(self.v.rect(c.rect), tint(ground)));
+        }
+    }
+
+    fn line(&mut self, para: &ParaBox, n: usize, (x, y): (f32, f32), ground: Option<Rgb>) {
+        let (v, l, shaped) = (self.v, &para.lines[n], &*para.shaped);
+        let chosen = v.selected.text.get(&para.para.id);
+        let hits = v.found.get(&para.para.id).map_or(&[][..], |f| f);
+        for r in hits {
+            let ink = if chosen == Some(r) { theme().found_now } else { theme().found };
+            for (a, z) in para.spans(n, r) {
+                let place = v.rect(Rect::new(x + a, y, z - a, l.height));
+                self.w.paint_quad(fill(place, ink).corner_radii(v.len(2.0)));
+            }
+        }
+        if let Some(r) = chosen.filter(|r| !hits.contains(r)) {
+            let mut spans = para.spans(n, r);
+            // The paragraph mark shows as selected too, so that empty lines do.
+            if r.end > shaped.len && n + 1 == para.lines.len() {
+                let end = spans.last().map_or_else(|| para.caret_x(n, shaped.len), |s| s.1);
+                spans.push((end, end + shaped.mark.size * 0.35));
+            }
+            for (a, z) in spans {
+                self.w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(ground)));
+            }
+        }
+    }
+}
+
 /// The thinnest line the screen can show.
 fn hair(w: &Window) -> Pixels {
     px(1.0 / w.scale_factor())
-}
-
-/// The colour that was painted last at a place.
-fn behind(fills: &[(Rect, Rgb)], x: f32, y: f32) -> Option<Rgb> {
-    fills.iter().rev().find(|(r, _)| r.contains(x, y)).map(|f| f.1)
 }
 
 /// The colour over what is selected. On some grounds another one is needed, or it would hardly show.
@@ -481,44 +329,15 @@ fn tint(under: Option<Rgb>) -> Hsla {
     all.into_iter().find(|c| contrast(on(*c, ground), ground) >= 1.3).unwrap_or(all[2])
 }
 
-/// The colour for text or lines that may not state one: black, or white on something dark.
-pub(crate) fn ink(c: Option<Rgb>, behind: Option<Rgb>) -> Hsla {
-    let dark = |c: Rgb| 0.299 * f32::from(c.0) + 0.587 * f32::from(c.1) + 0.114 * f32::from(c.2) < 96.0;
-    match (c, behind) {
-        (Some(c), _) => color(c),
-        (None, Some(b)) if dark(b) => gpui::white(),
-        _ => gpui::black(),
-    }
+/// The colour for text or lines that may not state one, on some ground.
+pub(crate) fn ink(c: Option<Rgb>, ground: Option<Rgb>) -> Hsla {
+    color(draw::ink(c, ground))
 }
 
-/// The lines that belong to letters: underlined, struck through.
-fn lines_of(f: &CharFormat, look: &Look, face: &Face, kind: Kind) -> Vec<Stripe> {
-    let mut out = Vec::new();
-    let line = |style, width| Border { style, width, space: 0.0, color: None };
-    if let Some((style, thick)) = f.underline
-        && !(f.underline_words && kind == Kind::Space)
-        && !matches!(kind, Kind::Break(_) | Kind::Object(_))
-    {
-        let (offset, width) = face.underline;
-        let width = (width * look.size).clamp(0.4, 4.0) * if thick { 2.0 } else { 1.0 };
-        let border = Border { color: f.underline_color, ..line(style, width) };
-        out.push(Stripe { y: -offset * look.size + width / 2.0, border });
-    }
-    if f.strike || f.double_strike {
-        let (offset, width) = face.strike;
-        let width = (width * look.size).max(0.4);
-        let style = if f.double_strike { LineStyle::Double } else { LineStyle::Single };
-        out.push(Stripe { y: -look.rise - offset * look.size, border: line(style, width) });
-    }
-    out
-}
-
-fn dashes(p: PathBuilder, style: LineStyle, width: Pixels) -> PathBuilder {
-    match style {
-        LineStyle::Dotted => p.dash_array(&[width, width]),
-        LineStyle::Dashed => p.dash_array(&[width * 4.0, width * 3.0]),
-        LineStyle::DotDash => p.dash_array(&[width * 4.0, width * 2.0, width, width * 2.0]),
-        _ => p,
+fn dashed(p: PathBuilder, style: LineStyle, width: Pixels) -> PathBuilder {
+    match draw::dashes(style) {
+        [] => p,
+        all => p.dash_array(&all.iter().map(|d| width * *d).collect::<Vec<_>>()),
     }
 }
 
@@ -554,7 +373,7 @@ pub fn stroke(p: Point<Pixels>, q: Point<Pixels>, thick: Pixels, style: LineStyl
             w.paint_underline(p, q.x - p.x, &wave);
         }
         _ => {
-            let mut path = dashes(PathBuilder::stroke(thick), style, thick);
+            let mut path = dashed(PathBuilder::stroke(thick), style, thick);
             path.move_to(p);
             path.line_to(q);
             if let Ok(path) = path.build() {
@@ -593,89 +412,47 @@ fn missing(v: &View, r: Rect, name: &str, w: &mut Window, cx: &mut App) {
     }
 }
 
-/// The outline of a shape in parts of its width and height, and whether it is closed.
-fn around_of(o: &Outline, r: Rect) -> (Strokes, bool) {
-    use Stroke::*;
-    // How far control points are from the ends of a quarter circle.
-    const ROUND: f32 = 0.552_284_8;
-    match o {
-        Outline::Rect => (vec![Move(0.0, 0.0), Line(1.0, 0.0), Line(1.0, 1.0), Line(0.0, 1.0), Close], true),
-        Outline::Path(p, closed) => {
-            let mut s: Strokes = p.iter().map(|(x, y)| Line(*x, *y)).collect();
-            if let Some(first) = p.first() {
-                s[0] = Move(first.0, first.1);
-            }
-            if *closed {
-                s.push(Close);
-            }
-            (s, *closed)
-        }
-        Outline::Ellipse | Outline::Round(_) => {
-            let (a, b) = match o {
-                Outline::Round(k) => {
-                    let c = k * r.w.min(r.h);
-                    ((c / r.w.max(0.01)).min(0.5), (c / r.h.max(0.01)).min(0.5))
-                }
-                _ => (0.5, 0.5),
-            };
-            let (i, j) = (a * (1.0 - ROUND), b * (1.0 - ROUND));
-            let s = vec![
-                Move(a, 0.0),
-                Line(1.0 - a, 0.0),
-                Cubic(1.0 - i, 0.0, 1.0, j, 1.0, b),
-                Line(1.0, 1.0 - b),
-                Cubic(1.0, 1.0 - j, 1.0 - i, 1.0, 1.0 - a, 1.0),
-                Line(a, 1.0),
-                Cubic(i, 1.0, 0.0, 1.0 - j, 0.0, 1.0 - b),
-                Line(0.0, b),
-                Cubic(0.0, j, i, 0.0, a, 0.0),
-                Close,
-            ];
-            (s, true)
-        }
-    }
-}
-
-fn trace(s: &Strokes, mut p: PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>) -> Option<Path> {
+fn trace(s: &[Step], mut p: PathBuilder, at: impl Fn(f32, f32) -> Point<Pixels>) -> Option<Path> {
     if s.len() < 2 {
         return None;
     }
     for s in s {
         match *s {
-            Stroke::Move(x, y) => p.move_to(at(x, y)),
-            Stroke::Line(x, y) => p.line_to(at(x, y)),
-            Stroke::Quad(a, b, x, y) => p.curve_to(at(x, y), at(a, b)),
-            Stroke::Cubic(a, b, c, d, x, y) => p.cubic_bezier_to(at(x, y), at(a, b), at(c, d)),
-            Stroke::Close => p.close(),
+            Step::Move(x, y) => p.move_to(at(x, y)),
+            Step::Line(x, y) => p.line_to(at(x, y)),
+            Step::Quad(a, b, x, y) => p.curve_to(at(x, y), at(a, b)),
+            Step::Cubic(a, b, c, d, x, y) => p.cubic_bezier_to(at(x, y), at(a, b), at(c, d)),
+            Step::Close => p.close(),
         }
     }
     p.build().ok()
 }
 
 /// Collects the outline of a letter in parts of the font size.
-struct Pen(Strokes, f32);
+struct Pen(Vec<Step>, f32);
 
 impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.0.push(Stroke::Move(x / self.1, y / self.1));
+        self.0.push(Step::Move(x / self.1, y / self.1));
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0.push(Stroke::Line(x / self.1, y / self.1));
+        self.0.push(Step::Line(x / self.1, y / self.1));
     }
     fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
         let k = self.1;
-        self.0.push(Stroke::Quad(a / k, b / k, x / k, y / k));
+        self.0.push(Step::Quad(a / k, b / k, x / k, y / k));
     }
     fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
         let k = self.1;
-        self.0.push(Stroke::Cubic(a / k, b / k, c / k, d / k, x / k, y / k));
+        self.0.push(Step::Cubic(a / k, b / k, c / k, d / k, x / k, y / k));
     }
     fn close(&mut self) {
-        self.0.push(Stroke::Close);
+        self.0.push(Step::Close);
     }
 }
 
-fn outline(face: &Face, glyph: u32) -> Strokes {
+/// The shape of a letter in parts of the font size, with up as positive.
+fn outline(face: &Face, glyph: u32) -> Vec<Step> {
     let mut pen = Pen(Vec::new(), face.upem);
     let font = FontRef::from_index(&face.data, face.index).ok();
     if let Some(g) = font.and_then(|f| f.outline_glyphs().get(skrifa::GlyphId::new(glyph))) {

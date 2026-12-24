@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 use write_doc::format::Edges;
+use write_layout::draw::around;
 use write_session::{picture_pixels, read_picture};
 
 /// What is done to the pixels before they are drawn. Angles are in tenths of a degree, crops in
@@ -285,13 +286,6 @@ fn turned(i: &RgbaImage, degrees: f32) -> RgbaImage {
         let c = |n: usize| if sum[3] > 0.0 { (sum[n] / sum[3]).round() as u8 } else { 0 };
         image::Rgba([c(0), c(1), c(2), sum[3].round() as u8])
     })
-}
-
-/// The size of the upright box around something that is turned.
-pub fn around(size: (f32, f32), degrees: f32) -> (f32, f32) {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let (sin, cos) = (sin.abs(), cos.abs());
-    (size.0 * cos + size.1 * sin, size.0 * sin + size.1 * cos)
 }
 
 #[cfg(test)]
