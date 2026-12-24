@@ -34,6 +34,39 @@ fn three_sections(name: &str, cx: &mut TestAppContext) -> App {
 
 const HEADER: &str = "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p><w:r><w:t>Chapter</w:t></w:r></w:p></w:hdr>";
 
+/// Opens a new document with this at its start.
+fn open_body(name: &str, body: &str, cx: &mut TestAppContext) -> App {
+    let folder = Folder::new(name);
+    let mut p = Package::read(&write_doc::Document::new(write_doc::Paper::A4).save().unwrap()).unwrap();
+    let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
+    let from = xml.find("<w:body>").unwrap() + 8;
+    p.set("word/document.xml", format!("{}{body}{}", &xml[..from], &xml[from..]).into_bytes());
+    let file = folder.at("body.docx");
+    std::fs::write(&file, p.write().unwrap()).unwrap();
+    start_in(folder, Some(file), cx)
+}
+
+/// Paragraphs that end sections, all on one page.
+fn short_sections(name: &str, count: usize, cx: &mut TestAppContext) -> App {
+    let one = |n: usize| {
+        let setup = "<w:sectPr><w:type w:val=\"continuous\"/></w:sectPr>";
+        format!("<w:p><w:pPr>{setup}</w:pPr><w:r><w:t>{n}</w:t></w:r></w:p>")
+    };
+    open_body(name, &(1..=count).map(one).collect::<String>(), cx)
+}
+
+/// The sign of a section, counted from one.
+fn sign(n: usize) -> &'static str {
+    format!("Section {n}").leak()
+}
+
+/// What the signs say to someone who cannot see them.
+fn notes(app: &mut App) -> Vec<String> {
+    let nodes = app.tree()["nodes"].as_object().unwrap().clone();
+    let notes = nodes.values().filter(|n| n["aria"]["role"] == "Note");
+    notes.filter_map(|n| Some(n["aria"]["label"].as_str()?.to_string())).collect()
+}
+
 /// Where the first page that shows is in the window.
 fn page(app: &mut App, n: usize) -> Bounds<Pixels> {
     app.desk(|d| {
@@ -114,12 +147,20 @@ fn signs_have_room_in_a_small_window(cx: &mut TestAppContext) {
     app.run(Act::Structure);
     app.run(Act::ToggleNav);
     app.keys("ctrl-pagedown ctrl-pagedown");
-    for wide in [1440.0, 1000.0, 860.0, 720.0] {
+    for (wide, pane) in [(1440.0, false), (1000.0, false), (860.0, false), (720.0, false), (720.0, true)] {
+        if pane {
+            app.run(Act::ToggleNav);
+        }
         app.cx.simulate_resize(size(px(wide), px(700.0)));
         app.cx.run_until_parked();
-        let names = ["Section 2", "Section 3", "Section break, same page", "Header follows Section 1"];
-        let places = names.map(|n| app.place(n));
+        let mut names = vec!["Section 2", "Section 3", "Section break, same page", "Header follows Section 1"];
+        // Nothing lies on the letters, so where there is no room beside them, one has to scroll.
+        let text = app.desk(|d| [72.0, 595.3 - 72.0].map(|x| d.in_window(2, x, 0.0).x));
+        names.retain(|n| app.shows(n));
+        assert!(names.len() == 4 || pane, "only {names:?} at {wide}");
+        let places: Vec<_> = names.iter().map(|n| app.place(n)).collect();
         for (n, a) in names.iter().zip(&places) {
+            assert!(a.right() <= text[0] || a.left() >= text[1], "{n} at {wide} lies on the text: {a:?}, {text:?}");
             assert!(a.left() >= px(0.0) && a.right() <= px(wide) && a.size.width > px(10.0), "{n} at {wide}: {a:?}");
             assert!(places.iter().all(|b| a == b || !a.intersects(b)), "{n} at {wide} is covered");
         }
@@ -134,4 +175,63 @@ fn pages_that_are_tiny_have_no_signs(cx: &mut TestAppContext) {
     assert!(app.shows("Section 1") && app.shows("Page break"));
     app.run(Act::Zoom(Zoom::Free(0.2)));
     assert!(!app.shows("Section 1") && !app.shows("Page break"));
+}
+
+#[gpui::test]
+fn signs_that_say_the_same_are_all_told(cx: &mut TestAppContext) {
+    let apart = "<w:p><w:r><w:t>text</w:t></w:r></w:p>".repeat(4);
+    let end = "<w:p><w:pPr><w:sectPr><w:type w:val=\"continuous\"/></w:sectPr></w:pPr></w:p>";
+    let mut app = open_body("alike", &format!("{apart}{end}{apart}{end}{apart}{end}{apart}"), cx);
+    app.run(Act::Structure);
+    let same = notes(&mut app).iter().filter(|n| *n == "Section break, same page").count();
+    assert_eq!(same, 2, "the last one is followed by the end, which needs a new page");
+}
+
+/// Many signs at one height would be pushed down to where they say something about other text.
+#[gpui::test]
+fn signs_stay_beside_what_they_are_about(cx: &mut TestAppContext) {
+    let mut app = short_sections("crowded", 26, cx);
+    app.run(Act::Structure);
+    app.run(Act::Zoom(Zoom::Free(0.7)));
+    let (tops, foot) = app.desk(|d| {
+        let s = d.session().borrow();
+        let sections = s.layout().structure(0).sections;
+        let tops: Vec<_> = sections.iter().map(|a| (a.section + 1, d.in_window(0, 0.0, a.rect.y).y)).collect();
+        (tops, d.in_window(0, 0.0, s.layout().pages[0].size.1).y)
+    });
+    assert_eq!(tops.len(), 26);
+    let shown: Vec<_> = tops.iter().filter(|t| app.shows(sign(t.0))).collect();
+    assert!(shown.len() >= 8, "{shown:?}");
+    for (n, top) in shown {
+        let at = app.place(sign(*n));
+        assert!((at.top() - *top).abs() < px(32.0), "Section {n} is at {at:?} and not at {top:?}");
+        assert!(at.bottom() <= foot);
+    }
+    // Those without a sign of their own are told by the one before.
+    let said = notes(&mut app).join(", ") + ",";
+    assert!((1..=26).all(|n| said.contains(&format!("Section {n},"))), "{said}");
+}
+
+/// Nothing bad comes of a page with thousands of things to show.
+#[gpui::test]
+fn a_page_full_of_sections_is_still_drawn(cx: &mut TestAppContext) {
+    let frame = "<w:framePr w:w=\"900\" w:vAnchor=\"page\" w:hAnchor=\"page\" w:x=\"900\" w:y=\"900\"/>";
+    let one = format!("<w:p><w:pPr>{frame}<w:sectPr><w:type w:val=\"continuous\"/></w:sectPr></w:pPr></w:p>");
+    let mut app = open_body("full", &one.repeat(4000), cx);
+    let time = |app: &mut App| {
+        let mut all = [0; 5].map(|_| {
+            let t = std::time::Instant::now();
+            app.cx.update(|w, _| w.refresh());
+            app.cx.run_until_parked();
+            t.elapsed().as_secs_f32() * 1000.0
+        });
+        all.sort_by(f32::total_cmp);
+        all[2]
+    };
+    let without = time(&mut app);
+    app.run(Act::Structure);
+    let with = time(&mut app);
+    let sections = app.session(|s| s.layout().structure(0).sections.len());
+    assert!(sections >= 4000 && app.shows("Section 1"), "{sections}");
+    assert!(with < without + 40.0, "{with} ms with signs, {without} ms without");
 }

@@ -70,14 +70,7 @@ fn outline(h: &Heard, nodes: &[Value]) -> String {
 }
 
 fn heard(app: &mut App) -> Heard {
-    app.cx.simulate_accessibility_activation();
-    app.cx.run_until_parked();
-    let tree = app.cx.update(|w, cx| {
-        w.refresh();
-        w.draw(cx).clear(cx);
-        w.debug_a11y_tree_json().unwrap()
-    });
-    let mut out = Heard { tree: serde_json::from_str(&tree).unwrap(), lines: vec![] };
+    let mut out = Heard { tree: app.tree(), lines: vec![] };
     out.lines = out
         .runs(out.pages())
         .into_iter()

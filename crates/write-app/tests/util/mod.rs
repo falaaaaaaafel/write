@@ -140,6 +140,17 @@ impl App {
         self.cx.simulate_new_path_selection(|_| Some(file));
         self.cx.run_until_parked();
     }
+    /// The window as a screen reader gets it.
+    pub fn tree(&mut self) -> serde_json::Value {
+        self.cx.simulate_accessibility_activation();
+        self.cx.run_until_parked();
+        let tree = self.cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        });
+        serde_json::from_str(&tree).unwrap()
+    }
     pub fn windows(&self) -> usize {
         self.cx.windows().len()
     }

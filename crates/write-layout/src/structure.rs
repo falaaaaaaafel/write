@@ -2,12 +2,15 @@
 //! off, the text that a floating picture hangs on, and the section that a header comes from.
 use crate::{
     object::{Drawing, From, Place, Rect},
-    page::{Area, Layout, Page, What},
+    page::{Area, Layout, Page, What, Zone},
     section::{Start, Which},
     shape::Force,
 };
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use write_doc::model::{IdMap, NodeId};
+
+/// The height of a section on a page where it has no text.
+const LEAST: f32 = 12.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Structure {
@@ -40,9 +43,13 @@ pub enum Break {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BreakAt {
     pub what: Break,
+    /// Where the text ends, if there is some beside it.
     pub from: f32,
+    /// The edge of the page's text on that side, which can be the left one.
     pub to: f32,
     pub y: f32,
+    /// The section that begins there.
+    pub next: Option<usize>,
 }
 
 /// A paragraph that floating pictures hang on.
@@ -78,11 +85,9 @@ impl Layout {
         let Some(p) = self.pages.get(page) else { return Structure::default() };
         let sections = self.sections_on(page, p);
         let mut breaks = breaks(page, p);
-        breaks.extend(sections.iter().filter(|s| self.ends(page, s.section)).map(|s| BreakAt {
-            what: Break::Section(self.sections[s.section + 1].start),
-            from: s.rect.x,
-            to: s.rect.right(),
-            y: s.rect.bottom(),
+        breaks.extend(p.zones.iter().zip(&sections).filter_map(|(z, s)| {
+            let (r, next) = (s.rect, Some(s.section + 1));
+            Some(BreakAt { what: Break::Section(z.next?), from: r.x, to: r.right(), y: r.bottom(), next })
         }));
         breaks.sort_by(|a, b| a.y.total_cmp(&b.y));
         Structure { sections, breaks, holds: self.holds(page, p), margins: self.margins_on(p) }
@@ -95,24 +100,15 @@ impl Layout {
     }
 
     fn sections_on(&self, page: usize, p: &Page) -> Vec<SectionAt> {
-        let before = self.pages[..page].iter().rev().find_map(|p| p.zones.last()).map(|z| z.0);
-        let begins = |n: usize, section: usize| match n {
-            0 => before != Some(section),
-            _ => p.zones[n - 1].0 != section,
-        };
-        let at = |(n, (section, rect)): (usize, &(usize, Rect))| SectionAt {
-            section: *section,
-            rect: *rect,
-            begins: begins(n, *section),
+        let before = self.pages[..page].iter().rev().find_map(|p| p.zones.last()).map(|z| z.section);
+        let at = |(n, z): (usize, &Zone)| {
+            let before = if n == 0 { before } else { Some(p.zones[n - 1].section) };
+            // One without height is made to show, unless the next one is there.
+            let free = p.zones.get(n + 1).is_none_or(|next| next.rect.y >= z.rect.y + LEAST);
+            let h = if free { z.rect.h.max(LEAST) } else { z.rect.h };
+            SectionAt { section: z.section, rect: Rect { h, ..z.rect }, begins: before != Some(z.section) }
         };
         p.zones.iter().enumerate().map(at).collect()
-    }
-
-    /// Whether a section that is on a page ends there, and another one follows.
-    fn ends(&self, page: usize, section: usize) -> bool {
-        let later = |p: &Page| p.zones.iter().any(|z| z.0 == section);
-        let next = self.pages[page + 1..].iter().find(|p| !p.zones.is_empty());
-        section + 1 < self.sections.len() && !next.is_some_and(|p| later(p))
     }
 
     fn holds(&self, page: usize, p: &Page) -> Vec<HoldAt> {
@@ -147,6 +143,16 @@ impl Layout {
         out
     }
 
+    /// The first section that has this header or footer. Two can name the same one.
+    fn written_for(&self, section: usize, footer: bool, which: Which) -> usize {
+        let part = |i: usize| {
+            let s = &self.sections[i];
+            (if footer { &s.footers } else { &s.headers }).get(&which)
+        };
+        let from = self.margin_from(section, footer, which);
+        (0..from).find(|i| part(*i).is_some() && part(*i) == part(from)).unwrap_or(from)
+    }
+
     fn margins_on(&self, p: &Page) -> Vec<MarginAt> {
         let at = |footer: bool| {
             let area = if footer { Area::Footer } else { Area::Header };
@@ -158,7 +164,7 @@ impl Layout {
                 _ => None,
             });
             let rect = texts.reduce(|a, b| a.around(&b))?;
-            Some(MarginAt { footer, which: p.which, rect, from: self.margin_from(p.section, footer, p.which) })
+            Some(MarginAt { footer, which: p.which, rect, from: self.written_for(p.section, footer, p.which) })
         };
         [false, true].into_iter().filter_map(at).collect()
     }
@@ -179,8 +185,10 @@ fn breaks(page: usize, p: &Page) -> Vec<BreakAt> {
     // In a table nothing is broken off.
     for item in p.items.iter().filter(|i| i.area == Area::Body && i.cell == NodeId::NONE) {
         let What::Text { para, lines, x, y } = &item.what else { continue };
-        if para.format.page_break_before && lines.start == 0 && page > 0 {
-            out.push(BreakAt { what: Break::Before, from: *x, to: x + para.width, y: *y });
+        // Lines that go around something may have been made anew for this page, and are counted anew then.
+        let begins = para.lines.get(lines.start).is_some_and(|l| l.chars.start == 0);
+        if para.format.page_break_before && begins && page > 0 {
+            out.push(BreakAt { what: Break::Before, from: *x, to: x + para.width, y: *y, next: None });
         }
         for n in lines.clone() {
             let line = &para.lines[n];
@@ -193,8 +201,8 @@ fn breaks(page: usize, p: &Page) -> Vec<BreakAt> {
             let left = spans.iter().map(|s| s.0).reduce(f32::min).unwrap_or(0.0);
             let right = spans.iter().map(|s| s.1).reduce(f32::max).unwrap_or(0.0);
             // On the side of the text where more is free.
-            let (from, to) = if left > para.width - right { (0.0, left) } else { (right, para.width) };
-            out.push(BreakAt { what, from: x + from, to: x + to, y: y + line.top + line.height / 2.0 });
+            let (from, to) = if left > para.width - right { (left, 0.0) } else { (right, para.width) };
+            out.push(BreakAt { what, from: x + from, to: x + to, y: y + line.top + line.height / 2.0, next: None });
         }
     }
     out

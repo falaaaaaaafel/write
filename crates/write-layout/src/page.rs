@@ -3,7 +3,7 @@ use crate::{
     fonts::Face,
     line::ParaBox,
     object::{Art, Rect},
-    section::{Section, Which},
+    section::{Section, Start, Which},
     table::{CellBox, TableBox},
 };
 use std::{ops::Range, sync::Arc};
@@ -26,6 +26,16 @@ pub struct Layout {
     tables: IdMap<Arc<TableBox>>,
 }
 
+/// The part of a page that a section takes up. It has no height when all of its text is elsewhere, as in
+/// frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zone {
+    pub section: usize,
+    pub rect: Rect,
+    /// How the next section begins, if this one ends here.
+    pub next: Option<Start>,
+}
+
 #[derive(Debug)]
 pub struct Page {
     pub size: (f32, f32),
@@ -37,8 +47,8 @@ pub struct Page {
     /// The space for text, after headers and footers took theirs.
     pub body: Rect,
     pub items: Vec<Placed>,
-    /// The areas that sections take up on this page.
-    pub zones: Vec<(usize, Rect)>,
+    /// The areas that sections take up on this page, one after the other.
+    pub zones: Vec<Zone>,
     /// Which of the headers and footers of its section it shows.
     pub which: Which,
 }

@@ -8,10 +8,12 @@ use crate::{
     theme::{raised, theme},
 };
 use gpui::{
-    AnyElement, Bounds, Hsla, IntoElement, PathBuilder, Role, SharedString, Window, div, fill, point, prelude::*, px,
+    AnyElement, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Role, SharedString, Window, div, fill, point,
+    prelude::*, px,
 };
+use std::collections::HashSet;
 use write_doc::format::LineStyle;
-use write_layout::{Break, Layout, Rect, Start, Structure, draw::Step};
+use write_layout::{Break, BreakAt, Layout, MarginAt, Rect, SectionAt, Start, Structure, draw::Step};
 use write_session::Margin;
 
 /// Signs have words from this scale on, and below the smaller one there are none.
@@ -21,7 +23,14 @@ const SIGNS: f32 = 0.25;
 const APART: f32 = 12.0;
 /// The size of a sign without words, and the room that words need on either side.
 const HIGH: f32 = 24.0;
-const NEEDED: (f32, f32) = (104.0, 150.0);
+const NEEDED: (f32, f32) = (104.0, 200.0);
+/// How far a sign may be from the height that it is about. One that would be pushed further by others is
+/// told by the one before it, which counts it.
+const DRIFT: f32 = HIGH + 4.0;
+/// How many of those are named.
+const NAMED: usize = 12;
+/// How many lines are drawn on a page. Nobody can tell more of them apart.
+const LINES: usize = 200;
 
 // --- On the page ------------------------------------------------------------------------------------
 
@@ -33,7 +42,8 @@ pub fn shades(v: &View, s: &Structure, w: &mut Window) {
         let more = point(px(x), px(y));
         w.paint_quad(fill(Bounds::from_corners(b.origin - more, b.bottom_right() + more), ink).corner_radii(px(round)));
     };
-    for a in &s.sections {
+    // One without height lies in the same place as the next.
+    for a in s.sections.iter().filter(|a| a.rect.h > 0.0) {
         shade(a.rect, (8.0, 0.0), 8.0, theme().section(a.section).soft);
     }
     for m in &s.margins {
@@ -46,17 +56,18 @@ pub fn shades(v: &View, s: &Structure, w: &mut Window) {
 
 /// What lies on the text: a line where something is broken off, and one from a picture to its text.
 pub fn marks(v: &View, s: &Structure, w: &mut Window) {
-    for b in &s.breaks {
-        let next = s.sections.iter().rfind(|a| a.rect.bottom() <= b.y + 0.1);
-        let ink = match (b.what, next) {
-            (Break::Section(_), Some(a)) => theme().section(a.section + 1).strong,
-            _ => theme().quiet,
-        };
-        let (gap, past) = (px(4.0), px(APART));
+    let mut drawn: HashSet<[i32; 3]> = HashSet::new();
+    let apart = |b: &&BreakAt| drawn.insert([b.from, b.to, b.y].map(|n| n.round() as i32));
+    for b in s.breaks.iter().filter(apart).take(LINES) {
+        let ink = b.next.map_or(theme().quiet, |n| theme().section(n).strong);
         let (from, to) = (v.at(b.from, b.y), v.at(b.to, b.y));
-        stroke(point(from.x + gap, from.y), point(to.x + past, to.y), px(1.5), LineStyle::Dashed, ink, w);
+        // Away from the text and past the edge, on whichever side that is.
+        let way = if b.to < b.from { -1.0 } else { 1.0 };
+        let ends = [point(from.x + px(4.0 * way), from.y), point(to.x + px(APART * way), to.y)];
+        let [a, z] = if way < 0.0 { [ends[1], ends[0]] } else { ends };
+        stroke(a, z, px(1.5), LineStyle::Dashed, ink, w);
     }
-    for (h, p) in s.holds.iter().flat_map(|h| h.pictures.iter().map(move |p| (h, p.rect))) {
+    for (h, p) in s.holds.iter().flat_map(|h| h.pictures.iter().map(move |p| (h, p.rect))).take(LINES) {
         let Some(Tie { from: a, to: z, bow }) = tie(&h.lines, p) else { continue };
         let ink = theme().rose;
         let steps = [Step::Move(a.0, a.1), Step::Cubic(a.0 + bow.0, a.1 + bow.1, z.0 - bow.0, z.1 - bow.1, z.0, z.1)];
@@ -119,9 +130,17 @@ pub struct Room {
     pub scale: f32,
 }
 
+/// What a sign is about.
+#[derive(Clone, Copy)]
+enum About {
+    Section(SectionAt),
+    Margin(MarginAt),
+    Break(Break),
+    /// Pictures that hang on some text, and whether they move with it.
+    Pictures(bool),
+}
+
 struct Sign {
-    /// The height that it is about, from the top of the desk.
-    y: f32,
     image: &'static str,
     ink: Hsla,
     ground: Hsla,
@@ -129,9 +148,55 @@ struct Sign {
     more: Option<SharedString>,
 }
 
-impl Sign {
-    fn high(&self, words: bool) -> f32 {
-        if words && self.more.is_some() { 40.0 } else { HIGH }
+impl About {
+    /// How high its sign is.
+    fn high(self, words: bool) -> f32 {
+        let two = matches!(self, About::Section(SectionAt { begins: true, .. }));
+        if words && two { 40.0 } else { HIGH }
+    }
+
+    fn sign(self, layout: &Layout, page: usize) -> Sign {
+        let t = theme();
+        let of = |image, ink, ground, name: SharedString| Sign { image, ink, ground, name, more: None };
+        match self {
+            About::Section(a) => {
+                let (tint, setup) = (t.section(a.section), &layout.sections[a.section]);
+                let (image, more) = match (setup.size.0 > setup.size.1, setup.columns.len()) {
+                    (true, 1) => ("rectangle", "Landscape".to_string()),
+                    (false, 1) => ("file", "Portrait".into()),
+                    (_, 2) => ("columns", "Two columns".into()),
+                    (_, 3) => ("columns", "Three columns".into()),
+                    (_, n) => ("columns", format!("{n} columns")),
+                };
+                let name = format!("Section {}", a.section + 1).into();
+                Sign { more: a.begins.then(|| more.into()), ..of(image, tint.strong, tint.soft, name) }
+            }
+            About::Margin(m) => {
+                let (section, tint) = (layout.pages[page].section, t.section(m.from));
+                let what = margin_name(&Margin { page, footer: m.footer, which: m.which, section, from: m.from });
+                let (image, word) = match (m.from == section, m.footer) {
+                    (false, _) => ("link-simple", "follows"),
+                    (true, false) => ("page-header", "of"),
+                    (true, true) => ("page-footer", "of"),
+                };
+                of(image, tint.text, tint.soft, format!("{what} {word} Section {}", m.from + 1).into())
+            }
+            About::Break(what) => {
+                let name = match what {
+                    Break::Page => "Page break",
+                    Break::Column => "Column break",
+                    Break::Before => "Starts a new page",
+                    Break::Section(Start::Continuous) => "Section break, same page",
+                    Break::Section(Start::NextPage) => "Section break, next page",
+                    Break::Section(Start::NextColumn) => "Section break, next column",
+                    Break::Section(Start::EvenPage) => "Section break, even page",
+                    Break::Section(Start::OddPage) => "Section break, odd page",
+                };
+                of("page-break", t.quiet, t.surface, name.into())
+            }
+            About::Pictures(true) => of("anchor-simple", t.rose, t.surface, "Moves with this text".into()),
+            About::Pictures(false) => of("push-pin-simple", t.rose, t.surface, "Keeps its place on the page".into()),
+        }
     }
 }
 
@@ -140,104 +205,102 @@ pub fn signs(layout: &Layout, page: usize, s: &Structure, room: &Room) -> Vec<An
     if room.scale < SIGNS {
         return vec![];
     }
-    let (t, k) = (theme(), room.factor);
+    let k = room.factor;
     let y = |v: f32| room.paper.y + v * k;
-    let sections = s.sections.iter().map(|a| {
-        let (tint, setup) = (t.section(a.section), &layout.sections[a.section]);
-        let (image, more) = match (setup.size.0 > setup.size.1, setup.columns.len()) {
-            (true, 1) => ("rectangle", "Landscape".to_string()),
-            (false, 1) => ("file", "Portrait".into()),
-            (_, 2) => ("columns", "Two columns".into()),
-            (_, 3) => ("columns", "Three columns".into()),
-            (_, n) => ("columns", format!("{n} columns")),
-        };
-        Sign {
-            y: y(a.rect.y),
-            image,
-            ink: tint.strong,
-            ground: tint.soft,
-            name: format!("Section {}", a.section + 1).into(),
-            more: a.begins.then(|| more.into()),
-        }
-    });
-    let mut right: Vec<Sign> = Vec::new();
+    let sections = s.sections.iter().map(|a| (y(a.rect.y), About::Section(*a))).collect();
+    let mut right: Vec<(f32, About)> = Vec::new();
     if layout.sections.len() > 1 {
-        right.extend(s.margins.iter().map(|m| {
-            let (section, tint) = (layout.pages[page].section, t.section(m.from));
-            let what = margin_name(&Margin { page, footer: m.footer, which: m.which, section, from: m.from });
-            let (image, word) = match (m.from == section, m.footer) {
-                (false, _) => ("link-simple", "follows"),
-                (true, false) => ("page-header", "of"),
-                (true, true) => ("page-footer", "of"),
-            };
-            let name = format!("{what} {word} Section {}", m.from + 1).into();
-            Sign { y: y(m.rect.middle().1) - HIGH / 2.0, image, ink: tint.text, ground: tint.soft, name, more: None }
-        }));
+        right.extend(s.margins.iter().map(|m| (y(m.rect.middle().1) - HIGH / 2.0, About::Margin(*m))));
     }
-    right.extend(s.breaks.iter().map(|b| {
-        let name = match b.what {
-            Break::Page => "Page break",
-            Break::Column => "Column break",
-            Break::Before => "Starts a new page",
-            Break::Section(Start::Continuous) => "Section break, same page",
-            Break::Section(Start::NextPage) => "Section break, next page",
-            Break::Section(Start::NextColumn) => "Section break, next column",
-            Break::Section(Start::EvenPage) => "Section break, even page",
-            Break::Section(Start::OddPage) => "Section break, odd page",
-        };
-        Sign {
-            y: y(b.y) - HIGH / 2.0,
-            image: "page-break",
-            ink: t.quiet,
-            ground: t.surface,
-            name: name.into(),
-            more: None,
-        }
-    }));
+    right.extend(s.breaks.iter().map(|b| (y(b.y) - HIGH / 2.0, About::Break(b.what))));
     for h in &s.holds {
         let at = y(h.lines.first().map_or(0.0, |r| r.middle().1)) - HIGH / 2.0;
         // Pictures that hang on the same text have one sign.
-        for (moves, image, name) in
-            [(true, "anchor-simple", "Moves with this text"), (false, "push-pin-simple", "Keeps its place on the page")]
-        {
-            if h.pictures.iter().any(|p| p.moves == moves) {
-                right.push(Sign { y: at, image, ink: t.rose, ground: t.surface, name: name.into(), more: None });
-            }
-        }
+        let kinds = [true, false].into_iter().filter(|moves| h.pictures.iter().any(|p| p.moves == *moves));
+        right.extend(kinds.map(|moves| (at, About::Pictures(moves))));
     }
-    right.sort_by(|a, b| a.y.total_cmp(&b.y));
+    right.sort_by(|a, b| a.0.total_cmp(&b.0));
     let edges = s.sections.iter().map(|a| (a.rect.x, a.rect.right()));
     let body = layout.pages[page].body;
     let (from, to) = edges.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((body.x, body.right()));
     let x = |v: f32| room.paper.x + v * k;
-    // Where there is no room beside the text, a sign goes to the edge of the desk.
-    let from = (x(from) - APART).max(room.left + HIGH);
-    let to = (x(to) + APART).min(room.right - HIGH);
-    let words = |wide: f32, needed: f32| room.scale >= WORDS && wide >= needed;
-    let left = column(sections.collect(), true, (room.left, from), words(from - room.left, NEEDED.0));
-    left.chain(column(right, false, (to, room.right), words(room.right - to, NEEDED.1))).collect()
+    let sides = [
+        Side { name: "left", from: room.left, to: x(from) - APART, needed: NEEDED.0, all: sections },
+        Side { name: "right", from: x(to) + APART, to: room.right, needed: NEEDED.1, all: right },
+    ];
+    sides.into_iter().flat_map(|side| side.show(layout, page, room)).collect()
 }
 
-/// Signs one below the other, as close to their height as the others let them be.
-fn column(all: Vec<Sign>, left: bool, (from, to): (f32, f32), words: bool) -> impl Iterator<Item = AnyElement> {
-    let mut free = f32::MIN;
-    all.into_iter().map(move |s| {
-        let y = s.y.max(free);
-        free = y + s.high(words) + 4.0;
-        let place = div().absolute().left(px(from)).w(px(to - from)).top(px(y)).flex();
-        place.when(left, |d| d.justify_end()).child(show(s, words)).into_any_element()
-    })
+/// The signs on one side of the text.
+struct Side {
+    name: &'static str,
+    from: f32,
+    to: f32,
+    /// How much room words take there.
+    needed: f32,
+    /// The height that each is about, from the top of the desk down.
+    all: Vec<(f32, About)>,
 }
 
-fn show(s: Sign, words: bool) -> AnyElement {
+impl Side {
+    /// Signs one below the other, as close to their height as the others let them be. None lies on the
+    /// text: where there is no room beside it, one has to scroll.
+    fn show(self, layout: &Layout, page: usize, room: &Room) -> Vec<AnyElement> {
+        let wide = self.to - self.from;
+        if wide < HIGH {
+            return vec![];
+        }
+        let words = room.scale >= WORDS && wide >= self.needed;
+        // Each with those that it tells besides itself: the first of them, and how many there are.
+        let mut out: Vec<(f32, About, Vec<About>, usize)> = Vec::new();
+        for (at, about) in self.all {
+            let free = out.last().map_or(f32::MIN, |(y, a, ..)| y + a.high(words) + 4.0);
+            let y = at.max(free);
+            let fits = y - at <= DRIFT && (y == at || y + about.high(words) <= room.paper.bottom());
+            match out.last_mut().filter(|_| !fits) {
+                Some((.., named, count)) => {
+                    if named.len() < NAMED {
+                        named.push(about);
+                    }
+                    *count += 1;
+                }
+                None => out.push((y, about, vec![], 0)),
+            }
+        }
+        let left = self.name == "left";
+        let one = |(n, (y, about, named, count)): (usize, (f32, About, Vec<About>, usize))| {
+            let named = named.into_iter().map(|a| a.sign(layout, page).name).collect();
+            let id = (ElementId::from((self.name, page)), n.to_string());
+            let sign = show(id.into(), about.sign(layout, page), about.high(words), (named, count), words);
+            let place = div().absolute().left(px(self.from)).w(px(wide)).top(px(y)).flex();
+            place.when(left, |d| d.justify_end()).child(sign).into_any_element()
+        };
+        out.into_iter().enumerate().map(one).collect()
+    }
+}
+
+/// What a sign says of others: "Section 2, Section break, same page (3) and 7 more".
+fn listed(names: &[SharedString], count: usize) -> String {
+    let mut out = String::new();
+    for same in names.chunk_by(|a, b| a == b) {
+        out += &format!(", {}", same[0]);
+        if same.len() > 1 {
+            out += &format!(" ({})", same.len());
+        }
+    }
+    if count > names.len() {
+        out += &format!(" and {} more", count - names.len());
+    }
+    out
+}
+
+fn show(id: ElementId, s: Sign, high: f32, (others, count): (Vec<SharedString>, usize), words: bool) -> AnyElement {
     let t = theme();
-    let (high, name) = (s.high(words), s.name.clone());
-    let said: SharedString = match &s.more {
-        Some(more) => format!("{name}, {more}").into(),
-        None => name.clone(),
-    };
+    let name = s.name.clone();
+    let more = s.more.iter().map(|m| format!(", {m}")).collect::<String>();
+    let said: SharedString = format!("{name}{more}{}", listed(&others, count)).into();
     let sign = div()
-        .id(name.clone())
+        .id(id)
         .role(Role::Note)
         .aria_label(said.clone())
         .debug_selector({
@@ -262,13 +325,15 @@ fn show(s: Sign, words: bool) -> AnyElement {
         let name = m.to_string();
         div().debug_selector(move || name.clone()).truncate().text_color(t.quiet).child(m)
     });
+    let rest = (count > 0).then(|| div().flex_none().text_color(t.quiet).child(format!("+{count}")));
     let sign = if words {
         sign.pl(px(8.0))
             .pr(px(11.0))
             .child(icon(s.image, 14.0, s.ink))
             .child(div().min_w_0().flex().flex_col().child(strong(div()).truncate().child(name)).children(more))
+            .children(rest)
     } else {
-        tipped(sign.justify_center().child(icon(s.image, 14.0, s.ink)), said)
+        sign.justify_center().child(icon(s.image, 14.0, s.ink))
     };
-    sign.into_any_element()
+    tipped(sign, said).into_any_element()
 }

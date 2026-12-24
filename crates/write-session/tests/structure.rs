@@ -93,7 +93,89 @@ fn a_page_break_beside_text_on_the_right_shows_on_its_left() {
     let b = of(&s, 0).breaks[0];
     let para = s.snapshot().body().paras()[0].id;
     let before = s.layout().caret(para, 0, false, 0).unwrap().x;
-    assert!((b.from - 72.0).abs() < 0.1 && (b.to - before).abs() < 0.1, "{b:?} before {before}");
+    // It always goes from the text to the edge.
+    assert!((b.from - before).abs() < 0.1 && (b.to - 72.0).abs() < 0.1, "{b:?} before {before}");
+}
+
+/// A document whose last section is set up like this.
+fn ending(body: &str, last: &str) -> Session {
+    let s = open(body);
+    changed(&s, "word/document.xml", |xml, _| {
+        let at = xml.rfind("<w:sectPr>").unwrap() + "<w:sectPr>".len();
+        format!("{}{last}{}", &xml[..at], &xml[at..])
+    })
+}
+
+const TWO: &str = "<w:cols w:num=\"2\"/>";
+
+#[test]
+fn a_break_tells_what_really_happens() {
+    // Paper of another size needs another page, whatever the section says.
+    let wide = "<w:type w:val=\"continuous\"/><w:pgSz w:w=\"16838\" w:h=\"11906\"/>";
+    let s = ending(&(end("one", "") + &p("two")), wide);
+    assert_eq!((line(&s, "two").0, breaks(&s, 0)), (1, vec![Break::Section(Start::NextPage)]));
+    // There is no next column after the last one, nor with other columns.
+    let next = "<w:type w:val=\"nextColumn\"/>";
+    let s = ending(&(end("one", TWO) + &end("two", &format!("{next}{TWO}")) + &p("three")), &format!("{next}{TWO}"));
+    assert_eq!((line(&s, "two").0, line(&s, "three").0), (0, 1));
+    assert_eq!(breaks(&s, 0), [Break::Section(Start::NextColumn), Break::Section(Start::NextPage)]);
+}
+
+#[test]
+fn sections_in_columns_have_only_their_own() {
+    let next = "<w:type w:val=\"nextColumn\"/>";
+    let one = p("one") + &p("one more") + &end("one end", TWO);
+    let s = open(&(one + &end("two", &format!("{next}{TWO}")) + &p("three")));
+    let page = of(&s, 0);
+    let [a, b] = page.sections[..] else { panic!("{:?}", page.sections) };
+    assert!((a.rect.x - 72.0).abs() < 0.1 && a.rect.right() < 297.0, "{a:?}");
+    assert!(b.rect.x > 298.0 && (b.rect.right() - (595.3 - 72.0)).abs() < 0.1, "{b:?}");
+    // Each is as high as its text, and broken off below that.
+    assert!((a.rect.bottom() - line(&s, "one end").2).abs() < 8.1, "{a:?}");
+    assert!((b.rect.bottom() - line(&s, "two").2).abs() < 8.1 && b.rect.bottom() < a.rect.bottom() - 20.0, "{b:?}");
+    let ends: Vec<_> = page.breaks.iter().map(|b| (b.from, b.to, b.y)).collect();
+    assert_eq!(ends, [b, a].map(|s| (s.rect.x, s.rect.right(), s.rect.bottom())));
+}
+
+#[test]
+fn sections_move_with_text_in_the_middle_of_a_page() {
+    for (how, least) in [("center", 380.0), ("bottom", 700.0)] {
+        let s = open(&(p("one") + &end("one end", &format!("<w:vAlign w:val=\"{how}\"/>")) + &p("two")));
+        let page = of(&s, 0);
+        let (top, bottom) = (line(&s, "one").1, line(&s, "one end").2);
+        assert!(top > least, "{top}");
+        let r = page.sections[0].rect;
+        assert!(r.y <= top + 0.1 && r.y > top - 5.0 && r.bottom() >= bottom - 0.1, "{r:?} for {top} to {bottom}");
+        assert!((page.breaks[0].y - r.bottom()).abs() < 0.1);
+    }
+}
+
+#[test]
+fn a_section_that_is_all_in_a_frame_shows_too() {
+    let frame = "<w:framePr w:w=\"4000\" w:vAnchor=\"page\" w:hAnchor=\"page\" w:x=\"3000\" w:y=\"5000\"/>";
+    let title = format!("<w:p><w:pPr>{frame}</w:pPr><w:r><w:t>Title</w:t></w:r></w:p>");
+    let last = end("", "").replace("<w:pPr>", &format!("<w:pPr>{frame}"));
+    let s = open(&(title + &last + &p("two")));
+    assert_eq!((sections(&s, 0), sections(&s, 1)), (vec![(0, true)], vec![(1, true)]));
+    let page = of(&s, 0);
+    assert_eq!(page.breaks.len(), 1);
+    assert!(page.sections[0].rect.h > 10.0, "it can be seen: {:?}", page.sections);
+}
+
+/// A letterhead with a picture beside the text makes the lines of a long paragraph anew on each page.
+#[test]
+fn only_the_first_line_of_a_paragraph_starts_a_new_page() {
+    let long = "The quick brown fox jumps over the lazy dog and then it sleeps in the sun. ".repeat(160);
+    let body = p("first") + &format!("<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>{long}</w:t></w:r></w:p>");
+    let mut s = open(&body);
+    s.enter_margin(0, false).unwrap();
+    s.insert_pictures(&[NewPicture::of(png_bytes(96, 96)).unwrap()]).unwrap();
+    s.wrap_picture(Wrapping::Square).unwrap();
+    s.spot_picture(Align::Right, VAlign::Center).unwrap();
+    s.leave_margin().unwrap();
+    assert!(s.layout().pages.len() >= 4);
+    assert_eq!(breaks(&s, 1), [Break::Before]);
+    assert_eq!(breaks(&s, 2), []);
 }
 
 #[test]
@@ -176,19 +258,26 @@ fn a_header_tells_which_section_it_comes_from() {
 
 #[test]
 fn a_header_of_its_own_comes_from_its_section() {
-    let link = |id: &str| format!("<w:headerReference w:type=\"default\" r:id=\"{id}\"/>");
     let mut s = open(&(end("one", "") + &p("two")));
     s.enter_margin(0, false).unwrap();
     s.input("Chapter").unwrap();
-    // The second section gets a header by naming one.
-    let mut file = write_doc::package::Package::read(&s.draft().save().unwrap()).unwrap();
-    let xml = String::from_utf8(file.get("word/document.xml").unwrap().to_vec()).unwrap();
-    let from = xml.find("r:id=\"").unwrap() + 6;
-    let id = &xml[from..from + xml[from..].find('"').unwrap()];
-    let at = xml.rfind("<w:sectPr>").unwrap() + "<w:sectPr>".len();
-    file.set("word/document.xml", format!("{}{}{}", &xml[..at], link(id), &xml[at..]).into_bytes());
-    let s = Session::of(write_doc::Document::open(&file.write().unwrap()).unwrap(), fonts());
-    assert_eq!([0, 1].map(|n| headers(&s, n)), [[(false, 0)], [(false, 1)]]);
+    // The second section names a header: one that is like the first, or the very same.
+    let naming = |own: bool| {
+        changed(&s, "word/document.xml", |xml, file| {
+            let from = xml.find("r:id=\"").unwrap() + 6;
+            let mut id = xml[from..from + xml[from..].find('"').unwrap()].to_string();
+            if own {
+                let kind = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+                let bytes = file.get("word/header1.xml").unwrap().to_vec();
+                let new = file.add_part("word/header", "xml", kind, bytes).unwrap();
+                id = file.add_rel("word/document.xml", "header", &new, false).unwrap();
+            }
+            let at = xml.rfind("<w:sectPr>").unwrap() + "<w:sectPr>".len();
+            format!("{}<w:headerReference w:type=\"default\" r:id=\"{id}\"/>{}", &xml[..at], &xml[at..])
+        })
+    };
+    assert_eq!([0, 1].map(|n| headers(&naming(true), n)), [[(false, 0)], [(false, 1)]]);
+    assert_eq!([0, 1].map(|n| headers(&naming(false), n)), [[(false, 0)]; 2], "it is still that of the first");
 }
 
 #[test]
