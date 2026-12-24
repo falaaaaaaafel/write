@@ -35,7 +35,7 @@ pub(crate) fn state_folder(cx: &App) -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join("write-app")
 }
 
-fn paper() -> Paper {
+pub(crate) fn paper() -> Paper {
     let locale = ["LC_ALL", "LC_PAPER", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
     Paper::for_locale(&locale.unwrap_or_default())
 }

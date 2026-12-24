@@ -342,7 +342,7 @@ fn a_style_made_from_the_selection_and_changed_later() {
     s.use_named("Note to self").unwrap();
     s.format(&CharChange::Size(40.0)).unwrap();
     s.format_paras(&[ParaChange::Align(Align::Right)]).unwrap();
-    s.match_style("NoteToSelf").unwrap();
+    s.match_named("note to self").unwrap();
     assert_eq!(saved(&s), line(style, &[("", "one two "), ("<b/>", "three")]) + &line(style, &[("", "four")]));
     s.select_all();
     let look = s.look();

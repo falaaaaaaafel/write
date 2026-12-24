@@ -2,7 +2,7 @@
 use crate::{
     act::{Act, Do, Drop},
     assets::known_as,
-    combo::{Chosen, Combo, Leaving},
+    combo::{Chosen, Combo, Face, Leaving},
     desk::Desk,
     field::{Field, Typed},
     kit::{bare, big, group, icon, mark, press, small, split, unfolder},
@@ -12,8 +12,8 @@ use crate::{
     window::Shell,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, Pixels, SharedString, Window, canvas,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, Pixels, SharedString,
+    Window, canvas, div, prelude::*, px,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use write_doc::{
@@ -77,7 +77,7 @@ pub(crate) fn size_name(size: f32) -> String {
 }
 
 /// A size that was typed, to the half point that files can hold.
-fn read_size(text: &str) -> Option<f32> {
+pub(crate) fn read_size(text: &str) -> Option<f32> {
     let n: f32 = text.trim().trim_end_matches("pt").trim().replace(',', ".").parse().ok()?;
     let n = (n * 2.0).round() / 2.0;
     (SIZE_RANGE.0..=SIZE_RANGE.1).contains(&n).then_some(n)
@@ -109,6 +109,13 @@ pub(crate) fn typeface(s: &Session, font: &str) -> Option<SharedString> {
     // The stand-in for fonts of signs has no letters worth reading.
     let family = s.fonts().drawn_with(font).filter(|f| *f != SIGNS)?;
     Some(known_as(family).to_string().into())
+}
+
+/// The fonts that a document can use, and how to write their names in them.
+pub(crate) fn font_choices(desk: &Entity<Desk>, cx: &App) -> (Rc<[SharedString]>, Face) {
+    let session = desk.read(cx).session().clone();
+    let names = session.borrow().fonts().families().into_iter().map(Into::into).collect();
+    (names, Rc::new(move |name: &str| typeface(&session.borrow(), name)))
 }
 
 /// Text that looks like a style.
@@ -203,10 +210,8 @@ impl Home {
 
     /// Offers the fonts that this document can use.
     pub fn offer_fonts(&self, desk: &Entity<Desk>, cx: &mut Context<Shell>) {
-        let session = desk.read(cx).session().clone();
-        let names: Rc<[SharedString]> = session.borrow().fonts().families().into_iter().map(Into::into).collect();
-        let face = move |name: &str| typeface(&session.borrow(), name);
-        self.font.update(cx, |c, _| c.offer(names, Some(Rc::new(face))));
+        let (names, face) = font_choices(desk, cx);
+        self.font.update(cx, |c, _| c.offer(names, Some(face)));
     }
 }
 
@@ -403,7 +408,8 @@ impl Shell {
         let quick = all.iter().filter(|c| c.quick).count();
         let at = now.filter(|i| *i < quick).unwrap_or(0) / cards * cards;
         let shown = (at..(at + cards).min(quick)).map(|i| {
-            let act = Act::Style(all[i].draft.name.clone().into());
+            let name = SharedString::from(all[i].draft.name.clone());
+            let (act, more) = (Act::Style(name.clone()), Act::StyleMenu(name));
             let on = now == Some(i);
             press(("style", i), style_name(&all[i].draft.name), act, true)
                 .w(px(84.0))
@@ -413,6 +419,10 @@ impl Shell {
                 .when(on, |d| d.border_color(t.chosen_edge))
                 .hover(|s| s.bg(t.chosen))
                 .active(|s| s.bg(t.press))
+                .on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                    cx.stop_propagation();
+                    w.dispatch_action(Box::new(Do(more.clone())), cx);
+                })
                 .child(card(s, &all[i]))
         });
         let more = unfolder("All Styles", Drop::Styles, open).w(px(20.0)).h(px(72.0));
@@ -435,6 +445,7 @@ impl Shell {
         let list = look.list();
         let lists = |kinds: Vec<(String, ListKind, Picture)>, columns, size| {
             let pick = |(name, kind, face): (String, ListKind, Picture)| Pick {
+                more: None,
                 on: list.as_ref() == Some(&kind),
                 name: name.into(),
                 act: Act::SetList(Some(kind)),
@@ -443,7 +454,7 @@ impl Shell {
             vec![
                 Item::Grid(columns, size, 6.0, kinds.into_iter().map(pick).collect()),
                 Item::Line,
-                Item::Act("x", t.quiet, "No List", Act::SetList(None), list.is_some()),
+                Item::act("x", t.quiet, "No List", Act::SetList(None), list.is_some()),
             ]
         };
         match of {
@@ -452,6 +463,7 @@ impl Shell {
                 let rows = UNDERLINES.iter().map(|(name, value)| {
                     let kind = kind_of(value);
                     Item::Row(Pick {
+                        more: None,
                         name: (*name).into(),
                         act: Act::Letters(CharChange::Underline(Some(value))),
                         on: now == Some((Some(kind), *value == "words")),
@@ -459,13 +471,14 @@ impl Shell {
                     })
                 });
                 let none = Act::Letters(CharChange::Underline(None));
-                rows.chain([Item::Line, Item::Act("x", t.quiet, "No Underline", none, now.is_some())]).collect()
+                rows.chain([Item::Line, Item::act("x", t.quiet, "No Underline", none, now.is_some())]).collect()
             }
             Drop::Highlight => {
                 let now = look.letter(|f| f.highlight);
                 let pick = |(name, c): &(&'static str, Rgb)| {
                     let c = *c;
                     Pick {
+                        more: None,
                         name: apart(name),
                         act: Act::Letters(CharChange::Highlight(Some(name))),
                         on: now == Some(Some(c)),
@@ -476,12 +489,13 @@ impl Shell {
                 vec![
                     Item::Grid(5, (36.0, 28.0), 5.0, HIGHLIGHTS.iter().map(pick).collect()),
                     Item::Line,
-                    Item::Act("x", t.quiet, "No Color", none, now != Some(None)),
+                    Item::act("x", t.quiet, "No Color", none, now != Some(None)),
                 ]
             }
             Drop::Color => {
                 let now = look.letter(|f| f.color);
                 let pick = |p: Paint| Pick {
+                    more: None,
                     name: hex(p.rgb).into(),
                     act: Act::Letters(CharChange::Color(Some(p))),
                     on: now == Some(Some(p.rgb)),
@@ -492,6 +506,7 @@ impl Shell {
                 self.home.hex.update(cx, |f, cx| f.set(&now.flatten().map_or(String::new(), hex), cx));
                 vec![
                     Item::Row(Pick {
+                        more: None,
                         name: "Automatic".into(),
                         act: Act::Letters(CharChange::Color(None)),
                         on: now == Some(None),
@@ -546,6 +561,7 @@ impl Shell {
                     let same = |l: LineHeight| matches!(l, LineHeight::Multiple(m) if (m - n).abs() < 0.005);
                     let name = if n == 1.15 { "1.15".to_string() } else { format!("{n:.1}") };
                     Item::Row(Pick {
+                        more: None,
                         name: name.clone().into(),
                         act: Act::Paras(vec![ParaChange::Line(LineHeight::Multiple(n))]),
                         on: now.is_some_and(same),
@@ -571,8 +587,10 @@ impl Shell {
                 rows.into_iter()
                     .chain([
                         Item::Line,
-                        Item::Act("arrow-line-up-duo", t.green, above, up, true),
-                        Item::Act("arrow-line-down-duo", t.green, below, down, true),
+                        Item::act("arrow-line-up-duo", t.green, above, up, true),
+                        Item::act("arrow-line-down-duo", t.green, below, down, true),
+                        Item::Line,
+                        Item::act("paragraph-duo", t.green, "Line Spacing Options…", Act::Paragraph, true),
                     ])
                     .collect()
             }
@@ -584,6 +602,7 @@ impl Shell {
                     Pick {
                         name: style_name(&choice.draft.name),
                         act: Act::Style(choice.draft.name.clone().into()),
+                        more: Some(Act::StyleMenu(choice.draft.name.clone().into())),
                         on: now == Some(i),
                         face: Rc::new(move || card_with(&choice, faces.clone())),
                     }
@@ -596,11 +615,27 @@ impl Shell {
                 if !others.is_empty() {
                     items.extend([Item::Head("Other Styles in This Document"), Item::Grid(5, size, 6.0, others)]);
                 }
-                items
-                    .extend([Item::Line, Item::Act("eraser-duo", t.text, "Clear All Formatting", Act::ClearAll, true)]);
+                items.extend([Item::Foot, Item::act("plus-circle-duo", t.violet, "New Style…", Act::NewStyle, true)]);
+                if let Some(i) = now {
+                    items.extend(style_items(&all[i].draft.name));
+                }
+                items.push(Item::act("eraser-duo", t.text, "Clear All Formatting", Act::ClearAll, true));
                 items
             }
         }
+    }
+
+    /// What can be done with a style, at the mouse.
+    pub(crate) fn style_menu(&mut self, name: &SharedString, w: &mut Window, cx: &mut Context<Self>) {
+        let apply = Item::act(
+            "paint-brush-duo",
+            theme().violet,
+            format!("Apply {}", style_name(name)),
+            Act::Style(name.clone()),
+            true,
+        );
+        let items = std::iter::once(apply).chain(style_items(name)).collect();
+        self.menu = Some(Menu::new(w.mouse_position(), None, items, w, cx));
     }
 
     /// Lets the boxes for the font and its size show what the selected text has.
@@ -627,6 +662,16 @@ impl Shell {
 
 pub(crate) fn hex(c: Rgb) -> String {
     format!("{:02X}{:02X}{:02X}", c.0, c.1, c.2)
+}
+
+/// What can be done with a style itself.
+fn style_items(name: &str) -> [Item; 2] {
+    let (t, shown, name) = (theme(), style_name(name), SharedString::from(name.to_string()));
+    let update = format!("Update {shown} to Match Selection");
+    [
+        Item::act("arrows-clockwise-duo", t.violet, update, Act::MatchStyle(name.clone()), true),
+        Item::act("pencil-simple-duo", t.violet, format!("Modify {shown}…"), Act::ModifyStyle(name), true),
+    ]
 }
 
 /// The style that is shown as the one in use: that of the letters, or else of the paragraphs.

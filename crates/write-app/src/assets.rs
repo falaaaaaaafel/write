@@ -13,7 +13,7 @@ macro_rules! icons {
 }
 
 icons! {
-    "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check" "swap"
+    "file-text-fill" "magnifying-glass" "caret-down" "caret-up" "x" "minus" "square" "copy-simple" "plus" "check" "swap" "paragraph-duo" "plus-circle-duo" "arrows-clockwise-duo" "pencil-simple-duo" "numpad-duo"
     "file-plus-duo" "folder-open-duo" "file-doc-duo" "sidebar-simple-duo" "magnifying-glass-plus-duo"
     "magnifying-glass-minus-duo" "floppy-disk-duo" "floppy-disk-back-duo" "arrow-u-up-left-duo"
     "arrow-u-up-right-duo" "clipboard-duo" "clipboard-text-duo" "scissors-duo" "copy-duo" "selection-all-duo"

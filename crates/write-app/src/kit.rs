@@ -5,7 +5,7 @@ use crate::{
     theme::{floating, theme},
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Bounds, Context, Div, ElementId, FontWeight, Global, Hsla, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role, SharedString, Stateful, Svg,
     Task, Toggled, Window, canvas, div, fill, point, prelude::*, px, size, svg,
 };
@@ -50,6 +50,11 @@ pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
     svg().path(format!("{name}.svg")).size(px(size)).flex_none().text_color(color)
 }
 
+/// Set while a menu is open. What it says matters more than any tip.
+pub struct Hushed(pub bool);
+
+impl Global for Hushed {}
+
 struct Tip {
     text: SharedString,
     key: Option<SharedString>,
@@ -58,8 +63,11 @@ struct Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
+        if cx.try_global::<Hushed>().is_some_and(|h| h.0) {
+            return div();
+        }
         div().pt(self.drop).child(
             div()
                 .flex()
@@ -87,16 +95,6 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, 
     // The lower edge, so that the tip never covers what it is about.
     let (foot, below) = (Rc::new(Cell::new(px(0.))), px(8.));
     let seen = foot.clone();
-    plain_press(id, name, act, on)
-        .tooltip(move |w, cx| {
-            let drop = (foot.get() - w.mouse_position().y + below).max(px(14.));
-            cx.new(|_| Tip { text: tip.clone(), key: key.clone(), drop }).into()
-        })
-        .child(canvas(move |b, _, _| seen.set(b.bottom()), |_, _, _, _| ()).absolute().inset_0())
-}
-
-/// The same without a tip, for when what it opens is there already.
-fn plain_press(id: impl Into<ElementId>, name: SharedString, act: Act, on: bool) -> Stateful<Div> {
     let selector = name.clone();
     div()
         .id(id)
@@ -118,6 +116,11 @@ fn plain_press(id: impl Into<ElementId>, name: SharedString, act: Act, on: bool)
                 .focus_visible(|s| s.border_color(theme().accent))
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
         })
+        .tooltip(move |w, cx| {
+            let drop = (foot.get() - w.mouse_position().y + below).max(px(14.));
+            cx.new(|_| Tip { text: tip.clone(), key: key.clone(), drop }).into()
+        })
+        .child(canvas(move |b, _, _| seen.set(b.bottom()), |_, _, _, _| ()).absolute().inset_0())
 }
 
 /// A large button: a picture above its name.
@@ -171,9 +174,8 @@ pub fn mark(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: b
 /// The narrow button that opens a list.
 pub fn unfolder(name: &'static str, of: Drop, open: bool) -> Stateful<Div> {
     let t = theme();
-    let d =
-        if open { plain_press(name, name.into(), Act::Drop(of), true) } else { press(name, name, Act::Drop(of), true) };
-    d.aria_expanded(open)
+    press(name, name, Act::Drop(of), true)
+        .aria_expanded(open)
         .flex()
         .items_center()
         .justify_center()
@@ -262,6 +264,45 @@ pub fn check(name: &'static str, on: Option<bool>) -> Stateful<Div> {
                 .children(sign.map(|s| icon(s, 10., t.on_accent))),
         )
         .child(name)
+}
+
+/// A button with a word on it. The main one is what most people want.
+pub fn button(name: &'static str, main: bool) -> Stateful<Div> {
+    let t = theme();
+    div()
+        .id(name)
+        .role(Role::Button)
+        .aria_label(name)
+        .debug_selector(|| name.to_string())
+        .tab_index(0)
+        .h(px(34.))
+        .px(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(10.))
+        .border_2()
+        .border_color(gpui::transparent_black())
+        .focus(|s| s.border_color(if main { t.chosen_edge } else { t.accent }))
+        .map(|d| match main {
+            true => d.bg(t.accent).text_color(t.on_accent).hover(|s| s.bg(t.accent_hover)),
+            false => d.bg(t.back).hover(|s| s.bg(t.press)),
+        })
+        .font_weight(FontWeight::SEMIBOLD)
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .child(name)
+}
+
+/// A control below its name.
+pub fn labelled(name: &'static str, control: impl IntoElement) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(div().text_size(px(12.)).line_height(px(16.)).text_color(theme().quiet).truncate().child(name))
+        .child(control)
 }
 
 /// A large button that stays down while what it stands for is on.

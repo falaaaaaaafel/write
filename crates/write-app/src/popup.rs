@@ -2,7 +2,7 @@
 use crate::{
     act::{Act, Do, Drop, key_name},
     field::Field,
-    kit::{boxed, icon, strong},
+    kit::{boxed, button, icon, strong},
     theme::{floating, theme},
 };
 use gpui::{
@@ -100,25 +100,10 @@ impl Question {
     pub fn show(&self, veil: Stateful<Div>) -> AnyElement {
         let t = theme();
         let buttons = self.answers.iter().enumerate().map(|(i, (name, act, weight))| {
-            let (act, main) = (act.clone(), *weight == Weight::Main);
-            div()
-                .id(*name)
-                .role(Role::Button)
-                .aria_label(*name)
+            let act = act.clone();
+            button(name, *weight == Weight::Main)
                 .track_focus(self.ring.part(i))
-                .px(px(16.0))
-                .py(px(8.0))
-                .rounded(px(10.0))
-                .border_2()
-                .border_color(gpui::transparent_black())
-                .focus(|s| s.border_color(if main { t.chosen_edge } else { t.accent }))
-                .map(|d| match main {
-                    true => d.bg(t.accent).text_color(t.on_accent).hover(|s| s.bg(t.accent_hover)),
-                    false => d.bg(t.back).hover(|s| s.bg(t.press)),
-                })
-                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
-                .child(*name)
         });
         let card = div()
             .id("question")
@@ -159,14 +144,18 @@ pub struct Pick {
     /// What it looks like.
     pub face: Picture,
     pub act: Act,
+    /// What the other mouse button does.
+    pub more: Option<Act>,
     /// Whether it is what there is now.
     pub on: bool,
 }
 
 pub enum Item {
     /// A picture, its colour, a name, what it does and whether that can be done now.
-    Act(&'static str, Hsla, &'static str, Act, bool),
+    Act(&'static str, Hsla, SharedString, Act, bool),
     Line,
+    /// A line, below which everything stays in sight while the rest scrolls.
+    Foot,
     Head(&'static str),
     /// One choice in each row, with a mark at the one there is now.
     Row(Pick),
@@ -174,6 +163,12 @@ pub enum Item {
     Grid(usize, (f32, f32), f32, Vec<Pick>),
     /// A box to type in, with something in front of it.
     Field(&'static str, Entity<Field>),
+}
+
+impl Item {
+    pub fn act(image: &'static str, tone: Hsla, name: impl Into<SharedString>, act: Act, on: bool) -> Item {
+        Item::Act(image, tone, name.into(), act, on)
+    }
 }
 
 pub struct Menu {
@@ -255,12 +250,20 @@ impl Menu {
                 .track_focus(f)
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
+                .when_some(p.more.clone(), |d, more| {
+                    d.on_mouse_down(MouseButton::Right, move |_, w, cx| {
+                        cx.stop_propagation();
+                        w.dispatch_action(Box::new(Do(more.clone())), cx);
+                    })
+                })
         };
-        let rows: Vec<AnyElement> = self
+        let mut rows: Vec<AnyElement> = self
             .items
             .iter()
             .map(|item| match item {
-                Item::Line => div().h(px(1.0)).flex_none().my(px(5.0)).mx(px(8.0)).bg(t.line).into_any_element(),
+                Item::Line | Item::Foot => {
+                    div().h(px(1.0)).flex_none().my(px(5.0)).mx(px(8.0)).bg(t.line).into_any_element()
+                }
                 Item::Head(name) => div()
                     .px(px(10.0))
                     .pt(px(6.0))
@@ -273,9 +276,9 @@ impl Menu {
                     let key =
                         key_name(act).map(|k| div().pl(px(28.0)).text_size(px(12.0)).text_color(t.faint).child(k));
                     let row = div()
-                        .id(*name)
+                        .id(name.clone())
                         .role(Role::MenuItem)
-                        .aria_label(*name)
+                        .aria_label(name.clone())
                         .debug_selector(|| name.to_string())
                         .h(px(32.0))
                         .flex_none()
@@ -285,7 +288,7 @@ impl Menu {
                         .items_center()
                         .gap(px(10.0))
                         .child(icon(image, 18.0, *tone))
-                        .child(div().flex_1().child(*name))
+                        .child(div().flex_1().child(name.clone()))
                         .children(key);
                     if !on {
                         return row.opacity(0.4).into_any_element();
@@ -349,6 +352,8 @@ impl Menu {
                     .into_any_element(),
             })
             .collect();
+        let foot = self.items.iter().position(|i| matches!(i, Item::Foot)).unwrap_or(rows.len());
+        let foot = rows.split_off(foot);
         let list = div()
             .id("menu")
             .role(Role::Menu)
@@ -356,9 +361,7 @@ impl Menu {
             .key_context("List")
             .occlude()
             .min_w(px(220.0))
-            .max_h(px(560.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .max_h((w.viewport_size().height - px(40.0)).min(px(600.0)))
             .p(px(6.0))
             .flex()
             .flex_col()
@@ -366,7 +369,17 @@ impl Menu {
             .bg(t.surface)
             .shadow(floating())
             .on_mouse_down_out(close)
-            .children(rows);
+            .child(
+                div()
+                    .id("rows")
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            )
+            .children(foot);
         let place = anchored().position(self.at).snap_to_window_with_margin(px(8.0));
         deferred(place.child(list)).with_priority(2).into_any_element()
     }

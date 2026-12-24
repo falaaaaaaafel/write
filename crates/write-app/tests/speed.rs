@@ -37,7 +37,11 @@ fn keys_in_a_long_document(cx: &mut TestAppContext) {
     time("enter", &["enter"], 20);
     time("arrows", &["left", "right"], 20);
     time("select all", &["ctrl-a"], 3);
+    time("bold everything", &["ctrl-b"], 2);
     time("scroll all selected", &["ctrl-pagedown"], 1);
     time("select by line", &["shift-down"], 40);
     time("undo", &["ctrl-z"], 20);
+    time("find panel", &["ctrl-f"], 1);
+    time("type to find", &["t", "h", "e"], 3);
+    time("next place", &["enter"], 20);
 }

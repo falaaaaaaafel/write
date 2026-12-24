@@ -1,6 +1,7 @@
 //! A box to type in with a list to choose from.
 use crate::{
     act::{Act, Do},
+    amount::Confirmed,
     field::{Field, Typed},
     kit::{boxed, icon},
     theme::{floating, theme},
@@ -39,6 +40,7 @@ pub struct Combo {
 pub type Face = Rc<dyn Fn(&str) -> Option<SharedString>>;
 
 impl EventEmitter<Chosen> for Combo {}
+impl EventEmitter<Confirmed> for Combo {}
 
 impl Focusable for Combo {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
@@ -81,8 +83,11 @@ impl Combo {
         (self.options, self.face) = (options, face);
     }
 
-    pub fn value(&self) -> &SharedString {
-        &self.value
+    /// What is in the box now, even if it was typed without Enter.
+    pub fn value(&self, cx: &gpui::App) -> SharedString {
+        let text = self.field.read(cx).text().trim();
+        let known = self.find(text).map(|i| self.options[i].clone());
+        known.unwrap_or_else(|| if self.free { text.to_string().into() } else { self.value.clone() })
     }
 
     /// Shows another value, unless the user is typing one.
@@ -160,8 +165,12 @@ impl Combo {
                 }
             }
             Typed::Enter(_) => {
+                let closed = self.open.is_none();
                 let text = field.read(cx).text().to_string();
                 self.take(text.into(), cx);
+                if closed {
+                    cx.emit(Confirmed);
+                }
             }
             Typed::Left => {
                 let text: SharedString = field.read(cx).text().to_string().into();

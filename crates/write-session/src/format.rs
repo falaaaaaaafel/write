@@ -383,18 +383,21 @@ impl Session {
     }
 
     /// Changes a style so that it looks like the start of the selection. All that has it follows.
-    pub fn match_style(&mut self, id: &str) -> Result<(), Error> {
+    pub fn match_named(&mut self, name: &str) -> Result<(), Error> {
+        let all = self.styles();
+        let found = all.iter().find(|s| s.draft.name.eq_ignore_ascii_case(name));
         let parts = self.parts();
-        let (Some(first), Some(mut style)) = (parts.first(), StyleDraft::of(self.snapshot(), id)) else {
+        let (Some(first), Some(mut style)) = (parts.first(), found.map(|s| s.draft.clone())) else {
             return Ok(());
         };
+        let id = style.id.clone();
         let letters = self.first_letters();
         match style.kind {
             StyleKind::Character => style.absorb(&Props::default(), &letters),
             _ => style.absorb(&first.para.props, &letters),
         }
         let formats = self.layout().formats.clone();
-        let same: Vec<Part> = parts.into_iter().filter(|p| &*p.style == id).collect();
+        let same: Vec<Part> = parts.into_iter().filter(|p| Some(&p.style) == id.as_ref()).collect();
         self.dress(|e| {
             let id = e.keep_style(&style)?;
             // What was set by hand is part of the style now.

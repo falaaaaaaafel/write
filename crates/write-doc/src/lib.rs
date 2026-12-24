@@ -20,7 +20,7 @@ pub use clip::Clip;
 pub use document::{Document, Draft, Sheet, Snapshot};
 pub use edit::{Editor, Pos, Selection, mark_props, props_of, typing_props};
 pub use store::read_aside;
-pub use styles::StyleDraft;
+pub use styles::{StyleDraft, leads_to};
 pub use template::Paper;
 
 /// Why a document could not be read, written or edited.

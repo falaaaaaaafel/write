@@ -436,6 +436,9 @@ impl Desk {
             Act::List(kind) => drop(self.edit(cx, |s| s.toggle_list(kind))),
             Act::SetList(kind) => drop(self.edit(cx, |s| s.set_list(kind.as_ref()))),
             Act::Style(name) => drop(self.edit(cx, |s| s.use_named(name))),
+            Act::MatchStyle(name) => drop(self.edit(cx, |s| s.match_named(name))),
+            Act::RestartNumbers => drop(self.edit(cx, |s| s.restart_numbers(1))),
+            Act::ContinueNumbers => drop(self.edit(cx, Session::continue_numbers)),
             Act::Copy => {
                 if let Some(clip) = self.session.borrow().copy() {
                     clipboard::put(clip, cx);

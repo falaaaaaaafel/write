@@ -1,11 +1,13 @@
 //! The window: title bar, ribbon, pages, desk and status bar.
 use crate::{
     act::{Act, After, Do},
+    amount::Measure,
     desk::{Desk, Event},
-    files::{Keeping, Request, ago, lost, state_folder},
+    dialog::{Closed, Dialog},
+    files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
-    home::Home,
-    kit::{bare, icon, press, strong, zoom_slider},
+    home::{Home, style_name},
+    kit::{Hushed, bare, icon, press, strong, zoom_slider},
     nav::{self, Nav},
     popup::{Item, Menu, Question, Turn},
     spread::{LEAST, MOST},
@@ -39,6 +41,7 @@ pub struct Shell {
     pub(crate) problem: Option<SharedString>,
     pub(crate) question: Option<Question>,
     pub(crate) menu: Option<Menu>,
+    dialog: Option<(Entity<Dialog>, Subscription)>,
     pub(crate) home: Home,
     pub(crate) finder: Option<Entity<Finder>>,
     /// The save that is under way, and the one that waits for it.
@@ -91,6 +94,7 @@ impl Shell {
             problem: None,
             question: None,
             menu: None,
+            dialog: None,
             saving: None,
             next: None,
             safe: false,
@@ -143,6 +147,19 @@ impl Shell {
             }
             self.question = None;
         }
+        // A dialog has buttons of its own. Of the keys only those that lead through it are for it.
+        if let Some((d, _)) = &self.dialog {
+            match act {
+                Act::FocusNext => Dialog::step(d, false, w, cx),
+                Act::FocusPrevious => Dialog::step(d, true, w, cx),
+                Act::Escape if !asked => {
+                    self.dialog = None;
+                    self.leave(w, cx);
+                }
+                _ => {}
+            }
+            return cx.notify();
+        }
         let menu = self.menu.take();
         let open = menu.as_ref().and_then(|m| m.of);
         self.remember(act);
@@ -187,6 +204,8 @@ impl Shell {
             Act::Recover => self.recover(w, cx),
             Act::Discard => self.discard(cx),
             Act::ToggleNav => self.show_nav = !self.show_nav,
+            Act::StyleMenu(name) => self.style_menu(name, w, cx),
+            Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
             _ => {
                 if let Some((d, _)) = &self.desk {
                     d.update(cx, |d, cx| d.run(act, cx));
@@ -194,16 +213,45 @@ impl Shell {
             }
         }
         // The text has the caret again, whatever was pressed.
-        if self.question.is_none() && self.menu.is_none() {
+        if self.question.is_none() && self.menu.is_none() && self.dialog.is_none() {
             self.leave(w, cx);
         }
         cx.notify();
     }
 
-    /// Closes the menu and goes back to the text.
+    /// Opens the dialog for this.
+    fn ask(&mut self, act: &Act, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((desk, _)) = self.desk.clone() else { return };
+        let measure = Measure::with(paper());
+        let dialog = cx.new(|cx| match act {
+            Act::NumberValue => Dialog::numbers(desk, w, cx),
+            Act::NewStyle | Act::ModifyStyle(_) => {
+                let (draft, title) = {
+                    let s = desk.read(cx).session().borrow();
+                    let all = s.styles();
+                    let known = all.iter().find(|c| matches!(act, Act::ModifyStyle(n) if *n == *c.draft.name));
+                    let title = known.map_or("New Style".into(), |c| format!("Modify {}", style_name(&c.draft.name)));
+                    (known.map_or_else(|| s.new_style(), |c| c.draft.clone()), title)
+                };
+                Dialog::style(draft, title.into(), desk, measure, w, cx)
+            }
+            _ => Dialog::paragraph(desk, measure, w, cx),
+        });
+        let watch = cx.subscribe_in(&dialog, w, |me, _, Closed, w, cx| {
+            me.dialog = None;
+            me.leave(w, cx);
+        });
+        self.dialog = Some((dialog, watch));
+    }
+
+    /// Closes the menu and goes back to the text, or to the dialog that is over it.
     pub(crate) fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let back = self.desk.as_ref().map_or(self.focus.clone(), |(d, _)| d.focus_handle(cx));
+        let back = match (&self.dialog, &self.desk) {
+            (Some((d, _)), _) => d.focus_handle(cx),
+            (_, Some((d, _))) => d.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
         w.focus(&back, cx);
         cx.notify();
     }
@@ -214,15 +262,29 @@ impl Shell {
             Event::Problem(text) => self.problem = Some(text.clone()),
             Event::Menu(at) => {
                 let t = theme();
-                let some = self.desk.as_ref().is_some_and(|(d, _)| d.read(cx).session().borrow().any_selected());
-                let items = vec![
-                    Item::Act("scissors-duo", t.blue, "Cut", Act::Cut, some),
-                    Item::Act("copy-duo", t.blue, "Copy", Act::Copy, some),
-                    Item::Act("clipboard-duo", t.blue, "Paste", Act::Paste, true),
-                    Item::Act("clipboard-text-duo", t.blue, "Paste Text Only", Act::PasteText, true),
+                let Some((desk, _)) = &self.desk else { return };
+                let (some, numbers) = {
+                    let s = desk.read(cx).session().borrow();
+                    (s.any_selected(), s.numbers())
+                };
+                let mut items = vec![
+                    Item::act("scissors-duo", t.blue, "Cut", Act::Cut, some),
+                    Item::act("copy-duo", t.blue, "Copy", Act::Copy, some),
+                    Item::act("clipboard-duo", t.blue, "Paste", Act::Paste, true),
+                    Item::act("clipboard-text-duo", t.blue, "Paste Text Only", Act::PasteText, true),
                     Item::Line,
-                    Item::Act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true),
+                    Item::act("selection-all-duo", t.violet, "Select All", Act::SelectAll, true),
+                    Item::Line,
                 ];
+                if let Some(n) = numbers {
+                    let act = |image, name, act, on| Item::act(image, t.green, name, act, on);
+                    items.extend([
+                        act("list-numbers-duo", "Restart at 1", Act::RestartNumbers, true),
+                        act("arrow-line-down-duo", "Continue Numbering", Act::ContinueNumbers, n.can_continue),
+                        act("numpad-duo", "Set Numbering Value…", Act::NumberValue, true),
+                    ]);
+                }
+                items.push(Item::act("paragraph-duo", t.green, "Paragraph…", Act::Paragraph, true));
                 self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
             }
         }
@@ -477,6 +539,7 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_look(window, cx);
+        cx.set_global(Hushed(self.menu.is_some()));
         let t = theme();
         let fill = |v: gpui::StyleRefinement| v.size_full();
         let (desk, nav) = self.desk.clone().unzip();
@@ -524,6 +587,17 @@ impl Render for Shell {
             }
         });
         let menu = self.menu.as_ref().map(|m| m.show(window, close));
+        let dialog = self.dialog.as_ref().map(|(d, _)| {
+            rounded(div().id("shade"), window)
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(t.shade.opacity(0.16))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(d.clone())
+        });
         let inside = div()
             .id("write")
             .relative()
@@ -544,6 +618,7 @@ impl Render for Shell {
             .child(work)
             .child(self.status(window, cx))
             .children(menu)
+            .children(dialog)
             .children(self.question.as_ref().map(|q| q.show(rounded(div().id("veil"), window))));
         framed(inside, window)
     }

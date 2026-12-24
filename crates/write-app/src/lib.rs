@@ -1,9 +1,11 @@
 //! The window of Write.
 pub mod act;
+mod amount;
 pub mod assets;
 mod clipboard;
 mod combo;
 pub mod desk;
+mod dialog;
 mod field;
 pub mod files;
 mod finder;
@@ -12,9 +14,11 @@ mod input;
 mod kit;
 mod nav;
 pub mod paint;
+mod para_form;
 pub mod pictures;
 mod popup;
 mod ribbon;
 pub mod spread;
+mod style_form;
 pub mod theme;
 pub mod window;

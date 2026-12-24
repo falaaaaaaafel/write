@@ -15,7 +15,7 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    fn of(self, f: &CharFormat) -> bool {
+    pub fn of(self, f: &CharFormat) -> bool {
         match self {
             Toggle::Bold => f.bold,
             Toggle::Italic => f.italic,
@@ -25,7 +25,7 @@ impl Toggle {
             Toggle::Super => f.baseline == Baseline::Super,
         }
     }
-    pub(crate) fn change(self, on: bool) -> CharChange {
+    pub fn change(self, on: bool) -> CharChange {
         let base = |b| CharChange::Baseline(if on { b } else { Baseline::Normal });
         match self {
             Toggle::Bold => CharChange::Bold(on),
@@ -51,6 +51,10 @@ fn agree<T: PartialEq>(mut all: impl Iterator<Item = T>) -> Option<T> {
 }
 
 impl Look {
+    /// The look of a style.
+    pub fn of(para: ParaFormat, letters: CharFormat) -> Look {
+        Look { letters: vec![letters], paras: vec![(para, None)] }
+    }
     /// Something about the letters, or `None` when they differ in it.
     pub fn letter<T: PartialEq>(&self, f: impl Fn(&CharFormat) -> T) -> Option<T> {
         agree(self.letters.iter().map(f))

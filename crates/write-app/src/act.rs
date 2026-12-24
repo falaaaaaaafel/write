@@ -86,6 +86,19 @@ pub enum Act {
     /// Gives a style by its name.
     Style(SharedString),
 
+    /// What can be done with a style, by its name.
+    StyleMenu(SharedString),
+    /// Lets a style look like the selected text.
+    MatchStyle(SharedString),
+    /// Dialogs: for a style by its name, for a new one, for paragraphs and for the number of a list.
+    ModifyStyle(SharedString),
+    NewStyle,
+    Paragraph,
+    NumberValue,
+    /// Lets the numbers of a list begin again, or go on from the list before.
+    RestartNumbers,
+    ContinueNumbers,
+
     Find,
     Replace,
     /// Goes to the next place that has what was looked for, or to the one before.

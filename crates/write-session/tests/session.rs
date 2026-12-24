@@ -623,8 +623,10 @@ proptest! {
                 }
                 Op::NewStyle => s.keep_style(&s.new_style(), true).unwrap(),
                 Op::Match => {
-                    if let Some(id) = s.look().para(|f| f.style.clone()) {
-                        s.match_style(&id).unwrap();
+                    let id = s.look().para(|f| f.style.clone());
+                    let all = s.styles();
+                    if let Some(c) = all.iter().find(|c| c.draft.id == id) {
+                        s.match_named(&c.draft.name).unwrap();
                     }
                 }
                 Op::Clear => s.clear().unwrap(),
