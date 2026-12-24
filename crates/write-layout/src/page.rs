@@ -71,7 +71,32 @@ pub struct Placed {
     pub area: Area,
     /// The innermost cell that it is in, or [`NodeId::NONE`] outside of tables.
     pub cell: NodeId,
+    /// What is outside of this does not show.
+    pub clip: Option<Rect>,
     pub what: What,
+}
+
+impl Placed {
+    /// Shows only what is inside of an area.
+    pub(crate) fn cut(&mut self, to: Rect) {
+        let held = |r: Rect| r.x >= to.x - 0.05 && r.right() <= to.right() + 0.05;
+        let held = |r: Rect| held(r) && r.y >= to.y - 0.05 && r.bottom() <= to.bottom() + 0.05;
+        let fits = match &self.what {
+            What::Text { para, lines, x, y } => para.lines[lines.clone()].iter().all(|l| {
+                let across = l.pieces.iter().map(|p| (x + p.x, p.width));
+                (l.pieces.is_empty() && held(Rect::new(to.x, y + l.top, 0.0, l.height)))
+                    || across.map(|(x, w)| Rect::new(x, y + l.top, w, l.height)).all(held)
+            }),
+            What::Fill { rect, .. } | What::Art { rect, .. } => held(*rect),
+            What::Rule { from, to, .. } => {
+                held(Rect::new(from.0.min(to.0), from.1.min(to.1), (from.0 - to.0).abs(), (from.1 - to.1).abs()))
+            }
+            What::Cell(_) => true,
+        };
+        if !fits {
+            self.clip = Some(self.clip.map_or(to, |c| c.common(to)));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

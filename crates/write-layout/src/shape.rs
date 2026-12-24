@@ -607,18 +607,16 @@ fn look(fonts: &mut Fonts, f: &Arc<CharFormat>, slot: Slot, small: bool) -> Opti
         Slot::East => &f.east,
         Slot::Complex => &f.complex,
     };
-    let (bold, italic, mut size) =
-        if complex { (f.bold_cs, f.italic_cs, f.size_cs) } else { (f.bold, f.italic, f.size) };
-    if small {
-        // KE-04
-        size = (size * 0.8 * 2.0).round() / 2.0;
-    }
+    let (bold, italic, size) = if complex { (f.bold_cs, f.italic_cs, f.size_cs) } else { (f.bold, f.italic, f.size) };
     let id = fonts.named(name, bold, italic)?;
     let face = fonts.face(id);
     // Raised and lowered text does not make the line taller, but moved text does (LH-11).
     let own = face.family.eq_ignore_ascii_case(name.trim());
     let (up, down) = heights(name).filter(|_| !own).unwrap_or((face.ascent, face.descent));
+    // Small capitals leave the line as high as letters of the whole size (LH-17).
     let (up, down) = (up * size + f.raise, down * size - f.raise);
+    // KE-04
+    let size = if small { (size * 0.8 * 2.0).round() / 2.0 } else { size };
     let (drawn, rise) = match f.baseline {
         Baseline::Normal => (size, 0.0),
         Baseline::Super => (size * SMALL_SCRIPT, size * 0.35),

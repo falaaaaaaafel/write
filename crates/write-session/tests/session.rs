@@ -124,16 +124,20 @@ fn lines_keep_the_column_and_both_ends_of_a_wrapped_line() {
 
 #[test]
 fn up_and_down_in_a_table_follow_the_column() {
-    let mut s = open(&table());
-    assert_eq!(go(&mut s, &[Down]), "before¶|a1¶b1¶b1 too¶a2¶b2¶after");
-    assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶|a2¶b2¶after");
-    assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶a2¶b2¶|after");
-    assert_eq!(go(&mut s, &[Up, Up]), "before¶|a1¶b1¶b1 too¶a2¶b2¶after");
-    let b = spot(&s, 2, 0);
-    s.press(b.0, b.1, b.2, Unit::Char, false).unwrap();
-    assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶|b1 too¶a2¶b2¶after");
-    assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶a2¶|b2¶after");
-    assert_eq!(go(&mut s, &[Up]), "before¶a1¶b1¶|b1 too¶a2¶b2¶after");
+    let room = "<w:tblCellMar><w:left w:w=\"10\" w:type=\"dxa\"/><w:right w:w=\"10\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>";
+    // Also when the text nearly touches the lines, as in files without a style for tables.
+    for table in [table(), table().replace("</w:tblPr>", room)] {
+        let mut s = open(&table);
+        assert_eq!(go(&mut s, &[Down]), "before¶|a1¶b1¶b1 too¶a2¶b2¶after");
+        assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶|a2¶b2¶after");
+        assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶a2¶b2¶|after");
+        assert_eq!(go(&mut s, &[Up, Up]), "before¶|a1¶b1¶b1 too¶a2¶b2¶after");
+        let b = spot(&s, 2, 0);
+        s.press(b.0, b.1, b.2, Unit::Char, false).unwrap();
+        assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶|b1 too¶a2¶b2¶after");
+        assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶a2¶|b2¶after");
+        assert_eq!(go(&mut s, &[Up]), "before¶a1¶b1¶|b1 too¶a2¶b2¶after");
+    }
 }
 
 #[test]

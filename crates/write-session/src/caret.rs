@@ -184,6 +184,11 @@ impl Around {
 /// How far beside its text a paragraph of a table still counts as being above or below a place.
 const BESIDE: f32 = 8.0;
 
+/// How far a place across the page is from the text of a line.
+fn beside(l: &LineAt, x: f32) -> f32 {
+    (l.x - x).max(x - l.x - l.width).max(0.0)
+}
+
 /// What is selected, for a picture of the pages.
 #[derive(Clone, Debug, Default)]
 pub struct Marked {
@@ -407,10 +412,16 @@ impl Session {
                     (_, true) => (l.page, l.top) >= (here.page, here.top + here.height - 1.0),
                     (_, false) => (l.page, l.top + l.height) <= (here.page, here.top + 1.0),
                 };
-                if !past || goal < l.x - BESIDE || goal > l.x + l.width + BESIDE {
+                if !past || beside(&l, goal) > BESIDE {
                     continue;
                 }
                 let nearer = best.is_none_or(|(b, _)| {
+                    // Two cells of a row can both be close enough when their text nearly touches the line between.
+                    let level = l.page == b.page && l.top < b.top + b.height && b.top < l.top + l.height;
+                    let (one, other) = (beside(&l, goal), beside(&b, goal));
+                    if level && one != other {
+                        return one < other;
+                    }
                     if down { (l.page, l.top) < (b.page, b.top) } else { (l.page, l.top) > (b.page, b.top) }
                 });
                 if nearer {
@@ -430,7 +441,7 @@ impl Session {
 
     fn on_line(&self, a: &Around, l: &LineAt, from: &LineAt, goal: f32) -> Option<(Pos, bool)> {
         // In another column the caret keeps its distance from the edge of the text.
-        let same = goal >= l.x - BESIDE && goal <= l.x + l.width + BESIDE;
+        let same = beside(l, goal) <= BESIDE;
         let x = if same { goal - l.x } else { goal - from.x };
         let (at, end) = a.shown.hit(l.line, x);
         Some(settle(a, l.line, at as usize, end))

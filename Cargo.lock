@@ -7619,6 +7619,7 @@ dependencies = [
  "lopdf",
  "serde_json",
  "skrifa 0.50.0",
+ "tiny-skia",
  "unicode-segmentation",
  "write-doc",
  "write-layout",

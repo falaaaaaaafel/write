@@ -1,19 +1,18 @@
 //! Draws laid out pages.
 use crate::{
     assets::known_as,
-    pictures::{Bake, Picture, Pictures},
+    pictures::{Cut, Ink, Picture, Pictures},
     theme::{color, contrast, on, theme},
 };
 use gpui::{
-    App, Bounds, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point, RenderImage,
-    SharedString, TextRun, Window, fill, font, point, px, size,
+    App, Bounds, ContentMask, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point,
+    RenderImage, SharedString, TextRun, Window, fill, font, point, px, size,
 };
 use image::Frame;
 use skrifa::{
     FontRef, MetadataProvider,
     bitmap::{BitmapData, Origin},
-    instance::{LocationRef, Size as FontSize},
-    outline::{DrawSettings, OutlinePen},
+    instance::Size as FontSize,
     raw::TableProvider,
 };
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
@@ -23,10 +22,10 @@ use write_doc::{
 };
 use write_layout::{
     Area, CellAt, Layout, Placed, What,
-    draw::{self, Canvas, Letter, Span, Step, Strokes, around, extend},
+    draw::{self, Canvas, Inside, Letter, Span, Strokes, extend},
     fonts::Face,
     line::ParaBox,
-    object::{Image, Outline, Rect, Shape},
+    object::{Fill, Image, Outline, Rect, Shape, Step},
     shape::Kind,
 };
 use write_session::Marked;
@@ -128,7 +127,7 @@ impl Painter {
             let _ = w.paint_image(b, b, Corners::default(), e.image.clone(), 0, false);
             return;
         }
-        let strokes = self.strokes.entry((key(face), glyph)).or_insert_with(|| Rc::new(outline(face, glyph)));
+        let strokes = self.strokes.entry((key(face), glyph)).or_insert_with(|| Rc::new(face.outline(glyph)));
         let place = |x: f32, y: f32| at + point(px((x + y * slant) * stretch * size), px(-y * size));
         if let Some(p) = trace(strokes, PathBuilder::fill(), place) {
             w.paint_path(p, paint);
@@ -142,46 +141,56 @@ impl Painter {
 
     /// A page as a small picture of itself: text as bars, everything else as it is.
     pub fn miniature(&mut self, v: &View, w: &mut Window, cx: &mut App) {
-        let thin = hair(w);
         for item in &v.layout.pages[v.page].items {
-            match &item.what {
-                What::Fill { rect, color: c } => w.paint_quad(fill(v.rect(*rect), color(*c))),
-                What::Cell(_) => {}
-                What::Rule { from, to, border } => {
-                    let paint = border.color.map_or(theme().edge, color).opacity(0.6);
-                    rule(v, *from, *to, &Border { style: LineStyle::Single, ..*border }, paint, w);
+            match item.clip {
+                Some(area) if area.w > 0.0 && area.h > 0.0 => {
+                    let mask = ContentMask { bounds: v.rect(area) };
+                    w.with_content_mask(Some(mask), |w| self.small(item, v, w, cx));
                 }
-                What::Art { rect, art, .. } => {
-                    draw::art(*rect, art, &mut Screen { painter: self, v, w, cx, fade: 1.0 });
-                }
-                What::Text { para, lines, x, y } => {
-                    for l in lines.clone().map(|n| &para.lines[n]) {
-                        for p in &l.pieces {
-                            let mut bars: Vec<Span<(Option<Rgb>, bool)>> = Vec::new();
-                            let mut tall = 0.0f32;
-                            for item in &p.items {
-                                para.each(item, |c, a, z| {
-                                    if matches!(c.kind, Kind::Text | Kind::Space) && z > a {
-                                        let look = &para.shaped.looks[usize::from(c.look)];
-                                        tall = tall.max(look.size);
-                                        extend(&mut bars, a, z, (look.format.color, look.size >= 13.0));
-                                    }
-                                });
-                            }
-                            let h = v.len(tall * 0.46).max(thin);
-                            for b in bars {
-                                let ink = match b.what {
-                                    (Some(c), large) if c != Rgb(0, 0, 0) => {
-                                        color(c).opacity(if large { 0.72 } else { 0.4 })
-                                    }
-                                    (_, true) => theme().quiet.opacity(0.62),
-                                    _ => theme().quiet.opacity(0.3),
-                                };
-                                let at = v.at(x + b.from, y + l.top + l.base) - point(px(0.0), h);
-                                let mut q = fill(Bounds::new(at, size(v.len(b.to - b.from), h)), ink);
-                                q.corner_radii = Corners::all(h / 3.0);
-                                w.paint_quad(q);
-                            }
+                Some(_) => {}
+                None => self.small(item, v, w, cx),
+            }
+        }
+    }
+
+    fn small(&mut self, item: &Placed, v: &View, w: &mut Window, cx: &mut App) {
+        match &item.what {
+            What::Fill { rect, color: c } => w.paint_quad(fill(v.rect(*rect), color(*c))),
+            What::Cell(_) => {}
+            What::Rule { from, to, border } => {
+                let paint = border.color.map_or(theme().edge, color).opacity(0.6);
+                rule(v, *from, *to, &Border { style: LineStyle::Single, ..*border }, paint, w);
+            }
+            What::Art { rect, art, .. } => {
+                draw::art(*rect, art, &mut Screen { painter: self, v, w, cx, fade: 1.0 });
+            }
+            What::Text { para, lines, x, y } => {
+                for l in lines.clone().map(|n| &para.lines[n]) {
+                    for p in &l.pieces {
+                        let mut bars: Vec<Span<(Option<Rgb>, bool)>> = Vec::new();
+                        let mut tall = 0.0f32;
+                        for item in &p.items {
+                            para.each(item, |c, a, z| {
+                                if matches!(c.kind, Kind::Text | Kind::Space) && z > a {
+                                    let look = &para.shaped.looks[usize::from(c.look)];
+                                    tall = tall.max(look.size);
+                                    extend(&mut bars, a, z, (look.format.color, look.size >= 13.0));
+                                }
+                            });
+                        }
+                        let h = v.len(tall * 0.46).max(hair(w));
+                        for b in bars {
+                            let ink = match b.what {
+                                (Some(c), large) if c != Rgb(0, 0, 0) => {
+                                    color(c).opacity(if large { 0.72 } else { 0.4 })
+                                }
+                                (_, true) => theme().quiet.opacity(0.62),
+                                _ => theme().quiet.opacity(0.3),
+                            };
+                            let at = v.at(x + b.from, y + l.top + l.base) - point(px(0.0), h);
+                            let mut q = fill(Bounds::new(at, size(v.len(b.to - b.from), h)), ink);
+                            q.corner_radii = Corners::all(h / 3.0);
+                            w.paint_quad(q);
                         }
                     }
                 }
@@ -212,6 +221,16 @@ impl Canvas for Screen<'_, '_> {
         self.v.shows(area)
     }
 
+    fn within(&mut self, area: Rect, what: Inside) {
+        if !self.shows(area) {
+            return;
+        }
+        let mask = ContentMask { bounds: self.v.rect(area) };
+        let (painter, cx) = (&mut *self.painter, &mut *self.cx);
+        let (v, fade) = (self.v, self.fade);
+        self.w.with_content_mask(Some(mask), |w| what.draw(&mut Screen { painter, v, w, cx, fade }));
+    }
+
     fn fill(&mut self, area: Rect, c: Rgb) {
         if self.shows(area) {
             self.w.paint_quad(fill(self.v.rect(area), color(c)));
@@ -230,23 +249,30 @@ impl Canvas for Screen<'_, '_> {
 
     fn image(&mut self, r: Rect, i: &Image) -> bool {
         let v = self.v;
-        let bake = Bake::new(i.turn, i.flip, &i.crop);
-        let (bw, bh) = around((r.w, r.h), i.turn);
-        let outer = Rect::new(r.x + (r.w - bw) / 2.0, r.y + (r.h - bh) / 2.0, bw, bh);
+        if i.outline != Outline::Rect || i.turn != 0.0 || i.tiles.is_some() {
+            return self.cut(r, Ink::Picture(i.clone()), &i.outline, i.turn);
+        }
         // The whole picture is larger than what is left after cropping.
-        let whole = if bake.turn == 0 { i.whole(r) } else { outer };
-        let need = whole.w * v.scale * self.w.scale_factor();
-        match self.painter.pictures.get(&i.part, &bake, need, self.w, self.cx) {
+        let whole = i.whole(r);
+        match self.painter.pictures.whole(i, whole.w * v.scale * self.w.scale_factor(), self.w, self.cx) {
             Picture::Ready(i) => {
-                let _ = self.w.paint_image(v.rect(outer), v.rect(whole), Corners::default(), i, 0, false);
+                let shown = v.rect(r).intersect(&v.rect(whole));
+                let _ = self.w.paint_image(shown, v.rect(whole), Corners::default(), i, 0, false);
             }
-            Picture::Loading => self.w.paint_quad(fill(v.rect(outer), theme().fill)),
+            Picture::Loading => self.w.paint_quad(fill(v.rect(r), theme().fill)),
             Picture::Bad => return false,
         }
         true
     }
 
     fn shape(&mut self, r: Rect, s: &Shape) {
+        if let Some(Fill::Blend(b)) = &s.fill {
+            self.cut(r, Ink::Blend(b.clone()), &s.outline, s.turn);
+        }
+        let plain = match s.fill {
+            Some(Fill::Plain(c, a)) => Some(color(c).opacity(a)),
+            _ => None,
+        };
         let (v, w) = (self.v, &mut *self.w);
         let rounded = match s.outline {
             Outline::Rect => Some(0.0),
@@ -256,31 +282,30 @@ impl Canvas for Screen<'_, '_> {
         let solid = s.line.is_none_or(|l| l.style == LineStyle::Single);
         if let (Some(radius), 0.0, true) = (rounded, s.turn, solid) {
             let b = v.rect(r);
-            let mut quad = fill(b, s.fill.map_or(gpui::transparent_black(), |(c, a)| color(c).opacity(a)));
-            quad.corner_radii = Corners::all(v.len(radius));
-            w.paint_quad(quad.clone());
+            if let Some(plain) = plain {
+                w.paint_quad(fill(b, plain).corner_radii(v.len(radius)));
+            }
             if let Some(l) = s.line {
                 // Lines are centred on the edge.
                 let t = v.len(l.width).max(hair(w));
                 let mut edge = fill(b.dilate(t / 2.0), gpui::transparent_black());
                 edge.corner_radii = Corners::all(v.len(radius) + if radius > 0.0 { t / 2.0 } else { px(0.0) });
                 edge.border_widths = gpui::Edges::all(t);
-                edge.border_color = color(l.color);
+                edge.border_color = color(l.color).opacity(l.alpha);
                 w.paint_quad(edge);
             }
             return;
         }
-        let (steps, closed) = s.steps(r);
-        if let Some((c, a)) = s.fill
-            && closed
+        let steps = s.outline.steps(r, s.turn);
+        if let Some(plain) = plain
             && let Some(p) = trace(&steps, PathBuilder::fill(), |x, y| v.at(x, y))
         {
-            w.paint_path(p, color(c).opacity(a));
+            w.paint_path(p, plain);
         }
         if let Some(l) = s.line {
             let width = v.len(l.width).max(hair(w));
             if let Some(p) = trace(&steps, dashed(PathBuilder::stroke(width), l.style, width), |x, y| v.at(x, y)) {
-                w.paint_path(p, color(l.color));
+                w.paint_path(p, color(l.color).opacity(l.alpha));
             }
         }
     }
@@ -317,6 +342,40 @@ impl Canvas for Screen<'_, '_> {
                 self.w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(ground)));
             }
         }
+    }
+}
+
+impl Screen<'_, '_> {
+    /// Draws what fills an outline and is more than a colour. It tells whether that can be drawn.
+    fn cut(&mut self, r: Rect, what: Ink, outline: &Outline, turn: f32) -> bool {
+        let v = self.v;
+        let steps = outline.steps(Rect::new(0.0, 0.0, r.w, r.h), turn);
+        let simple = matches!(what, Ink::Blend(_)) && *outline == Outline::Rect && turn == 0.0;
+        let ground = match &what {
+            Ink::Blend(b) => Fill::Blend(b.clone()).ground().map(color),
+            Ink::Picture(_) => Some(theme().fill),
+        };
+        let cut = Cut { what, steps, size: (r.w, r.h), turn };
+        let bounds = cut.bounds().moved(r.x, r.y);
+        if bounds.w <= 0.0 || bounds.h <= 0.0 {
+            return true;
+        }
+        let need = bounds.w * v.scale * self.w.scale_factor();
+        // A blend without an edge of its own looks the same when it is painted small.
+        let need = if simple { need.min(256.0) } else { need };
+        match self.painter.pictures.cut(cut, need, self.w, self.cx) {
+            Picture::Ready(i) => {
+                let _ = self.w.paint_image(v.rect(bounds), v.rect(bounds), Corners::default(), i, 0, false);
+            }
+            Picture::Loading => {
+                let path = trace(&outline.steps(r, turn), PathBuilder::fill(), |x, y| v.at(x, y));
+                if let Some((path, ground)) = path.zip(ground) {
+                    self.w.paint_path(path, ground);
+                }
+            }
+            Picture::Bad => return false,
+        }
+        true
     }
 }
 
@@ -414,39 +473,6 @@ pub fn trace(s: &[Step], mut p: PathBuilder, at: impl Fn(f32, f32) -> Point<Pixe
         }
     }
     p.build().ok()
-}
-
-/// Collects the outline of a letter in parts of the font size.
-struct Pen(Vec<Step>, f32);
-
-impl OutlinePen for Pen {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.0.push(Step::Move(x / self.1, y / self.1));
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.0.push(Step::Line(x / self.1, y / self.1));
-    }
-    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
-        let k = self.1;
-        self.0.push(Step::Quad(a / k, b / k, x / k, y / k));
-    }
-    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
-        let k = self.1;
-        self.0.push(Step::Cubic(a / k, b / k, c / k, d / k, x / k, y / k));
-    }
-    fn close(&mut self) {
-        self.0.push(Step::Close);
-    }
-}
-
-/// The shape of a letter in parts of the font size, with up as positive.
-fn outline(face: &Face, glyph: u32) -> Vec<Step> {
-    let mut pen = Pen(Vec::new(), face.upem);
-    let font = FontRef::from_index(&face.data, face.index).ok();
-    if let Some(g) = font.and_then(|f| f.outline_glyphs().get(skrifa::GlyphId::new(glyph))) {
-        let _ = g.draw(DrawSettings::unhinted(FontSize::unscaled(), LocationRef::default()), &mut pen);
-    }
-    pen.0
 }
 
 /// Reads a letter that is stored as a picture.

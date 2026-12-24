@@ -2,13 +2,16 @@
 use crate::Source;
 use krilla::{image::Image, text::Font};
 use std::{collections::HashMap, sync::Arc};
+use write_layout::object::{self, Blend, Tone};
 
 pub struct Stock<'a> {
     source: &'a Source<'a>,
     /// The fonts by their number, once they were needed.
     fonts: Vec<Option<Option<Typeface>>>,
-    /// The pictures by the part they are in, or `None` for one that cannot be read.
-    pictures: HashMap<Arc<str>, Option<Picture>>,
+    /// The pictures by the part they are in and what is done to their colours, or `None` for one that cannot be read.
+    pictures: HashMap<(Arc<str>, Tone), Option<Picture>>,
+    /// Blends that go into the file as pictures.
+    blends: HashMap<Arc<Blend>, Image>,
 }
 
 /// A font, or the shapes of its letters when it may not or cannot be put into the file.
@@ -27,7 +30,7 @@ struct Picture {
 
 impl<'a> Stock<'a> {
     pub fn new(source: &'a Source<'a>) -> Self {
-        Stock { source, fonts: vec![None; source.layout.faces.len()], pictures: HashMap::new() }
+        Stock { source, fonts: vec![None; source.layout.faces.len()], pictures: HashMap::new(), blends: HashMap::new() }
     }
 
     pub fn typeface(&mut self, n: usize) -> Option<Typeface> {
@@ -39,36 +42,49 @@ impl<'a> Stock<'a> {
         self.fonts[n].get_or_insert_with(read).clone()
     }
 
-    pub fn picture(&mut self, part: &Arc<str>) -> Option<Image> {
-        if let Some(p) = self.pictures.get(part) {
+    pub fn picture(&mut self, picture: &object::Image) -> Option<Image> {
+        let (part, tone) = (&picture.part, picture.tone);
+        let key = (part.clone(), tone);
+        if let Some(p) = self.pictures.get(&key) {
             return p.as_ref().map(|p| p.image.clone());
         }
         let bytes = (self.source.file)(part);
         let whole = bytes
             .as_ref()
-            .filter(|b| (self.source.fits)(b))
+            .filter(|b| tone.is_plain() && (self.source.fits)(b))
             .and_then(as_it_is)
             .map(|image| Picture { image, whole: true });
-        let new = whole.or_else(|| self.pixels(part));
-        self.pictures.entry(part.clone()).or_insert(new).as_ref().map(|p| p.image.clone())
+        let new = whole.or_else(|| self.pixels(part, tone));
+        self.pictures.entry(key).or_insert(new).as_ref().map(|p| p.image.clone())
     }
 
-    fn pixels(&self, part: &str) -> Option<Picture> {
-        let p = (self.source.pixels)(&(self.source.file)(part)?)?;
+    /// How large a picture is by its file, in points.
+    pub fn natural(&self, part: &str) -> Option<(f32, f32)> {
+        (self.source.natural)(&(self.source.file)(part)?)
+    }
+
+    pub fn blend(&mut self, b: &Arc<Blend>) -> Image {
+        let new = || Image::from_rgba8(b.pixels(), Blend::SIDE, Blend::SIDE);
+        self.blends.entry(b.clone()).or_insert_with(new).clone()
+    }
+
+    fn pixels(&self, part: &str, tone: Tone) -> Option<Picture> {
+        let mut p = (self.source.pixels)(&(self.source.file)(part)?)?;
+        tone.apply(&mut p.rgba);
         Some(Picture { image: Image::from_rgba8(p.rgba, p.width, p.height), whole: false })
     }
 
     /// Finds another way for a picture, and returns whether there may be one.
     pub fn do_without_picture(&mut self, bad: &Image) -> bool {
         let mut all = self.pictures.iter();
-        let Some((part, was_whole)) = all.find_map(|(part, p)| {
+        let Some((key, was_whole)) = all.find_map(|(key, p)| {
             let p = p.as_ref().filter(|p| p.image == *bad)?;
-            Some((part.clone(), p.whole))
+            Some((key.clone(), p.whole))
         }) else {
             return false;
         };
-        let new = was_whole.then(|| self.pixels(&part)).flatten();
-        self.pictures.insert(part, new);
+        let new = was_whole.then(|| self.pixels(&key.0, key.1)).flatten();
+        self.pictures.insert(key, new);
         true
     }
 

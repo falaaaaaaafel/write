@@ -1,10 +1,9 @@
 //! PDF files, read back the way another program does.
 mod util;
-use hayro::{RenderSettings, hayro_interpret::InterpreterSettings, hayro_syntax::Pdf, vello_cpu::Pixmap};
 use lopdf::{Dictionary, Document, Object};
-use util::*;
+use util::{looks::*, *};
 use write_doc::package::Package;
-use write_session::{NewPicture, PdfWishes, Session};
+use write_session::{PdfWishes, Session};
 
 fn made(s: &Session, wishes: PdfWishes) -> Document {
     Document::load_mem(&s.pdf(wishes).make().unwrap().bytes).unwrap()
@@ -24,44 +23,6 @@ fn page(d: &Document, n: u32) -> &Dictionary {
 
 fn numbers(o: &Object) -> Vec<f32> {
     o.as_array().unwrap().iter().map(|n| n.as_float().unwrap().round()).collect()
-}
-
-/// How the first page looks, with two pixels for each point.
-struct Seen(Pixmap);
-
-fn seen(s: &Session) -> Seen {
-    let pdf = Pdf::new(s.pdf(PdfWishes::default()).make().unwrap().bytes).unwrap();
-    let mut all =
-        hayro::render_pdf(&pdf, 2.0, InterpreterSettings::default(), &RenderSettings::default(), Some(0..=0)).unwrap();
-    Seen(all.remove(0))
-}
-
-impl Seen {
-    /// The colour at a place on the page, in points.
-    fn at(&self, x: f32, y: f32) -> &'static str {
-        let p = self.0.sample((x * 2.0) as u16, (y * 2.0) as u16);
-        let near = |a: u8, b: u8| a.abs_diff(b) < 40;
-        let known = [
-            ("white", (255, 255, 255)),
-            ("black", (0, 0, 0)),
-            ("red", (255, 0, 0)),
-            ("green", (0, 255, 0)),
-            ("blue", (0, 0, 255)),
-            ("yellow", (255, 255, 0)),
-        ];
-        known.iter().find(|(_, c)| near(p.r, c.0) && near(p.g, c.1) && near(p.b, c.2)).map_or("another", |k| k.0)
-    }
-    fn all(&self, places: &[(f32, f32)]) -> Vec<&'static str> {
-        places.iter().map(|(x, y)| self.at(*x, *y)).collect()
-    }
-}
-
-/// The same document after something in its XML was replaced.
-fn with(s: &Session, from: &str, to: &str) -> Session {
-    changed(s, "word/document.xml", |xml, _| {
-        assert!(xml.contains(from), "{from} is not in {xml}");
-        xml.replace(from, to)
-    })
 }
 
 const NEXT_PAGE: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
@@ -129,10 +90,11 @@ fn colours_and_lines() {
         all
     };
     let line = |y: f32| (0..20).map(|d| y - 5.0 + d as f32 / 2.0).max_by_key(|y| part(*y)).unwrap();
-    let (single, dashed, double, wave) = (line(112.0), line(152.0), line(192.0), line(242.0));
+    let (single, dashed, double, wave) = (line(112.0), line(155.0), line(202.0), line(249.0));
     assert_eq!(part(single), 200);
     assert!((100..140).contains(&part(dashed)), "{}", part(dashed));
-    assert_eq!(part(double), 200);
+    // TL-27: each of the two is as thick as the document says, and so is what is between them.
+    assert_eq!([198.0, 200.5, 201.0, 203.5, 204.0, 206.5].map(part), [200, 200, 0, 0, 200, 200]);
     // The first is right under the yellow paragraph.
     assert_eq!(down(200.0, single), ["blue", "white"]);
     assert_eq!(down(200.0, double), ["white", "blue", "white", "blue", "white"]);
@@ -141,28 +103,6 @@ fn colours_and_lines() {
     let highest = |x: usize| (0..40).find(|d| page.at(80.0 + x as f32, wave - 10.0 + *d as f32 / 2.0) == "blue");
     let tops: Vec<_> = (0..40).map(|x| highest(x).unwrap()).collect();
     assert!(tops.iter().max().unwrap() - tops.iter().min().unwrap() >= 4, "{tops:?}");
-}
-
-/// Red and green above blue and yellow.
-fn quarters() -> Vec<u8> {
-    let mut i = image::RgbImage::new(96, 96);
-    for (x, y, p) in i.enumerate_pixels_mut() {
-        p.0 = match (x < 48, y < 48) {
-            (true, true) => [255, 0, 0],
-            (false, true) => [0, 255, 0],
-            (true, false) => [0, 0, 255],
-            (false, false) => [255, 255, 0],
-        };
-    }
-    let mut out = std::io::Cursor::new(Vec::new());
-    i.write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
-}
-
-fn with_quarters(body: &str) -> Session {
-    let mut s = open(body);
-    s.insert_pictures(&[NewPicture::of(quarters()).unwrap()]).unwrap();
-    s
 }
 
 #[test]
@@ -430,10 +370,7 @@ fn pictures_of_all_kinds() {
     // One for printing goes into the file with colours for screens.
     let s = with_picture(include_bytes!("files/four-colours.jpg"), "jpg");
     let page = seen(&s);
-    let colour = |(x, y): (f32, f32)| {
-        let p = page.0.sample((x * 2.0) as u16, (y * 2.0) as u16);
-        [p.r > 128, p.g > 128, p.b > 128]
-    };
+    let colour = |(x, y): (f32, f32)| page.rgb(x, y).map(|part| part > 128);
     assert_eq!(
         corners.map(colour),
         [[true, false, false], [false, true, false], [false, false, true], [true, true, false]]
@@ -460,8 +397,7 @@ fn a_picture_that_cannot_be_drawn_is_left_out() {
         let s = with_picture(bytes, ext);
         let made = s.pdf(PdfWishes::default()).make().unwrap();
         assert_eq!(made.left_out, [name]);
-        let box_color = seen(&s).0.sample(160, 160);
-        assert_eq!((box_color.r, box_color.b), (0xF2, 0xF7), "a grey box holds its place");
+        assert_eq!(seen(&s).rgb(80.0, 80.0), [0xF2, 0xF2, 0xF7], "a grey box holds its place");
     }
 }
 

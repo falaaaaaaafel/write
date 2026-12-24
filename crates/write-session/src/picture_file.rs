@@ -163,7 +163,7 @@ fn pixels_turned(o: Orientation) -> bool {
 }
 
 /// How large a picture is by its file, in points.
-pub(crate) fn natural_size(bytes: &[u8]) -> Option<(f32, f32)> {
+pub fn natural_size(bytes: &[u8]) -> Option<(f32, f32)> {
     let (w, h) = picture_pixels(bytes)?;
     let dpi = density(bytes, kind(bytes).ok()?);
     Some((w as f32 / dpi.0 * 72.0, h as f32 / dpi.1 * 72.0))
@@ -178,8 +178,11 @@ fn density(b: &[u8], format: ImageFormat) -> (f32, f32) {
         ImageFormat::Bmp => per_meter(b.get(38..46), u32::from_le_bytes),
         _ => None,
     };
-    let sound = |d: f32| (10.0..=4800.0).contains(&d);
-    found.filter(|(x, y)| sound(*x) && sound(*y)).unwrap_or((SCREEN, SCREEN))
+    found.filter(sound).unwrap_or((SCREEN, SCREEN))
+}
+
+fn sound((x, y): &(f32, f32)) -> bool {
+    [x, y].iter().all(|d| (10.0..=4800.0).contains(*d))
 }
 
 /// Two numbers of pixels per metre.
@@ -204,7 +207,8 @@ fn png_density(b: &[u8]) -> Option<(f32, f32)> {
 }
 
 fn jpeg_density(b: &[u8]) -> Option<(f32, f32)> {
-    let (mut at, mut found) = (2, None);
+    // GB-07: many photos say both and not the same. Word goes by what the camera wrote.
+    let (mut at, mut plain, mut camera) = (2, None, None);
     while b.get(at) == Some(&0xFF) {
         let kind = *b.get(at + 1)?;
         let len = usize::from(u16::from_be_bytes(b.get(at + 2..at + 4)?.try_into().ok()?));
@@ -213,18 +217,18 @@ fn jpeg_density(b: &[u8]) -> Option<(f32, f32)> {
             0xE0 if body.starts_with(b"JFIF\0") => {
                 let n = |i: usize| Some(f32::from(u16::from_be_bytes(body.get(i..i + 2)?.try_into().ok()?)));
                 match body.get(7)? {
-                    1 => return Some((n(8)?, n(10)?)),
-                    2 => return Some((n(8)? * 2.54, n(10)? * 2.54)),
+                    1 => plain = Some((n(8)?, n(10)?)),
+                    2 => plain = Some((n(8)? * 2.54, n(10)? * 2.54)),
                     _ => {}
                 }
             }
-            0xE1 if body.starts_with(b"Exif\0\0") => found = tiff_density(&body[6..]),
+            0xE1 if body.starts_with(b"Exif\0\0") => camera = tiff_density(&body[6..]),
             0xDA => break,
             _ => {}
         }
         at += 2 + len;
     }
-    found
+    camera.filter(sound).or(plain)
 }
 
 /// From the first list of a TIFF file, which is also what cameras write into photos.
@@ -337,6 +341,13 @@ mod tests {
         let again = image::load_from_memory(&p.file.data).unwrap();
         assert_eq!((again.width(), again.height()), (20, 40));
         assert_eq!(p.file.ext, "jpeg");
+        // Measured in Word: with both, it goes by those of the camera.
+        let mut both = jpeg(40, 20, 72);
+        let old = 2 + usize::from(u16::from_be_bytes([both[4], both[5]]));
+        both.splice(2 + old..2 + old, exif(1, 144));
+        assert_eq!(natural_size(&both), Some((20.0, 10.0)));
+        both.splice(2 + old..both.len(), [exif(1, 0), jpeg(40, 20, 72)[2 + old..].to_vec()].concat());
+        assert_eq!(natural_size(&both), Some((40.0, 20.0)), "a camera that says nothing useful");
     }
 
     #[test]

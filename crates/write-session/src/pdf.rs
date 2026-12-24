@@ -1,5 +1,5 @@
 //! PDF files of the document.
-use crate::{Error, Session, file, guarded, picture_file::picture_fits, read_picture, session_name};
+use crate::{Error, Session, file, guarded, natural_size, picture_file::picture_fits, read_picture, session_name};
 use std::{path::Path, sync::Arc, time::SystemTime};
 use write_doc::{Snapshot, package::Package};
 use write_layout::Layout;
@@ -42,6 +42,7 @@ impl MakingPdf {
             file: &file,
             fits: &picture_fits,
             pixels: &pixels,
+            natural: &natural_size,
         };
         guarded(&self.name, || write_pdf::export(&source, &self.wishes).map_err(Error::Pdf))
     }

@@ -24,7 +24,7 @@ pub use heard::{Drawing, InCell, Line, Step, Told};
 pub use look::{Look, Toggle};
 pub use pages::Margin;
 pub use pdf::MakingPdf;
-pub use picture_file::{BadPicture, NewPicture, picture_pixels, read_picture};
+pub use picture_file::{BadPicture, NewPicture, natural_size, picture_pixels, read_picture};
 pub use pictures::{Layer, Picture};
 pub use safety::{Lost, Safety};
 pub use session::{Error, Session, guarded, session_name};

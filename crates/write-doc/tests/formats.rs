@@ -1,6 +1,6 @@
 //! Rules from docs/riset/03-aturan-tata-letak-word.md about what formatting wins.
 use write_doc::{
-    Document, Paper,
+    Document, Paper, StyleDraft,
     format::*,
     model::*,
     package::Package,
@@ -39,6 +39,30 @@ fn first_run(d: &Document) -> CharFormat {
 
 fn para(d: &Document, n: usize) -> ParaFormat {
     Formats::new(d.snapshot()).para(&d.snapshot().body().paras()[n].props, None)
+}
+
+/// Measured in Word: cases case84, case105 and frame-page-break-before, which have no file with styles.
+#[test]
+fn st23_a_document_without_styles_looks_like_a_new_one_in_word() {
+    let table =
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    let styled = open("", "", &format!("<w:p><w:r><w:t>x</w:t></w:r></w:p>{table}<w:p/>"));
+    // A file that cannot be read counts as none.
+    let mut p = Package::read(&styled.save().unwrap()).unwrap();
+    p.set("word/styles.xml", b"<w:styles".to_vec());
+    let mut d = Document::open(&p.write().unwrap()).unwrap();
+    let check = |d: &Document| {
+        let (r, p) = (first_run(d), para(d, 0));
+        assert_eq!((&*r.ascii, r.size), ("Aptos", 12.0));
+        assert_eq!((p.after, p.line), (8.0, LineHeight::Multiple(278.0 / 240.0)));
+        assert_eq!(Formats::new(d.snapshot()).para(&d.snapshot().body().paras()[1].props, None).after, 8.0);
+    };
+    check(&d);
+    // That stays so once it has a style.
+    let usual = StyleDraft::usual(&Formats::new(d.snapshot()), "heading 1").unwrap();
+    d.edit(None, |e| e.keep_style(&usual).map(|_| None)).unwrap();
+    check(&d);
+    check(&Document::open(&d.save().unwrap()).unwrap());
 }
 
 #[test]

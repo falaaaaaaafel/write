@@ -11,13 +11,14 @@ use krilla::{
     color::rgb,
     geom::{self, Path, PathBuilder, Point, Size, Transform},
     num::NormalizedF32,
-    paint::{Fill, FillRule, Stroke, StrokeDash},
+    paint::{Fill, FillRule, LinearGradient, RadialGradient, SpreadMethod, Stop, Stroke, StrokeDash},
     surface::Surface,
     tagging::ArtifactType,
     text::{GlyphId, KrillaGlyph},
 };
 use std::{
     collections::{BTreeSet, HashMap},
+    mem::ManuallyDrop,
     ops::Range,
     sync::Arc,
 };
@@ -27,9 +28,9 @@ use write_doc::{
     format::{Border, LineStyle, Rgb},
 };
 use write_layout::{
-    draw::{Canvas, Letter, Step, Strokes, dashes, strokes},
+    draw::{Canvas, Inside, Letter, Strokes, dashes, strokes},
     line::ParaBox,
-    object::{Image, Rect, Shape},
+    object::{self, Blend, Image, Outline, Rect, Run, Shape, Step},
     page::{Area, CellAt, Placed, What},
 };
 
@@ -100,7 +101,9 @@ impl<'a> Book<'a> {
 }
 
 pub struct Sheet<'b, 's, 'p> {
-    surface: Surface<'p>,
+    /// It checks that all is in order when it goes, and stops the program if that is not so while another mistake
+    /// is on its way out. One that was not finished is left as it is.
+    surface: ManuallyDrop<Surface<'p>>,
     book: &'b mut Book<'s>,
     /// The page in the file.
     page: usize,
@@ -125,6 +128,33 @@ struct Linked {
 
 fn paint(c: Rgb) -> Fill {
     Fill { paint: rgb::Color::new(c.0, c.1, c.2).into(), ..Default::default() }
+}
+
+fn part(v: f32) -> NormalizedF32 {
+    NormalizedF32::new(v.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE)
+}
+
+/// A blend across an area that may be turned. One in frames has no counterpart in PDF.
+fn blend(b: &Blend, area: Rect, turn: f32) -> Option<Fill> {
+    let stop = |s: &object::Stop| Stop {
+        offset: part(f32::from(s.at) / 1000.0),
+        color: rgb::Color::new(s.color.0, s.color.1, s.color.2).into(),
+        opacity: part(f32::from(s.alpha) / 255.0),
+    };
+    let stops = b.stops.iter().map(stop).collect();
+    let (transform, spread_method, anti_alias) = (Transform::identity(), SpreadMethod::Pad, false);
+    let paint = match b.run {
+        Run::Along(_) => {
+            let ((x1, y1), (x2, y2)) = b.ends(area, turn);
+            LinearGradient { x1, y1, x2, y2, transform, spread_method, stops, anti_alias }.into()
+        }
+        Run::Round => {
+            let ((cx, cy), cr) = Blend::circle(area);
+            RadialGradient { fx: cx, fy: cy, fr: 0.0, cx, cy, cr, transform, spread_method, stops, anti_alias }.into()
+        }
+        Run::Frames(..) => return None,
+    };
+    Some(Fill { paint, ..Default::default() })
 }
 
 fn stroke(c: Rgb, width: f32, style: LineStyle) -> Stroke {
@@ -194,6 +224,16 @@ impl Canvas for Sheet<'_, '_, '_> {
 
     fn cell(&mut self, at: &CellAt, _: Option<Rgb>) {
         self.book.marks.cell(at.id());
+    }
+
+    fn within(&mut self, area: Rect, what: Inside) {
+        let Some(path) = boxed(area) else { return };
+        // What begins inside has to end there, too.
+        self.close();
+        self.surface.push_clip_path(&path, &FillRule::NonZero);
+        what.draw(self);
+        self.close();
+        self.surface.pop();
     }
 
     fn fill(&mut self, area: Rect, color: Rgb) {
@@ -277,31 +317,48 @@ impl Canvas for Sheet<'_, '_, '_> {
     }
 
     fn image(&mut self, area: Rect, image: &Image) -> bool {
-        let Some(pixels) = self.book.stock.picture(&image.part) else { return false };
+        let Some(pixels) = self.book.stock.picture(image) else { return false };
+        let clip = trace(&image.outline.steps(area, image.turn));
+        let Some(clip) = clip.filter(|_| area.w > 0.0 && area.h > 0.0) else { return true };
         self.mark_drawing();
-        let whole = image.whole(area);
-        let (Some(size), Some(clip)) = (Size::from_wh(whole.w, whole.h), boxed(area)) else { return true };
+        self.surface.push_clip_path(&clip, &FillRule::NonZero);
         let (x, y) = area.middle();
         self.surface.push_transform(&Transform::from_rotate_at(image.turn, x, y));
-        self.surface.push_clip_path(&clip, &FillRule::NonZero);
-        let side = |mirrored: bool, near: f32, far: f32| if mirrored { (-1.0, far) } else { (1.0, near) };
-        let (sx, x) = side(image.flip.0, whole.x, whole.right());
-        let (sy, y) = side(image.flip.1, whole.y, whole.bottom());
-        self.surface.push_transform(&Transform::from_row(sx, 0.0, 0.0, sy, x, y));
-        self.surface.draw_image(pixels, size);
-        (0..3).for_each(|_| self.surface.pop());
+        match image.tiles.zip(self.book.stock.natural(&image.part)) {
+            Some(((sx, sy), (w, h))) => {
+                // So many that nobody could see them would only make the file large.
+                let least = |of: f32| (of / 200.0).max(1.0);
+                let (w, h) = ((w * sx).max(least(area.w)), (h * sy).max(least(area.h)));
+                let count = |all: f32, one: f32| (all / one).ceil() as u16;
+                for (i, j) in (0..count(area.h, h)).flat_map(|j| (0..count(area.w, w)).map(move |i| (i, j))) {
+                    let place = Rect::new(area.x + f32::from(i) * w, area.y + f32::from(j) * h, w, h);
+                    self.put(pixels.clone(), place, (false, false));
+                }
+            }
+            None => self.put(pixels, image.whole(area), image.flip),
+        }
+        self.surface.pop();
+        self.surface.pop();
         true
     }
 
     fn shape(&mut self, area: Rect, shape: &Shape) {
-        let (steps, closed) = shape.steps(area);
-        let fill = shape.fill.filter(|_| closed).map(|(color, alpha)| Fill {
-            opacity: NormalizedF32::new(alpha.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE),
-            ..paint(color)
-        });
-        let line = shape.line.map(|l| stroke(l.color, l.width.max(THINNEST), l.style));
+        let line =
+            shape.line.map(|l| Stroke { opacity: part(l.alpha), ..stroke(l.color, l.width.max(THINNEST), l.style) });
+        let fill = match &shape.fill {
+            Some(object::Fill::Plain(color, alpha)) => Some(Fill { opacity: part(*alpha), ..paint(*color) }),
+            Some(object::Fill::Blend(b)) => {
+                let fill = blend(b, area, shape.turn);
+                if fill.is_none() {
+                    self.frames(area, shape.turn, &shape.outline, b);
+                }
+                fill
+            }
+            _ => None,
+        };
+        let path = trace(&shape.outline.steps(area, shape.turn));
         // What has neither would come out black.
-        if let Some(path) = trace(&steps).filter(|_| fill.is_some() || line.is_some()) {
+        if let Some(path) = path.filter(|_| fill.is_some() || line.is_some()) {
             self.mark_drawing();
             self.path(&path, fill, line);
         }
@@ -319,18 +376,30 @@ impl Canvas for Sheet<'_, '_, '_> {
 
 impl<'b, 's, 'p> Sheet<'b, 's, 'p> {
     pub fn new(surface: Surface<'p>, book: &'b mut Book<'s>, page: usize) -> Self {
-        Sheet { surface, book, page, links: vec![], known: HashMap::new(), now: None, open: None }
+        Sheet {
+            surface: ManuallyDrop::new(surface),
+            book,
+            page,
+            links: vec![],
+            known: HashMap::new(),
+            now: None,
+            open: None,
+        }
     }
 
     /// Ends the page and gives the links that belong on it, with the place where each of them begins if it
     /// is read out.
     pub fn finish(mut self) -> Vec<(Annotation, Option<Pos>)> {
+        self.close();
+        ManuallyDrop::into_inner(self.surface).finish();
+        let link = |l: &Linked| Some((self.book.places.link(&l.to, &l.areas, &l.text)?, l.read.then_some(l.from)));
+        self.links.iter().filter_map(link).collect()
+    }
+
+    fn close(&mut self) {
         if self.open.take().is_some() {
             self.surface.end_tagged();
         }
-        self.surface.finish();
-        let link = |l: &Linked| Some((self.book.places.link(&l.to, &l.areas, &l.text)?, l.read.then_some(l.from)));
-        self.links.iter().filter_map(link).collect()
     }
 
     /// Says what the things that are drawn next belong to.
@@ -340,12 +409,38 @@ impl<'b, 's, 'p> Sheet<'b, 's, 'p> {
         if self.open.as_ref() == Some(&part) && !drawn {
             return;
         }
-        if self.open.is_some() {
-            self.surface.end_tagged();
-        }
+        self.close();
         let id = self.surface.start_tagged(part.tag());
         self.book.marks.add(part.clone(), id);
         self.open = Some(part);
+    }
+
+    /// A picture in a place, not turned.
+    fn put(&mut self, pixels: krilla::image::Image, place: Rect, flip: (bool, bool)) {
+        // What is written into a file has to be a number.
+        if !place.x.is_finite() || !place.y.is_finite() {
+            return;
+        }
+        let Some(size) = Size::from_wh(place.w, place.h) else { return };
+        let side = |mirrored: bool, near: f32, far: f32| if mirrored { (-1.0, far) } else { (1.0, near) };
+        let (sx, x) = side(flip.0, place.x, place.right());
+        let (sy, y) = side(flip.1, place.y, place.bottom());
+        self.surface.push_transform(&Transform::from_row(sx, 0.0, 0.0, sy, x, y));
+        self.surface.draw_image(pixels, size);
+        self.surface.pop();
+    }
+
+    /// A blend that runs in frames, as a picture.
+    fn frames(&mut self, area: Rect, turn: f32, outline: &Outline, b: &Arc<Blend>) {
+        let pixels = self.book.stock.blend(b);
+        let Some(clip) = trace(&outline.steps(area, turn)) else { return };
+        self.mark_drawing();
+        self.surface.push_clip_path(&clip, &FillRule::NonZero);
+        let (x, y) = area.middle();
+        self.surface.push_transform(&Transform::from_rotate_at(if b.turns { turn } else { 0.0 }, x, y));
+        self.put(pixels, area, (false, false));
+        self.surface.pop();
+        self.surface.pop();
     }
 
     fn mark_drawing(&mut self) {

@@ -1,10 +1,16 @@
 //! Finds the font to use for each character and knows how tall its lines are.
+use crate::object::Step;
 use fontdb::{Database, Family, Query, Source, Stretch, Style, Weight};
-use skrifa::{FontRef, MetadataProvider, instance::LocationRef, instance::Size, raw::TableProvider};
+use skrifa::{
+    FontRef, MetadataProvider,
+    instance::{LocationRef, Size},
+    outline::{DrawSettings, OutlinePen},
+    raw::TableProvider,
+};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// An index into [`Fonts`].
@@ -31,6 +37,29 @@ pub struct Face {
     pub cap_height: f32,
     /// Whoever made it does not want it inside of other files.
     pub restricted: bool,
+}
+
+/// Collects the outline of a letter in parts of the font size.
+struct Pen(Vec<Step>, f32);
+
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(Step::Move(x / self.1, y / self.1));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(Step::Line(x / self.1, y / self.1));
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        let k = self.1;
+        self.0.push(Step::Quad(a / k, b / k, x / k, y / k));
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        let k = self.1;
+        self.0.push(Step::Cubic(a / k, b / k, c / k, d / k, x / k, y / k));
+    }
+    fn close(&mut self) {
+        self.0.push(Step::Close);
+    }
 }
 
 impl Face {
@@ -88,6 +117,15 @@ impl Face {
     pub fn has(&self, c: char) -> bool {
         self.glyph(c).is_some()
     }
+    /// The shape of a letter in parts of the font size, with up as positive.
+    pub fn outline(&self, glyph: u32) -> Vec<Step> {
+        let mut pen = Pen(Vec::new(), self.upem);
+        let font = FontRef::from_index(&self.data, self.index).ok();
+        if let Some(g) = font.and_then(|f| f.outline_glyphs().get(skrifa::GlyphId::new(glyph))) {
+            let _ = g.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen);
+        }
+        pen.0
+    }
     pub fn glyph(&self, c: char) -> Option<u32> {
         self.font.charmap().map_unicode(c).map(|g| g.to_u32()).filter(|g| *g != 0)
     }
@@ -119,6 +157,8 @@ const STAND_INS: &[(&str, &[&str])] = &[
     ("tahoma", &["Tulkas CF", "DejaVu Sans"]),
     ("arial narrow", &["Arimo Narrow CF", "Liberation Sans Narrow"]),
     ("comic sans ms", &["Comic Relief CF", "Comic Relief", "Comic Neue"]),
+    ("arial rounded mt", &["Liberation Sans"]),
+    ("arial mt", &["Liberation Sans"]),
     ("symbol", &[SIGNS]),
     ("wingdings", &[SIGNS]),
     ("wingdings 2", &[SIGNS]),
@@ -178,6 +218,28 @@ const SERIFS: &[&str] = &[
     "latin modern",
     "traditional arabic",
 ];
+
+/// GB-06: the family of a font whose name also tells its weight or slant, such as Arial Bold, and whether it is bold and
+/// italic because of that.
+fn family(mut name: &str) -> (&str, bool, bool) {
+    let (mut bold, mut italic) = (false, false);
+    const PLAIN: [&str; 4] = ["regular", "light", "medium", "book"];
+    const BOLD: [&str; 6] = ["semibold", "demibold", "extrabold", "bold", "black", "heavy"];
+    const ITALIC: [&str; 2] = ["italic", "oblique"];
+    let is_gap = |c: char| matches!(c, ' ' | '-' | ',');
+    'again: loop {
+        for (words, is_bold, is_italic) in [(&PLAIN[..], false, false), (&BOLD, true, false), (&ITALIC, false, true)] {
+            // Some write `BoldItalic` as one word.
+            let ends = |l: &&str| l.ends_with(is_gap) || (is_italic && l.ends_with("bold"));
+            let left = words.iter().find_map(|w| name.strip_suffix(w).filter(ends));
+            if let Some(left) = left.map(|l| l.trim_end_matches(is_gap)).filter(|l| !l.is_empty()) {
+                (name, bold, italic) = (left, bold | is_bold, italic | is_italic);
+                continue 'again;
+            }
+        }
+        return (name, bold, italic);
+    }
+}
 
 /// All fonts on this computer and those that come with Write.
 pub struct Fonts {
@@ -255,12 +317,18 @@ impl Fonts {
         if let Some(id) = self.named.get(&key) {
             return Some(*id);
         }
-        let lower = name.trim().to_lowercase();
-        let mut names: Vec<&str> = vec![name.trim()];
-        names.extend(STAND_INS.iter().find(|(n, _)| *n == lower).map(|(_, s)| *s).unwrap_or_default());
-        names.push(if SERIFS.iter().any(|s| lower.contains(s)) { "Liberation Serif" } else { "Carlito" });
-        names.extend(["Liberation Sans", "DejaVu Sans"]);
-        let found = names.iter().find_map(|n| self.query(n, bold, italic));
+        let name = name.trim();
+        let lower = name.to_ascii_lowercase();
+        let like = |name: &str, bold: bool, italic: bool| {
+            let stand_ins = STAND_INS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map_or(&[][..], |(_, s)| *s);
+            std::iter::once(&name).chain(stand_ins).find_map(|n| self.query(n, bold, italic))
+        };
+        let (family, bolder, slanted) = family(&lower);
+        let (b, i) = (bold || bolder, italic || slanted);
+        let kind = if SERIFS.iter().any(|s| lower.contains(s)) { "Liberation Serif" } else { "Carlito" };
+        let found = like(name, bold, italic)
+            .or_else(|| like(&name[..family.len()], b, i))
+            .or_else(|| [kind, "Liberation Sans", "DejaVu Sans"].iter().find_map(|n| self.query(n, b, i)));
         let id = found.or_else(|| self.db.faces().next().map(|f| f.id)).and_then(|id| self.load(id))?;
         self.named.insert(key, id);
         Some(id)
@@ -372,157 +440,48 @@ fn title_case(s: &str) -> String {
 /// Characters of symbol fonts at their place in Unicode. Files store them as F000 to F0FF.
 pub fn symbol(font: &str, c: char) -> Option<char> {
     let code = match c as u32 {
-        n @ 0xF000..=0xF0FF => (n - 0xF000) as u8,
-        n @ 0x20..=0xFF => n as u8,
+        n @ 0xF000..=0xF0FF => n - 0xF000,
+        n @ 0x20..=0xFF => n,
         _ => return None,
     };
-    let table: &[(u8, char)] = match font.to_ascii_lowercase().as_str() {
-        "symbol" => SYMBOL,
-        "wingdings" => WINGDINGS,
-        "wingdings 2" => &[(0x50, '✓'), (0x51, '☐'), (0x52, '☑'), (0x53, '☒'), (0xA3, '☐'), (0x97, '●')],
-        "wingdings 3" => &[(0x7D, '▶'), (0x84, '◀'), (0x70, '▲'), (0x71, '▼')],
-        _ => return None,
-    };
-    table.iter().find(|(k, _)| *k == code).map(|(_, v)| *v)
+    static ALL: OnceLock<HashMap<String, HashMap<u32, char>>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let text = include_str!("../../../assets/symbols/symbols.txt");
+        let number = |s: &str| u32::from_str_radix(s, 16).ok();
+        let one = |line: &str| line.split_once(' ').and_then(|(k, v)| Some((number(k)?, char::from_u32(number(v)?)?)));
+        let fonts = text.split("\n= ").skip(1).filter_map(|s| s.split_once('\n'));
+        fonts.map(|(name, codes)| (name.to_ascii_lowercase(), codes.lines().filter_map(one).collect())).collect()
+    });
+    all.get(font.trim().to_ascii_lowercase().as_str())?.get(&code).copied()
 }
 
-const WINGDINGS: &[(u8, char)] = &[
-    (0x28, '☎'),
-    (0x2A, '✉'),
-    (0x46, '☞'),
-    (0x4A, '☺'),
-    (0x4C, '☹'),
-    (0x6C, '●'),
-    (0x6D, '❍'),
-    (0x6E, '■'),
-    (0x6F, '□'),
-    (0x71, '❑'),
-    (0x72, '❒'),
-    (0x75, '◆'),
-    (0x76, '❖'),
-    (0x77, '◆'),
-    (0x9E, '·'),
-    (0x9F, '•'),
-    (0xA0, '▪'),
-    (0xA7, '▪'),
-    (0xA8, '◻'),
-    (0xAB, '★'),
-    (0xB2, '✧'),
-    (0xD8, '➢'),
-    (0xDF, '←'),
-    (0xE0, '→'),
-    (0xE1, '↑'),
-    (0xE2, '↓'),
-    (0xE8, '➔'),
-    (0xF0, '⇨'),
-    (0xFB, '✗'),
-    (0xFC, '✓'),
-    (0xFD, '☒'),
-    (0xFE, '☑'),
-];
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-const SYMBOL: &[(u8, char)] = &[
-    (0x22, '∀'),
-    (0x24, '∃'),
-    (0x27, '∋'),
-    (0x2A, '∗'),
-    (0x2D, '−'),
-    (0x40, '≅'),
-    (0x41, 'Α'),
-    (0x42, 'Β'),
-    (0x43, 'Χ'),
-    (0x44, 'Δ'),
-    (0x45, 'Ε'),
-    (0x46, 'Φ'),
-    (0x47, 'Γ'),
-    (0x48, 'Η'),
-    (0x49, 'Ι'),
-    (0x4B, 'Κ'),
-    (0x4C, 'Λ'),
-    (0x4D, 'Μ'),
-    (0x4E, 'Ν'),
-    (0x4F, 'Ο'),
-    (0x50, 'Π'),
-    (0x51, 'Θ'),
-    (0x52, 'Ρ'),
-    (0x53, 'Σ'),
-    (0x54, 'Τ'),
-    (0x55, 'Υ'),
-    (0x57, 'Ω'),
-    (0x58, 'Ξ'),
-    (0x59, 'Ψ'),
-    (0x5A, 'Ζ'),
-    (0x5C, '∴'),
-    (0x5E, '⊥'),
-    (0x61, 'α'),
-    (0x62, 'β'),
-    (0x63, 'χ'),
-    (0x64, 'δ'),
-    (0x65, 'ε'),
-    (0x66, 'φ'),
-    (0x67, 'γ'),
-    (0x68, 'η'),
-    (0x69, 'ι'),
-    (0x6A, 'ϕ'),
-    (0x6B, 'κ'),
-    (0x6C, 'λ'),
-    (0x6D, 'μ'),
-    (0x6E, 'ν'),
-    (0x6F, 'ο'),
-    (0x70, 'π'),
-    (0x71, 'θ'),
-    (0x72, 'ρ'),
-    (0x73, 'σ'),
-    (0x74, 'τ'),
-    (0x75, 'υ'),
-    (0x76, 'ϖ'),
-    (0x77, 'ω'),
-    (0x78, 'ξ'),
-    (0x79, 'ψ'),
-    (0x7A, 'ζ'),
-    (0xA2, '′'),
-    (0xA3, '≤'),
-    (0xA5, '∞'),
-    (0xAB, '↔'),
-    (0xAC, '←'),
-    (0xAD, '↑'),
-    (0xAE, '→'),
-    (0xAF, '↓'),
-    (0xB0, '°'),
-    (0xB1, '±'),
-    (0xB2, '″'),
-    (0xB3, '≥'),
-    (0xB4, '×'),
-    (0xB5, '∝'),
-    (0xB6, '∂'),
-    (0xB7, '•'),
-    (0xB8, '÷'),
-    (0xB9, '≠'),
-    (0xBA, '≡'),
-    (0xBB, '≈'),
-    (0xBC, '…'),
-    (0xC5, '⊕'),
-    (0xC6, '∅'),
-    (0xC7, '∩'),
-    (0xC8, '∪'),
-    (0xCC, '⊂'),
-    (0xCD, '⊆'),
-    (0xCE, '∈'),
-    (0xCF, '∉'),
-    (0xD0, '∠'),
-    (0xD1, '∇'),
-    (0xD5, '∏'),
-    (0xD6, '√'),
-    (0xD7, '⋅'),
-    (0xD8, '¬'),
-    (0xD9, '∧'),
-    (0xDA, '∨'),
-    (0xDB, '⇔'),
-    (0xDC, '⇐'),
-    (0xDD, '⇑'),
-    (0xDE, '⇒'),
-    (0xDF, '⇓'),
-    (0xE0, '◊'),
-    (0xE5, '∑'),
-    (0xF2, '∫'),
-];
+    #[test]
+    fn names_that_tell_a_weight() {
+        for (name, of) in [
+            ("arial bold", ("arial", true, false)),
+            ("times new roman bold italic", ("times new roman", true, true)),
+            ("calibri,italic", ("calibri", false, true)),
+            ("minionpro-bolditalic", ("minionpro", true, true)),
+            ("times new roman", ("times new roman", false, false)),
+            ("bold", ("bold", false, false)),
+            ("newbold", ("newbold", false, false)),
+        ] {
+            assert_eq!(family(name), of, "{name}");
+        }
+    }
+
+    #[test]
+    fn symbols_are_found_at_their_place() {
+        let of = |font: &str, code: u32| symbol(font, char::from_u32(code).unwrap());
+        assert_eq!(of("Webdings", 0xF063), Some('⬜'));
+        assert_eq!(of("Wingdings", 0xD8), Some('⮚'));
+        assert_eq!(of("wingdings 2", 0xF0A3), Some('□'));
+        assert_eq!(of("Symbol", 0xF061), Some('α'));
+        assert_eq!(of("Symbol", 0xF0F0), None);
+        assert_eq!(of("Arial", 0x61), None);
+    }
+}

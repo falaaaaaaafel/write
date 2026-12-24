@@ -1,48 +1,100 @@
-//! Pictures in the document, decoded in the background at the size they are shown.
+//! Pictures in the document, and what else has to be painted before the window can draw it: blends, and pictures
+//! that are turned or cut out along an outline. It happens in the background, at the size they are shown.
 use gpui::{App, EntityId, RenderImage, Window};
 use image::{Frame, RgbaImage, imageops};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
     sync::Arc,
 };
-use write_doc::format::Edges;
-use write_layout::draw::around;
-use write_session::{picture_pixels, read_picture};
+use tiny_skia::{
+    Color, FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, Path, PathBuilder, Pattern,
+    Pixmap, Point, RadialGradient, Shader, SpreadMode, Transform,
+};
+use write_layout::object::{Blend, Image, Rect, Run, Step, Tone};
+use write_session::{natural_size, picture_pixels, read_picture};
 
-/// What is done to the pixels before they are drawn. Angles are in tenths of a degree, crops in
-/// thousandths, so that equal wishes compare equal.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Bake {
-    pub turn: i32,
-    pub flip: (bool, bool),
-    pub crop: [i32; 4],
+/// Something that is painted at its own size. Its places are in points from the corner of the area it is for.
+pub struct Cut {
+    pub what: Ink,
+    pub steps: Vec<Step>,
+    /// How large the area is.
+    pub size: (f32, f32),
+    /// Clockwise, in degrees.
+    pub turn: f32,
 }
 
-impl Bake {
-    pub fn new(turn: f32, flip: (bool, bool), crop: &Edges<f32>) -> Self {
-        let part = |v: f32| (v * 1000.0).round() as i32;
-        // Without a turn the crop is done while drawing, which costs no memory.
-        let turn = (turn * 10.0).round() as i32 % 3600;
-        let crop = if turn == 0 { [0; 4] } else { [crop.top, crop.left, crop.bottom, crop.right].map(part) };
-        Bake { turn, flip, crop }
+#[derive(Clone)]
+pub enum Ink {
+    Picture(Image),
+    Blend(Arc<Blend>),
+}
+
+impl Cut {
+    fn area(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.size.0, self.size.1)
+    }
+
+    /// The smallest upright box around it. Outlines can stand out of their area.
+    pub fn bounds(&self) -> Rect {
+        let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        // The points that bend a curve are around it.
+        for (x, y) in self.steps.iter().flat_map(Step::points) {
+            low = (low.0.min(x), low.1.min(y));
+            high = (high.0.max(x), high.1.max(y));
+        }
+        if low.0 > high.0 { Rect::default() } else { Rect::new(low.0, low.1, high.0 - low.0, high.1 - low.1) }
+    }
+
+    /// Every number that it depends on, so that equal wishes are found again.
+    fn exactly(&self) -> Arc<[u32]> {
+        let mut all = vec![self.size.0, self.size.1, self.turn];
+        if let Ink::Picture(i) = &self.what {
+            all.extend([i.crop.top, i.crop.left, i.crop.bottom, i.crop.right]);
+            all.extend(i.tiles.map_or([0.0, 0.0], |(x, y)| [x, y]));
+        }
+        for s in &self.steps {
+            match *s {
+                Step::Move(x, y) => all.extend([1.0, x, y]),
+                Step::Line(x, y) => all.extend([2.0, x, y]),
+                Step::Quad(a, b, x, y) => all.extend([3.0, a, b, x, y]),
+                Step::Cubic(a, b, c, d, x, y) => all.extend([4.0, a, b, c, d, x, y]),
+                Step::Close => all.push(5.0),
+            }
+        }
+        all.into_iter().map(f32::to_bits).collect()
     }
 }
 
+/// What is asked for, at whatever size.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
-    part: Arc<str>,
-    bake: Bake,
-    /// How many times it is halved.
-    level: u8,
+    of: Of,
+    /// Empty for a picture that is drawn as it is.
+    exactly: Arc<[u32]>,
+}
+
+/// How many times a picture as it is gets halved, or how wide something is painted.
+type Size = u32;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Of {
+    Picture { part: Arc<str>, flip: (bool, bool), tone: Tone },
+    Blend(Arc<Blend>),
+}
+
+/// What is to be done in the background.
+struct Job {
+    bytes: Option<Arc<[u8]>>,
+    cut: Option<Cut>,
 }
 
 enum Slot {
     Loading(Vec<EntityId>),
     Ready { image: Arc<RenderImage>, bytes: usize, used: u64 },
-    Bad,
+    Bad { used: u64 },
 }
 
 pub enum Picture {
@@ -59,11 +111,11 @@ const LONGEST: u32 = 4096;
 
 #[derive(Default)]
 struct Inner {
-    slots: HashMap<Key, Slot>,
+    slots: HashMap<Key, BTreeMap<Size, Slot>>,
     sizes: HashMap<Arc<str>, Option<(u32, u32)>>,
     clock: u64,
     /// What is to be read, and how many are being read.
-    waiting: Vec<(Key, Arc<[u8]>)>,
+    waiting: Vec<(Key, Size, Job)>,
     busy: usize,
 }
 
@@ -83,45 +135,77 @@ impl Pictures {
         Pictures { inner: Rc::default(), files: Box::new(files) }
     }
 
-    /// The picture in `part` for drawing it `width` device pixels wide. When it is not ready, the
-    /// view that is being drawn is told once it is.
-    pub fn get(&self, part: &Arc<str>, bake: &Bake, width: f32, window: &mut Window, cx: &mut App) -> Picture {
-        let mut inner = self.inner.borrow_mut();
-        let size = match inner.sizes.get(part) {
-            Some(s) => *s,
-            None => {
-                let s = (self.files)(part).and_then(|b| picture_pixels(&b));
-                inner.sizes.insert(part.clone(), s);
-                s
-            }
+    /// A picture as it is, for drawing it `width` device pixels wide. When it is not ready, the view that is being
+    /// drawn is told once it is.
+    pub fn whole(&self, i: &Image, width: f32, window: &mut Window, cx: &mut App) -> Picture {
+        let Some(size) = self.size(&i.part) else { return Picture::Bad };
+        let of = Of::Picture { part: i.part.clone(), flip: i.flip, tone: i.tone };
+        let key = Key { of, exactly: [].into() };
+        self.get(key, level(size, width), || Some(Job { bytes: Some((self.files)(&i.part)?), cut: None }), window, cx)
+    }
+
+    /// Something that is painted for this, `width` device pixels wide.
+    pub fn cut(&self, cut: Cut, width: f32, window: &mut Window, cx: &mut App) -> Picture {
+        let (of, part) = match &cut.what {
+            Ink::Picture(i) if self.size(&i.part).is_none() => return Picture::Bad,
+            Ink::Picture(i) => (Of::Picture { part: i.part.clone(), flip: i.flip, tone: i.tone }, Some(i.part.clone())),
+            Ink::Blend(b) => (Of::Blend(b.clone()), None),
         };
-        let Some(size) = size else { return Picture::Bad };
-        let level = level(size, width);
+        let key = Key { of, exactly: cut.exactly() };
+        self.get(
+            key,
+            next_width(width),
+            || Some(Job { bytes: part.and_then(|p| (self.files)(&p)), cut: Some(cut) }),
+            window,
+            cx,
+        )
+    }
+
+    /// How many pixels a picture has.
+    fn size(&self, part: &Arc<str>) -> Option<(u32, u32)> {
+        let known = self.inner.borrow().sizes.get(part).copied();
+        known.unwrap_or_else(|| {
+            let size = (self.files)(part).and_then(|b| picture_pixels(&b));
+            self.inner.borrow_mut().sizes.insert(part.clone(), size);
+            size
+        })
+    }
+
+    fn get(
+        &self,
+        key: Key,
+        size: Size,
+        job: impl FnOnce() -> Option<Job>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Picture {
+        let mut inner = self.inner.borrow_mut();
         inner.clock += 1;
         let (clock, view) = (inner.clock, window.current_view());
-        let key = Key { part: part.clone(), bake: bake.clone(), level };
-        match inner.slots.get_mut(&key) {
+        match inner.slots.get_mut(&key).and_then(|sizes| sizes.get_mut(&size)) {
             Some(Slot::Ready { image, used, .. }) => {
                 *used = clock;
                 return Picture::Ready(image.clone());
             }
-            Some(Slot::Bad) => return Picture::Bad,
+            Some(Slot::Bad { used }) => {
+                *used = clock;
+                return Picture::Bad;
+            }
             Some(Slot::Loading(views)) => {
                 if !views.contains(&view) {
                     views.push(view);
                 }
             }
             None => {
-                let Some(bytes) = (self.files)(part) else { return Picture::Bad };
-                inner.slots.insert(key.clone(), Slot::Loading(vec![view]));
-                inner.waiting.push((key.clone(), bytes));
+                let Some(job) = job() else { return Picture::Bad };
+                inner.slots.entry(key.clone()).or_default().insert(size, Slot::Loading(vec![view]));
+                inner.waiting.push((key.clone(), size, job));
                 inner.load(Rc::downgrade(&self.inner), cx);
             }
         }
         // Until then a smaller or larger one will do.
-        let other = inner.slots.iter().filter(|(k, _)| k.part == key.part && k.bake == key.bake);
-        let ready = other.filter_map(|(k, s)| match s {
-            Slot::Ready { image, .. } => Some((k.level.abs_diff(level), image)),
+        let ready = inner.slots.get(&key).into_iter().flatten().filter_map(|(other, s)| match s {
+            Slot::Ready { image, .. } => Some((other.abs_diff(size), image)),
             _ => None,
         });
         ready.min_by_key(|r| r.0).map_or(Picture::Loading, |(_, i)| Picture::Ready(i.clone()))
@@ -133,20 +217,20 @@ impl Inner {
     /// most likely what is looked at now.
     fn load(&mut self, me: Weak<RefCell<Inner>>, cx: &mut App) {
         while self.busy < AT_ONCE
-            && let Some((key, bytes)) = self.waiting.pop()
+            && let Some((key, size, job)) = self.waiting.pop()
         {
             self.busy += 1;
-            let (level, bake, me) = (key.level, key.bake.clone(), me.clone());
+            let (wish, me) = (key.clone(), me.clone());
             let work = cx
                 .background_executor()
-                .spawn(async move { catch_unwind(AssertUnwindSafe(|| decode(&bytes, level, &bake))).ok().flatten() });
+                .spawn(async move { catch_unwind(AssertUnwindSafe(|| make(&wish, size, &job))).ok().flatten() });
             cx.spawn(async move |cx| {
                 let image = work.await;
                 cx.update(|cx| {
                     let Some(inner) = me.upgrade() else { return };
                     let mut inner = inner.borrow_mut();
                     inner.busy -= 1;
-                    inner.arrived(key, image, cx);
+                    inner.arrived(key, size, image, cx);
                     inner.load(me, cx);
                 });
             })
@@ -154,13 +238,13 @@ impl Inner {
         }
     }
 
-    fn arrived(&mut self, key: Key, image: Option<RgbaImage>, cx: &mut App) {
+    fn arrived(&mut self, key: Key, size: Size, image: Option<RgbaImage>, cx: &mut App) {
         let used = self.clock;
-        let slot = image.map_or(Slot::Bad, |i| {
+        let slot = image.map_or(Slot::Bad { used }, |i| {
             let bytes = i.as_raw().len();
             Slot::Ready { image: Arc::new(RenderImage::new(vec![Frame::new(i)])), bytes, used }
         });
-        if let Some(Slot::Loading(views)) = self.slots.insert(key, slot) {
+        if let Some(Slot::Loading(views)) = self.slots.entry(key).or_default().insert(size, slot) {
             views.into_iter().for_each(|v| cx.notify(v));
         }
         for image in self.make_room() {
@@ -169,32 +253,36 @@ impl Inner {
     }
 
     fn make_room(&mut self) -> Vec<Arc<RenderImage>> {
-        let mut ready: Vec<(u64, usize, Key)> = self
-            .slots
-            .iter()
-            .filter_map(|(k, s)| match s {
-                Slot::Ready { bytes, used, .. } => Some((*used, *bytes, k.clone())),
-                _ => None,
-            })
-            .collect();
-        ready.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let all = self.slots.iter().flat_map(|(k, sizes)| sizes.iter().map(move |(size, s)| (k, *size, s)));
+        // An outline with many steps takes memory too, whether or not something came of it.
+        let done = all.filter_map(|(k, size, s)| match s {
+            Slot::Ready { bytes, used, .. } => Some((*used, *bytes + 4 * k.exactly.len(), k.clone(), size)),
+            Slot::Bad { used } => Some((*used, 4 * k.exactly.len(), k.clone(), size)),
+            Slot::Loading(_) => None,
+        });
+        let mut done: Vec<(u64, usize, Key, Size)> = done.collect();
+        done.sort_by_key(|r| std::cmp::Reverse(r.0));
         let mut sum = 0;
         let mut out = Vec::new();
-        for (n, (_, bytes, key)) in ready.into_iter().enumerate() {
+        for (n, (_, bytes, key, size)) in done.into_iter().enumerate() {
             sum += bytes;
             // What was drawn just now stays, however large it is.
-            if sum > ROOM
-                && n > 8
-                && let Some(Slot::Ready { image, .. }) = self.slots.remove(&key)
-            {
+            if sum <= ROOM || n <= 8 {
+                continue;
+            }
+            let Some(sizes) = self.slots.get_mut(&key) else { continue };
+            if let Some(Slot::Ready { image, .. }) = sizes.remove(&size) {
                 out.push(image);
+            }
+            if sizes.is_empty() {
+                self.slots.remove(&key);
             }
         }
         out
     }
 }
 
-fn level(size: (u32, u32), width: f32) -> u8 {
+fn level(size: (u32, u32), width: f32) -> Size {
     let mut n = 0;
     while n < 12 && (size.0 >> (n + 1)) as f32 >= width.max(1.0) {
         n += 1;
@@ -205,20 +293,147 @@ fn level(size: (u32, u32), width: f32) -> u8 {
     n
 }
 
-/// Reads a picture and turns it into what the window system draws: blue, green, red, alpha.
-fn decode(bytes: &[u8], level: u8, bake: &Bake) -> Option<RgbaImage> {
-    let mut i = shrink(read_picture(bytes).ok()?.into_rgba8(), 1 << level);
-    if bake.flip.0 {
-        imageops::flip_horizontal_in_place(&mut i);
+/// The next of the widths that things are painted at. They are a quarter apart, so that not every step of zooming
+/// asks for another one.
+fn next_width(width: f32) -> Size {
+    let n = (width.max(1.0).ln() / 1.25f32.ln()).ceil();
+    1.25f32.powf(n).ceil().min(LONGEST as f32) as u32
+}
+
+/// Makes what the window system draws, with the parts of each pixel as it wants them: blue, green, red, alpha.
+fn make(key: &Key, size: Size, job: &Job) -> Option<RgbaImage> {
+    let bytes = job.bytes.as_deref();
+    let mut image = match (&job.cut, &key.of) {
+        (Some(cut), _) => painted(cut, size, bytes)?,
+        (None, Of::Picture { flip, tone, .. }) => {
+            let mut i = shrink(read_picture(bytes?).ok()?.into_rgba8(), 1 << size);
+            tone.apply(&mut i);
+            if flip.0 {
+                imageops::flip_horizontal_in_place(&mut i);
+            }
+            if flip.1 {
+                imageops::flip_vertical_in_place(&mut i);
+            }
+            i
+        }
+        (None, Of::Blend(_)) => return None,
+    };
+    image.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Some(image)
+}
+
+/// Paints something `width` pixels wide.
+fn painted(cut: &Cut, width: u32, bytes: Option<&[u8]>) -> Option<RgbaImage> {
+    let (area, box_) = (cut.area(), cut.bounds());
+    if box_.w <= 0.0 || box_.h <= 0.0 {
+        return None;
     }
-    if bake.flip.1 {
-        imageops::flip_vertical_in_place(&mut i);
+    let scale = (width as f32 / box_.w).min(LONGEST as f32 / box_.h);
+    let (w, h) = ((box_.w * scale).ceil().max(1.0) as u32, (box_.h * scale).ceil().max(1.0) as u32);
+    // From points to pixels.
+    let paper = Transform::from_translate(-box_.x, -box_.y).post_scale(w as f32 / box_.w, h as f32 / box_.h);
+    let (x, y) = area.middle();
+    let turned = paper.pre_rotate_at(cut.turn, x, y);
+    let path = path(&cut.steps)?;
+    let mut all = Pixmap::new(w, h)?;
+    let mut fill = |shader: Shader, mask: Option<&Mask>| {
+        let paint = Paint { shader, ..Paint::default() };
+        all.fill_path(&path, &paint, FillRule::Winding, paper, mask);
+    };
+    match &cut.what {
+        Ink::Blend(b) => {
+            // The shader goes through the same transform as the path.
+            let side = IntSize::from_wh(Blend::SIDE, Blend::SIDE)?;
+            let frames = matches!(b.run, Run::Frames(..)).then(|| Pixmap::from_vec(premultiplied(b.pixels()), side));
+            match frames.flatten() {
+                Some(p) => {
+                    let own = Transform::from_scale(area.w / Blend::SIDE as f32, area.h / Blend::SIDE as f32);
+                    let own = if b.turns { own.post_concat(Transform::from_rotate_at(cut.turn, x, y)) } else { own };
+                    fill(Pattern::new(p.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, own), None);
+                }
+                None => fill(blend(b, area, cut.turn)?, None),
+            }
+        }
+        Ink::Picture(i) => {
+            let place = i.whole(area);
+            let bytes = bytes?;
+            let mut pixels = read_picture(bytes).ok()?.into_rgba8();
+            // How large it is on the page. Tiles have their own size.
+            let (own_w, own_h) = match i.tiles {
+                Some((sx, sy)) => natural_size(bytes).map(|(w, h)| ((w * sx).max(0.5), (h * sy).max(0.5)))?,
+                None => (place.w, place.h),
+            };
+            let halve = level(pixels.dimensions(), own_w * scale);
+            pixels = shrink(pixels, 1 << halve);
+            i.tone.apply(&mut pixels);
+            let (pw, ph) = pixels.dimensions();
+            let source = Pixmap::from_vec(premultiplied(pixels.into_raw()), IntSize::from_wh(pw, ph)?)?;
+            let (kx, ky) = (own_w / pw as f32, own_h / ph as f32);
+            let lies = match i.tiles {
+                Some(_) => Transform::from_scale(kx, ky),
+                None => {
+                    let side = |mirrored, k: f32, near, far| if mirrored { (-k, far) } else { (k, near) };
+                    let (sx, x) = side(i.flip.0, kx, place.x, place.right());
+                    let (sy, y) = side(i.flip.1, ky, place.y, place.bottom());
+                    Transform::from_row(sx, 0.0, 0.0, sy, x, y)
+                }
+            };
+            // The path has been turned already, the picture has not.
+            let lies = lies.post_concat(Transform::from_rotate_at(cut.turn, x, y));
+            let spread = if i.tiles.is_some() { SpreadMode::Repeat } else { SpreadMode::Pad };
+            // Beside a picture that does not reach all sides there is nothing.
+            let gaps =
+                i.tiles.is_none() && [i.crop.top, i.crop.left, i.crop.bottom, i.crop.right].iter().any(|c| *c < 0.0);
+            let mask = gaps.then(|| {
+                let mut mask = Mask::new(w, h)?;
+                let lies = tiny_skia::Rect::from_xywh(place.x, place.y, place.w, place.h)?;
+                mask.fill_path(&PathBuilder::from_rect(lies), FillRule::Winding, true, turned);
+                Some(mask)
+            });
+            fill(Pattern::new(source.as_ref(), spread, FilterQuality::Bilinear, 1.0, lies), mask.flatten().as_ref());
+        }
     }
-    if bake.turn != 0 {
-        i = turned(&cropped(i, bake.crop), bake.turn as f32 / 10.0);
+    RgbaImage::from_raw(w, h, all.take_demultiplied())
+}
+
+/// What is see-through has less of its colour here.
+fn premultiplied(mut pixels: Vec<u8>) -> Vec<u8> {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let a = u16::from(p[3]);
+        p[..3].iter_mut().for_each(|c| *c = ((u16::from(*c) * a + 127) / 255) as u8);
     }
-    i.pixels_mut().for_each(|p| p.0.swap(0, 2));
-    Some(i)
+    pixels
+}
+
+fn blend(b: &Blend, area: Rect, turn: f32) -> Option<Shader<'static>> {
+    let color = |s: &write_layout::object::Stop| Color::from_rgba8(s.color.0, s.color.1, s.color.2, s.alpha);
+    let stops: Vec<_> = b.stops.iter().map(|s| GradientStop::new(f32::from(s.at) / 1000.0, color(s))).collect();
+    let point = |(x, y)| Point::from_xy(x, y);
+    let all = match b.run {
+        Run::Along(_) => {
+            let (from, to) = b.ends(area, turn);
+            LinearGradient::new(point(from), point(to), stops, SpreadMode::Pad, Transform::identity())
+        }
+        _ => {
+            let (at, radius) = Blend::circle(area);
+            RadialGradient::new(point(at), 0.0, point(at), radius, stops, SpreadMode::Pad, Transform::identity())
+        }
+    };
+    all.or_else(|| Some(Shader::SolidColor(color(b.stops.first()?))))
+}
+
+fn path(steps: &[Step]) -> Option<Path> {
+    let mut p = PathBuilder::new();
+    for s in steps {
+        match *s {
+            Step::Move(x, y) => p.move_to(x, y),
+            Step::Line(x, y) => p.line_to(x, y),
+            Step::Quad(a, b, x, y) => p.quad_to(a, b, x, y),
+            Step::Cubic(a, b, c, d, x, y) => p.cubic_to(a, b, c, d, x, y),
+            Step::Close => p.close(),
+        }
+    }
+    p.finish()
 }
 
 /// Averages blocks of `by` by `by` pixels.
@@ -247,51 +462,12 @@ fn shrink(i: RgbaImage, by: u32) -> RgbaImage {
     })
 }
 
-fn cropped(i: RgbaImage, crop: [i32; 4]) -> RgbaImage {
-    let (w, h) = i.dimensions();
-    let cut = |part: i32, of: u32| (part.clamp(0, 999) as u32 * of) / 1000;
-    let [t, l, b, r] = [cut(crop[0], h), cut(crop[1], w), cut(crop[2], h), cut(crop[3], w)];
-    let (w2, h2) = (w.saturating_sub(l + r).max(1), h.saturating_sub(t + b).max(1));
-    imageops::crop_imm(&i, l.min(w - 1), t.min(h - 1), w2, h2).to_image()
-}
-
-/// Turns clockwise about the centre. The result is as large as the turned picture needs.
-fn turned(i: &RgbaImage, degrees: f32) -> RgbaImage {
-    match degrees.rem_euclid(360.0) {
-        90.0 => return imageops::rotate90(i),
-        180.0 => return imageops::rotate180(i),
-        270.0 => return imageops::rotate270(i),
-        _ => {}
-    }
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let (w, h) = (i.width() as f32, i.height() as f32);
-    let (w2, h2) = around((w, h), degrees);
-    RgbaImage::from_fn(w2.ceil() as u32, h2.ceil() as u32, |x, y| {
-        let (dx, dy) = (x as f32 + 0.5 - w2 / 2.0, y as f32 + 0.5 - h2 / 2.0);
-        let (sx, sy) = (dx * cos + dy * sin + w / 2.0 - 0.5, dy * cos - dx * sin + h / 2.0 - 0.5);
-        // Blend the four pixels around, with nothing outside the picture.
-        let (fx, fy) = (sx.floor(), sy.floor());
-        let mut sum = [0.0f32; 4];
-        for (ox, oy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-            let (px, py) = (fx + ox, fy + oy);
-            if px < 0.0 || py < 0.0 || px >= w || py >= h {
-                continue;
-            }
-            let part = (1.0 - (sx - px).abs()) * (1.0 - (sy - py).abs());
-            let p = i.get_pixel(px as u32, py as u32).0;
-            let a = f32::from(p[3]) * part;
-            (0..3).for_each(|n| sum[n] += f32::from(p[n]) * a);
-            sum[3] += a;
-        }
-        let c = |n: usize| if sum[3] > 0.0 { (sum[n] / sum[3]).round() as u8 } else { 0 };
-        image::Rgba([c(0), c(1), c(2), sum[3].round() as u8])
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
+    use write_doc::format::{Edges, Rgb};
+    use write_layout::object::{Outline, Stop};
 
     #[test]
     fn shrinking_keeps_colour_at_see_through_edges() {
@@ -303,18 +479,103 @@ mod tests {
         assert_eq!(s.get_pixel(0, 0).0, [200, 100, 50, 191]);
     }
 
+    /// Left half red, right half blue.
+    fn two_halves() -> Vec<u8> {
+        let i = RgbaImage::from_fn(40, 20, |x, _| Rgba(if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
+        let mut out = std::io::Cursor::new(Vec::new());
+        i.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn picture(outline: Outline, turn: f32) -> Cut {
+        let image = Image {
+            part: "p".into(),
+            crop: Edges::default(),
+            turn,
+            flip: (false, false),
+            line: None,
+            outline,
+            tone: Tone::default(),
+            tiles: None,
+        };
+        cut(Ink::Picture(image.clone()), &image.outline, turn)
+    }
+
+    fn cut(what: Ink, outline: &Outline, turn: f32) -> Cut {
+        let size = (40.0, 20.0);
+        Cut { what, steps: outline.steps(Rect::new(0.0, 0.0, size.0, size.1), turn), size, turn }
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
     #[test]
-    fn turning() {
-        let mut i = RgbaImage::from_pixel(8, 4, Rgba([10, 20, 30, 255]));
-        i.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
-        let q = turned(&i, 90.0);
-        assert_eq!(q.dimensions(), (4, 8));
-        assert_eq!(q.get_pixel(3, 0).0, [255, 0, 0, 255], "the top left goes to the top right");
-        let t = turned(&i, 30.0);
-        let (w, h) = around((8.0, 4.0), 30.0);
-        assert_eq!(t.dimensions(), (w.ceil() as u32, h.ceil() as u32));
-        assert_eq!(t.get_pixel(0, 0).0[3], 0);
-        assert_eq!(t.get_pixel(t.width() / 2, t.height() / 2).0, [10, 20, 30, 255]);
+    fn a_turned_picture_is_turned_with_its_outline() {
+        let i = painted(&picture(Outline::Rect, 90.0), 20, Some(&two_halves())).unwrap();
+        assert_eq!(i.dimensions(), (20, 40));
+        assert_eq!((i.get_pixel(10, 5).0, i.get_pixel(10, 35).0), (RED, BLUE), "what was left is at the top");
+        let i = painted(&picture(Outline::Rect, 30.0), 100, Some(&two_halves())).unwrap();
+        let (w, h) = write_layout::draw::around((40.0, 20.0), 30.0);
+        assert!((i.width() as f32 / i.height() as f32 - w / h).abs() < 0.03);
+        assert_eq!(i.get_pixel(0, 0).0[3], 0, "the corners are empty");
+    }
+
+    #[test]
+    fn a_picture_is_cut_out_flipped_and_cropped() {
+        let mut round = picture(Outline::Ellipse, 0.0);
+        let i = painted(&round, 80, Some(&two_halves())).unwrap();
+        assert_eq!((i.get_pixel(1, 1).0[3], i.get_pixel(20, 20).0, i.get_pixel(60, 20).0), (0, RED, BLUE));
+        let Ink::Picture(image) = &mut round.what else { panic!() };
+        (image.flip.0, image.crop.top) = (true, -1.0);
+        let i = painted(&round, 80, Some(&two_halves())).unwrap();
+        assert_eq!((i.get_pixel(20, 30).0, i.get_pixel(60, 30).0), (BLUE, RED));
+        assert_eq!(i.get_pixel(40, 10).0[3], 0, "nothing is above a picture that takes the lower half");
+    }
+
+    #[test]
+    fn tiles_are_as_large_as_the_picture() {
+        let mut all = picture(Outline::Rect, 0.0);
+        let Ink::Picture(image) = &mut all.what else { panic!() };
+        // At 96 pixels to an inch, 40 pixels are 30 points; so are a quarter of them 7.5.
+        image.tiles = Some((0.25, 0.25));
+        let i = painted(&all, 400, Some(&two_halves())).unwrap();
+        let at = |points: f32| i.get_pixel((points * 10.0) as u32, 5).0;
+        assert_eq!((at(1.9), at(5.6), at(9.4), at(13.1)), (RED, BLUE, RED, BLUE));
+    }
+
+    #[test]
+    fn blends_go_from_one_colour_to_the_other() {
+        let stop = |at, v| Stop { at, color: Rgb(v, v, v), alpha: 255 };
+        let along = |run| Ink::Blend(Arc::new(Blend::new(vec![stop(0, 0), stop(1000, 200)], run, true).unwrap()));
+        let shown = |run, turn| painted(&cut(along(run), &Outline::Rect, turn), 40, None).unwrap();
+        let near = |i: &RgbaImage, x: u32, y: u32, v: u8| {
+            let p = i.get_pixel(x, y).0;
+            // A pixel is measured in its middle.
+            assert!(p[0].abs_diff(v) <= 10 && p[3] == 255, "{p:?} at {x}, {y} instead of {v}");
+        };
+        let i = shown(Run::Along(0), 0.0);
+        near(&i, 0, 10, 0);
+        near(&i, 20, 3, 100);
+        near(&i, 39, 10, 200);
+        let i = shown(Run::Along(0), 180.0);
+        near(&i, 39, 10, 0);
+        // The last colour is where the corners are.
+        let i = shown(Run::Round, 0.0);
+        near(&i, 20, 10, 0);
+        near(&i, 39, 10, 174);
+        let i = shown(Run::Frames(500, 500), 0.0);
+        near(&i, 20, 10, 0);
+        near(&i, 30, 10, 100);
+        near(&i, 20, 15, 100);
+        near(&i, 39, 19, 200);
+    }
+
+    #[test]
+    fn widths_are_a_quarter_apart() {
+        assert_eq!(next_width(90.0), next_width(108.0));
+        assert!((1.2..1.3).contains(&(next_width(110.0) as f32 / next_width(108.0) as f32)));
+        assert!(next_width(400.0) >= 400 && next_width(400.0) <= 500);
+        assert_eq!(next_width(1e9), LONGEST);
     }
 
     #[test]

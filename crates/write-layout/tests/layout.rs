@@ -1,7 +1,7 @@
 //! Rules from docs/riset/03-aturan-tata-letak-word.md about where things go on the page.
 use std::path::Path;
 use write_doc::{Document, Paper, Pos, package::Package, xml::namespace};
-use write_layout::{Area, Engine, Layout, What, fonts::Fonts, line::ParaBox};
+use write_layout::{Area, Engine, Layout, Placed, Rect, What, fonts::Fonts, line::ParaBox};
 
 const W: f32 = 451.3;
 
@@ -19,7 +19,11 @@ fn open_with(parts: &[(&str, &str, String)], body: &str) -> Document {
     let mut types = String::from_utf8(p.get("[Content_Types].xml").unwrap().to_vec()).unwrap();
     for (n, (name, kind, xml)) in parts.iter().enumerate() {
         let root = xml[1..].split(['>', ' ']).next().unwrap().to_string();
+        let there = p.get(&format!("word/{name}")).is_some();
         p.set(&format!("word/{name}"), xml.replacen(&root, &format!("{root}{ns}"), 1).into_bytes());
+        if there {
+            continue;
+        }
         let base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         rels = rels.replace(
             "</Relationships>",
@@ -130,6 +134,31 @@ fn lh01_lh07_lh09_lh10_line_heights() {
     near(base, 20.0 - 2.12);
 }
 
+/// Measured in Word: scraped school_meal_assistance_faq (tabs), vaccines_history_chapter (spaces) and
+/// advocacy_initiative_newsletter_2013 (the mark at the end).
+#[test]
+fn lh16_only_letters_make_a_line_higher() {
+    let height = |runs: &str| {
+        let l = lay(&open(&format!("<w:p><w:pPr><w:rPr><w:sz w:val=\"48\"/></w:rPr></w:pPr>{runs}</w:p>")));
+        body(&l)[0].height
+    };
+    let large = |what: &str| format!("<w:r><w:rPr><w:sz w:val=\"48\"/></w:rPr>{what}</w:r>");
+    let word = "<w:r><w:t>word</w:t></w:r>";
+    let (tab, space) = (large("<w:tab/>"), large("<w:t xml:space=\"preserve\"> </w:t>"));
+    near(height(word), 11.5);
+    near(height(&format!("{tab}{word}{space}{word}{space}")), 11.5);
+    // Without letters they are all there is.
+    near(height(""), 27.6);
+    near(height(&tab), 27.6);
+}
+
+/// Measured in Word: scraped italian_project_proposal.
+#[test]
+fn lh17_small_capitals_leave_the_line_as_high_as_whole_letters() {
+    let l = lay(&open("<w:p><w:r><w:rPr><w:smallCaps/></w:rPr><w:t>word</w:t></w:r></w:p>"));
+    near(body(&l)[0].height, 11.5);
+}
+
 #[test]
 fn sp01_sp02_the_larger_space_counts() {
     let gap = |a: &str, b: &str| {
@@ -140,6 +169,53 @@ fn sp01_sp02_the_larger_space_counts() {
     near(gap("<w:spacing w:after=\"240\"/>", "<w:spacing w:before=\"80\"/>"), 12.0);
     near(gap("<w:spacing w:after=\"80\"/>", "<w:spacing w:before=\"240\"/>"), 12.0);
     near(gap("<w:spacing w:after=\"200\"/><w:contextualSpacing/>", "<w:spacing w:before=\"40\"/>"), 2.0);
+}
+
+/// Measured in Word: cases border-group-between-bands, border-group-between-rule-fill and header-footer-border-groups.
+#[test]
+fn sp12_one_frame_leaves_room_for_the_line_between_its_paragraphs() {
+    // A box, and what is between its paragraphs: the style of the line, its eighths of a point and its space.
+    let framed = |between: Option<(&str, u32, u32)>, shade: &str, text: &str| {
+        let side = |name: &str, (style, size, space): (&str, u32, u32)| {
+            format!("<w:{name} w:val=\"{style}\" w:sz=\"{size}\" w:space=\"{space}\" w:color=\"112233\"/>")
+        };
+        let mut sides: String = ["top", "left", "bottom", "right"].map(|s| side(s, ("single", 6, 1))).concat();
+        sides.extend(between.map(|b| side("between", b)));
+        let shade =
+            if shade.is_empty() { String::new() } else { format!("<w:shd w:val=\"clear\" w:fill=\"{shade}\"/>") };
+        p(&format!("<w:pBdr>{sides}</w:pBdr>{shade}"), text)
+    };
+    let room = |above, below| {
+        let xml = format!("{}{}", framed(above, "FFD966", "above"), framed(below, "", "below"));
+        let b = body(&lay(&open(&xml)));
+        b[1].top - b[0].top - b[0].height
+    };
+    let thin = Some(("single", 6, 8));
+    // The space of the lower one, the line of the upper one, and the space of that.
+    near(room(thin, thin), 16.75);
+    near(room(Some(("single", 24, 8)), Some(("single", 6, 2))), 13.0);
+    near(room(None, thin), 8.0);
+    near(room(thin, None), 8.75);
+    near(room(None, None), 0.0);
+    // Two lines and as much between them.
+    let double = Some(("double", 36, 1));
+    near(room(double, double), 15.5);
+
+    // The upper background ends where the line begins, and the lower one begins where it ends.
+    let xml = format!("{}{}", framed(thin, "FFD966", "above"), framed(thin, "9DC3E6", "below"));
+    let l = lay(&open(&xml));
+    let fills: Vec<Rect> = l.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| if let What::Fill { rect, .. } = i.what { Some(rect) } else { None })
+        .collect();
+    let b = body(&l);
+    let below = |y: f32| fills.iter().filter(|r| (r.y - y).abs() < 0.01).count();
+    let line = b[0].top + b[0].height + 8.0;
+    assert!(fills.iter().any(|r| (r.bottom() - line).abs() < 0.01), "{fills:?} {line}");
+    assert_eq!(below(line + 0.75), 1, "{fills:?} {line}");
+    let across = |i: &Placed| matches!(i.what, What::Rule { from, to, .. } if from.1 == to.1);
+    assert_eq!(l.pages[0].items.iter().filter(|i| across(i)).count(), 3);
 }
 
 #[test]
@@ -179,6 +255,30 @@ fn pg03_headings_stay_with_what_follows() {
     let heading = b.iter().find(|l| l.text == "heading").unwrap();
     assert_eq!(heading.page, 1);
     near(heading.top, 72.0);
+}
+
+/// Measured in Word: page 17 of carbon_farming_initiative_rule.
+#[test]
+fn pg15_a_chain_of_paragraphs_breaks_inside_the_last_one_that_can_be_split() {
+    let kept = |name: &str, lines: usize, more: &str| {
+        let text = (0..lines).map(|n| format!("<w:t>{name} {n}</w:t>")).collect::<Vec<_>>().join("<w:br/>");
+        format!("<w:p><w:pPr><w:keepNext/>{more}</w:pPr><w:r>{text}</w:r></w:p>")
+    };
+    let first_page = |before: usize, more: &str| {
+        let filler: String = (0..before).map(|n| p("", &format!("line {n}"))).collect();
+        let chain = kept("a", 1, "") + &kept("b", 5, more) + &kept("c", 2, "") + &kept("d", 5, more);
+        let l = lay(&open(&format!("{filler}{chain}{}", p("", "end"))));
+        let b = body(&l);
+        b.iter().filter(|l| l.page == 0 && !l.text.starts_with("line")).map(|l| l.text.trim().to_string()).next_back()
+    };
+    // There is room for 60 lines, and the chain has 13 of them.
+    assert_eq!(first_page(46, ""), Some("end".into()));
+    assert_eq!(first_page(47, ""), Some("d 2".into()));
+    assert_eq!(first_page(50, ""), Some("d 1".into()));
+    assert_eq!(first_page(51, ""), Some("b 2".into()));
+    assert_eq!(first_page(57, ""), Some("b 1".into()));
+    assert_eq!(first_page(58, ""), None);
+    assert_eq!(first_page(50, "<w:keepLines/>"), None);
 }
 
 #[test]
@@ -221,6 +321,33 @@ fn alignment_and_tabs() {
     near(tab("<w:tab w:val=\"decimal\" w:pos=\"2880\"/>").1, 72.0 + 144.0);
     let (a, _, z) = tab("<w:tab w:val=\"center\" w:pos=\"2880\"/>");
     near((a + z) / 2.0, 72.0 + 144.0);
+}
+
+/// As in most tables of contents: the text keeps clear of the right edge, the page numbers do not.
+/// Measured in Word: scraped wa_child_services_regulations.
+#[test]
+fn tb05_a_stop_past_the_right_indent_still_counts() {
+    let entry = |at: u32, text: &str| {
+        let tabs = format!("<w:tabs><w:tab w:val=\"right\" w:pos=\"{at}\"/></w:tabs><w:ind w:right=\"1440\"/>");
+        let runs = format!("<w:r><w:t>{text}</w:t><w:tab/><w:t>12</w:t></w:r>");
+        lines(&lay(&open(&format!("<w:p><w:pPr>{tabs}</w:pPr>{runs}</w:p>"))))
+    };
+    let short = entry(8640, "Citation");
+    assert_eq!(short.len(), 1);
+    near(short[0].right, 72.0 + 432.0);
+    // The text of the entry itself still ends at the indent.
+    let long = entry(8640, LONG);
+    assert!(long[0].right < 72.0 + W - 72.0 && long.last().unwrap().text.ends_with("12"));
+    near(long.last().unwrap().right, 72.0 + 432.0);
+    // Text that begins at another stop does not go past the indent.
+    let point = format!(
+        "<w:p><w:pPr><w:tabs><w:tab w:val=\"decimal\" w:pos=\"720\"/></w:tabs><w:ind w:right=\"1440\"/></w:pPr><w:r><w:tab/><w:t>{LONG}</w:t></w:r></w:p>"
+    );
+    assert!(lines(&lay(&open(&point)))[0].right < 72.0 + W - 72.0 + 0.1);
+    // Past the margin it moves to the margin.
+    let far = entry(20_000, "Citation");
+    assert_eq!(far.len(), 1);
+    near(far[0].right, 72.0 + W);
 }
 
 fn l_para(l: &Layout) -> write_doc::model::NodeId {
@@ -270,6 +397,45 @@ fn tl18_header_rows_come_back_on_every_page() {
     assert!(rules >= 50, "{rules}");
 }
 
+/// Measured in Word in 80 documents without a style for tables.
+#[test]
+fn tl11_without_a_style_for_tables_the_text_nearly_touches_the_lines() {
+    let xml = format!("{}{}", table("", &[("", vec![p("", "in"), p("", "x")])]), p("", "end"));
+    let b = body(&lay(&open(&xml)));
+    near(b[0].left, 72.0 + 0.5);
+}
+
+/// Measured in Word in the documents polish_municipal_letter and turkish_chemistry_course_plan.
+#[test]
+fn tl27_a_double_line_takes_three_times_its_size() {
+    let line = |style: &str| {
+        let sides = ["top", "left", "bottom", "right", "insideH", "insideV"];
+        let all = sides.map(|s| format!("<w:{s} w:val=\"{style}\" w:sz=\"8\"/>")).concat();
+        let rows = [("", vec![p("", "a"), p("", "x")]), ("", vec![p("", "b"), p("", "x")])];
+        let xml = table("", &rows);
+        let (head, tail) = (xml.find("<w:tblBorders>").unwrap() + 14, xml.find("</w:tblBorders>").unwrap());
+        let b = body(&lay(&open(&format!("{}{all}{}{}", &xml[..head], &xml[tail..], p("", "end")))));
+        let top = |text: &str| b.iter().find(|l| l.text == text).unwrap().top;
+        (top("b") - top("a"), top("end") - top("b"))
+    };
+    let (thin, thick) = (line("single"), line("double"));
+    near(thick.0 - thin.0, 2.0);
+    near(thick.1 - thin.1, 2.0);
+}
+
+/// Measured in Word in the document persian_isfahan_livestock_statistics.
+#[test]
+fn tl26_text_that_must_not_wrap_does_wrap_in_a_cell_with_a_width() {
+    let wide = |props: &str| {
+        let cell = format!("<w:tc><w:tcPr>{props}<w:noWrap/></w:tcPr>{}</w:tc>", p("", "several words in a cell"));
+        let t = table("", &[]).replace("</w:tbl>", &format!("<w:tr>{cell}</w:tr></w:tbl>"));
+        let t = t.replacen("<w:tblW w:w=\"0\" w:type=\"auto\"/>", "<w:tblW w:w=\"1000\" w:type=\"dxa\"/>", 1);
+        body(&lay(&open(&format!("{t}{}", p("", "end"))))).len() - 1
+    };
+    assert_eq!(wide("<w:tcW w:w=\"0\" w:type=\"auto\"/>"), 1);
+    assert_eq!(wide("<w:tcW w:w=\"1000\" w:type=\"dxa\"/>"), 3);
+}
+
 #[test]
 fn tl15_rows_split_between_lines() {
     let filler: String = (0..56).map(|n| p("", &format!("line {n}"))).collect();
@@ -284,6 +450,115 @@ fn tl15_rows_split_between_lines() {
     let (a, z) = split("");
     assert!(a >= 2 && z >= 2 && a + z == 8, "{a} and {z}");
     assert_eq!(split("<w:cantSplit/>"), (0, 8));
+}
+
+/// Measured in Word: documents from before Word 2013 do not keep the paragraphs of a cell together.
+#[test]
+fn tl15_an_older_document_splits_a_cell_wherever_a_line_ends() {
+    let filler: String = (0..56).map(|n| p("", &format!("line {n}"))).collect();
+    let cell: String = (0..8).map(|n| p("<w:keepNext/>", &format!("cell {n}"))).collect();
+    let on_first = |mode: u32| {
+        let compat = format!(
+            "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/></w:compat>"
+        );
+        let settings = format!("<w:settings>{compat}</w:settings>");
+        let t = table("", &[("", vec![cell.clone()])]);
+        let l = lay(&open_with(&[("settings.xml", "settings", settings)], &format!("{filler}{t}{}", p("", "end"))));
+        body(&l).iter().filter(|l| l.text.starts_with("cell") && l.page == 0).count()
+    };
+    assert_eq!((on_first(14), on_first(15)), (4, 0));
+}
+
+/// Measured in Word: cases table-row-split-lines. The row counts anew on every page that it is on.
+#[test]
+fn tl25_each_piece_of_a_row_is_as_high_as_the_row_must_be() {
+    let filler: String = (0..54).map(|n| p("", &format!("line {n}"))).collect();
+    let cell: String = (0..6).map(|n| p("", &format!("cell {n}"))).collect();
+    let pad = "<w:tblCellMar><w:top w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar>";
+    let t = table(pad, &[("<w:trHeight w:val=\"900\"/>", vec![cell, p("", "x")])]);
+    let b = body(&lay(&open(&format!("{filler}{t}{}", p("", "end")))));
+    let first = b.iter().find(|l| l.text.starts_with("cell") && l.page == 1).unwrap();
+    assert!(b.iter().any(|l| l.text == "cell 1" && l.page == 0));
+    near(first.top, 72.0 + 1.0 + 5.0);
+    // 45 points and 10 of padding, between lines of one point.
+    near(b.last().unwrap().top, 72.0 + 1.0 + 55.0 + 1.0);
+
+    // Where its height does not fit, all of it moves.
+    let filler: String = (0..57).map(|n| p("", &format!("line {n}"))).collect();
+    let cell: String = (0..2).map(|n| p("", &format!("cell {n}"))).collect();
+    let t = table(pad, &[("<w:trHeight w:val=\"900\"/>", vec![cell, p("", "x")])]);
+    let b = body(&lay(&open(&format!("{filler}{t}{}", p("", "end")))));
+    assert!(b.iter().filter(|l| l.text.starts_with("cell")).all(|l| l.page == 1));
+}
+
+#[test]
+fn a_table_without_rows_takes_no_room() {
+    let b = body(&lay(&open(&format!("{}{}{}", p("", "a"), table("", &[]), p("", "b")))));
+    assert_eq!(b.iter().map(|l| &*l.text).collect::<Vec<_>>(), ["a", "b"]);
+}
+
+/// Measured in Word: cases modern-oversized-lines55-cant1-prefix0 and its sisters. Microsoft's own notes say that
+/// the end is cut off, but nobody wants to lose text.
+#[test]
+fn tl17_a_row_that_is_higher_than_a_page_is_split_whatever_it_says() {
+    let cell: String = (0..100).map(|n| p("", &format!("c{n}"))).collect();
+    let t = table("", &[("<w:cantSplit/>", vec![cell, p("", "x")])]);
+    let b = body(&lay(&open(&format!("{}{t}{}", p("", "before"), p("", "end")))));
+    // It begins on a page of its own.
+    let on = |page: usize| b.iter().filter(|l| l.text.starts_with('c') && l.page == page).count();
+    assert_eq!((on(0), on(1), on(2)), (0, 60, 40));
+    assert_eq!(b.iter().find(|l| l.text == "end").unwrap().page, 2);
+}
+
+/// Whatever is in a cell that covers several rows goes on across pages like any other.
+#[test]
+fn text_in_merged_cells_is_never_lost() {
+    let long: String = (0..90).map(|n| p("", &format!("c{n}"))).collect();
+    let row = |merge: &str, first: &str, second: &str| {
+        let cell = |props: &str, inner: &str| {
+            format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/>{props}</w:tcPr>{inner}</w:tc>")
+        };
+        format!("<w:tr>{}{}</w:tr>", cell(merge, first), cell("", second))
+    };
+    let begin = "<w:vMerge w:val=\"restart\"/>";
+    let rows = [
+        row(begin, &long, &p("", "one")),
+        row("<w:vMerge/>", &p("", ""), &p("", "two")),
+        row("<w:vMerge/>", &p("", ""), &p("", "three")),
+    ];
+    let before: String = (0..40).map(|n| p("", &format!("b{n}"))).collect();
+    let t = table("", &[]).replace("</w:tbl>", &format!("{}</w:tbl>", rows.concat()));
+    let b = body(&lay(&open(&format!("{before}{t}{}", p("", "end")))));
+    let seen: Vec<&str> = b.iter().map(|l| &*l.text).filter(|t| t.starts_with('c')).collect();
+    let all: Vec<String> = (0..90).map(|n| format!("c{n}")).collect();
+    assert_eq!(seen, all);
+    // And all of it is on the paper.
+    let low = b.iter().map(|l| l.top + l.height).fold(0.0, f32::max);
+    assert!(low <= 842.0 - 72.0 + 0.1, "{low}");
+}
+
+/// Measured in Word: cases table-row-split-lines, a table in a cell.
+#[test]
+fn tl24_a_table_in_a_cell_is_split_between_its_lines_too() {
+    let cell: String = (0..150).map(|n| p("", &format!("c{n}"))).collect();
+    let inner = table("", &[("", vec![p("", "above"), p("", "beside")]), ("", vec![cell, p("", "x")])]);
+    let twice = table("", &[("", vec![format!("{inner}<w:p/>"), p("", "y")])]);
+    for nested in [&inner, &twice] {
+        let outer = table("", &[("", vec![format!("{}{nested}{}", p("", "first"), p("", "last")), p("", "z")])]);
+        let l = lay(&open(&format!("{outer}{}", p("", "end"))));
+        let b = body(&l);
+        let cells: Vec<&Seen> = b.iter().filter(|l| l.text.starts_with('c')).collect();
+        assert_eq!(
+            cells.iter().map(|l| l.text.clone()).collect::<Vec<_>>(),
+            (0..150).map(|n| format!("c{n}")).collect::<Vec<_>>()
+        );
+        assert!(b.iter().all(|l| l.top >= 72.0 && l.top + l.height <= 841.9 - 72.0 + 0.1), "{b:?}");
+        assert_eq!(l.pages.len(), 3);
+        // Each page is full but the last.
+        assert!(cells.iter().filter(|l| l.page == 0).count() > 55 && cells.iter().filter(|l| l.page == 1).count() > 58);
+        let last = b.iter().find(|l| l.text == "last").unwrap();
+        assert!(last.page == 2 && last.top > cells[149].top && b.last().unwrap().text == "end");
+    }
 }
 
 #[test]
@@ -348,6 +623,172 @@ fn fl_text_keeps_clear_of_floating_objects() {
     assert!(crosses(&lay(&doc("<wp:wrapNone/>", 100)), 100.0) > 0);
 }
 
+/// Measured in Word: feminist_voice_dissertation, where 0.05 pt decide over 80 pages.
+#[test]
+fn pg14_a_line_must_fit_to_the_last_twentieth_of_a_point() {
+    let on_first = |last: u32| {
+        // The page has room for 13 958 twentieths of a point: 57 lines of 240, and one of what is left.
+        let line = |h: u32, text: &str| p(&format!("<w:spacing w:line=\"{h}\" w:lineRule=\"exact\"/>"), text);
+        let text = (0..57).map(|n| line(240, &format!("line {n}"))).collect::<String>() + &line(last, "last");
+        lay(&open(&text)).pages.len()
+    };
+    assert_eq!((on_first(278), on_first(279)), (1, 2));
+}
+
+/// Measured in Word: carbon_farming_initiative_rule, whose footers have rows without lines this way.
+#[test]
+fn tl22_a_row_can_have_other_lines_and_room_than_its_table() {
+    let line =
+        |side: &str, kind: &str| format!("<w:{side} w:val=\"{kind}\" w:sz=\"16\" w:space=\"0\" w:color=\"000000\"/>");
+    let borders = |kind: &str| {
+        let sides = ["top", "left", "bottom", "right", "insideH", "insideV"].map(|s| line(s, kind)).concat();
+        format!("<w:tblBorders>{sides}</w:tblBorders>")
+    };
+    let row = |other: &str, name: &str| {
+        let other = if other.is_empty() { String::new() } else { format!("<w:tblPrEx>{other}</w:tblPrEx>") };
+        format!("<w:tr>{other}<w:tc>{}</w:tc></w:tr>", p("", name))
+    };
+    let bare = format!("{}<w:tblCellMar><w:left w:w=\"400\" w:type=\"dxa\"/></w:tblCellMar>", borders("none"));
+    let xml = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/>{}<w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>{}{}{}{}</w:tbl>{}",
+        borders("single"),
+        row("", "one"),
+        row("", "two"),
+        row(&bare, "three"),
+        row(&bare, "four"),
+        p("", "end"),
+    );
+    let all = body(&lay(&open(&xml)));
+    let top = |name: &str| all.iter().find(|l| l.text == name).unwrap().top;
+    near(top("two") - top("one"), 11.5 + 2.0);
+    // The row above still has its line at the bottom.
+    near(top("three") - top("two"), 11.5 + 2.0);
+    near(top("four") - top("three"), 11.5);
+    near(top("end") - top("four"), 11.5);
+    let left = |name: &str| all.iter().find(|l| l.text == name).unwrap().left;
+    near(left("three") - left("two"), 15.0);
+}
+
+/// Measured in Word: learning_cultures_dissertation and 23 others with a page number in a frame.
+#[test]
+fn hd08_frames_and_floating_tables_in_a_footer_do_not_make_it_higher() {
+    let sect = "<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"720\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let with = |apart: &str| {
+        let footer = format!("<w:ftr>{apart}{}</w:ftr>", p("", "foot"));
+        lay(&open_with(&[("footer1.xml", "footer", footer)], &format!("{}{sect}", p("", "text"))))
+    };
+    let plain = with("");
+    let foot = |l: &Layout| lines(l).into_iter().find(|l| l.text == "foot").unwrap().top;
+    let body = |l: &Layout| l.pages[0].body;
+    let frame =
+        p("<w:framePr w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:xAlign=\"right\" w:y=\"1\"/>", "7");
+    let framed = with(&frame);
+    assert_eq!((foot(&framed), body(&framed)), (foot(&plain), body(&plain)));
+    let number = lines(&framed).into_iter().find(|l| l.text == "7").unwrap();
+    near(number.top, foot(&plain) + 0.05);
+    near(number.right, 523.3);
+    // In a field for page numbers, as Word puts them there.
+    let wrapped = with(&format!("<w:sdt><w:sdtPr/><w:sdtContent>{frame}</w:sdtContent></w:sdt>"));
+    assert_eq!((foot(&wrapped), body(&wrapped)), (foot(&plain), body(&plain)));
+    let table = "<w:tbl><w:tblPr><w:tblpPr w:vertAnchor=\"page\" w:horzAnchor=\"page\" w:tblpX=\"1440\" w:tblpY=\"15000\"/><w:tblW w:w=\"2000\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let table = with(table);
+    assert_eq!((foot(&table), body(&table)), (foot(&plain), body(&plain)));
+    near(lines(&table).into_iter().find(|l| l.text == "cell").unwrap().top, 750.0);
+}
+
+/// Measured in Word: case float-band-over-earlier-lines-moves-anchor.
+#[test]
+fn fl21_an_object_that_would_push_its_own_paragraph_away_goes_on_the_next_page() {
+    let high = float("<wp:wrapSquare wrapText=\"bothSides\"/>", 72, 90, 451, 690);
+    let some = |name: &str| (0..4).map(|n| p("", &format!("{name} {n}"))).collect::<String>();
+    let l = lay(&open(&format!("{}<w:p>{high}</w:p>{}", some("before"), some("after"))));
+    let on = |name: &str| {
+        let all = body(&l).into_iter().filter(|l| l.text.starts_with(name));
+        all.map(|l| (l.page, l.top)).collect::<Vec<_>>()
+    };
+    assert_eq!(on("before").iter().map(|l| l.0).collect::<Vec<_>>(), [0; 4]);
+    near(on("before")[3].1, 72.0 + 3.0 * 11.5);
+    let object = |page: usize| l.pages[page].items.iter().filter(|i| matches!(i.what, What::Art { .. })).count();
+    assert_eq!((object(0), object(1)), (0, 1));
+    assert_eq!(on("after").iter().map(|l| l.0).collect::<Vec<_>>(), [2; 4]);
+}
+
+#[test]
+fn fl21_everything_that_hangs_from_the_paragraph_goes_with_it() {
+    let square = "<wp:wrapSquare wrapText=\"bothSides\"/>";
+    let both = float(square, 72, 80, 451, 12) + &float(square, 72, 100, 451, 680);
+    let some = |name: &str| (0..4).map(|n| p("", &format!("{name} {n}"))).collect::<String>();
+    let l = lay(&open(&format!("{}<w:p>{both}</w:p>{}", some("before"), some("after"))));
+    let before: Vec<_> = body(&l).into_iter().filter(|l| l.text.starts_with("before")).collect();
+    // Nothing is left on the first page of what is now on the second.
+    assert_eq!(before.iter().map(|l| l.page).collect::<Vec<_>>(), [0; 4]);
+    near(before[3].top, 72.0 + 3.0 * 11.5);
+    let objects = |page: usize| l.pages[page].items.iter().filter(|i| matches!(i.what, What::Art { .. })).count();
+    assert_eq!((objects(0), objects(1)), (0, 2));
+}
+
+#[test]
+fn hd04_text_goes_around_an_object_in_a_header_where_it_is_drawn() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    for (from, top) in [("paragraph", 36.0), ("line", 48.0)] {
+        let object = float("<wp:wrapTopAndBottom/>", 72, 30, 150, 60)
+            .replace("<wp:positionV relativeFrom=\"page\">", &format!("<wp:positionV relativeFrom=\"{from}\">"));
+        let header = format!("<w:hdr><w:p><w:pPr><w:spacing w:before=\"240\"/></w:pPr>{object}</w:p></w:hdr>");
+        let l = lay(&open_with(&[("header1.xml", "header", header)], &format!("{}{sect}", p("", "text"))));
+        let art = l.pages[0].items.iter().find_map(|i| match &i.what {
+            What::Art { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        near(art.unwrap().y, top + 30.0);
+        near(body(&l)[0].top, top + 30.0 + 60.0);
+    }
+}
+
+#[test]
+fn hd08_a_table_in_a_header_goes_below_a_frame_and_text_beside_it() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let frame = p("<w:framePr w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"1\"/>", "frame");
+    let top = |after: String| {
+        let header = format!("<w:hdr>{frame}{after}</w:hdr>");
+        let l = lay(&open_with(&[("header1.xml", "header", header)], &format!("{}{sect}", p("", "text"))));
+        lines(&l).into_iter().find(|l| l.text == "next").unwrap().top
+    };
+    near(top(p("", "next")), 36.0);
+    // One line of the frame, and the line above the table.
+    near(top(table("", &[("", vec![p("", "next")])]) + &p("", "")), 36.0 + 11.5 + 1.0);
+}
+
+#[test]
+fn hd04_text_ends_above_an_object_in_a_footer() {
+    let sect = "<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let footer = format!("<w:ftr><w:p>{}</w:p></w:ftr>", float("<wp:wrapTopAndBottom/>", 72, 600, 150, 160));
+    let text: String = (0..60).map(|n| p("", &format!("line {n}"))).collect();
+    let l = lay(&open_with(&[("footer1.xml", "footer", footer)], &(text + sect)));
+    let last = body(&l).into_iter().rfind(|l| l.page == 0).unwrap();
+    // There is room for 45 lines above it and for none below it.
+    near(last.top + last.height, 72.0 + 45.0 * 11.5);
+}
+
+/// The first page has room for 50 lines less a tall header, the second one has room for the whole table.
+#[test]
+fn a_floating_table_that_was_split_goes_on_where_it_was() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"first\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:titlePg/></w:sectPr>";
+    let header = format!("<w:hdr>{}</w:hdr>", (0..20).map(|n| p("", &format!("head {n}"))).collect::<String>());
+    let float = "<w:tblpPr w:vertAnchor=\"text\" w:horzAnchor=\"margin\" w:tblpX=\"0\" w:tblpY=\"1\"/>";
+    let rows = |name: &str, n: usize| (0..n).map(|n| ("", vec![p("", &format!("{name} {n}"))])).collect::<Vec<_>>();
+    let d = open_with(
+        &[("header1.xml", "header", header)],
+        &format!("{}{}{}{sect}", table(float, &rows("one", 52)), p("", "between"), table("", &rows("two", 30))),
+    );
+    let l = lay(&d);
+    let of = |name: &str| body(&l).into_iter().filter(|l| l.text.starts_with(name)).collect::<Vec<_>>();
+    let one = of("one");
+    assert_eq!(one.len(), 52, "every row once");
+    assert!(one[0].page == 0 && one[51].page == 1);
+    assert_eq!(of("two").len(), 30);
+}
+
 #[test]
 fn hd04_headers_push_the_text_and_count_pages() {
     let field = |code: &str| {
@@ -396,6 +837,46 @@ fn margins_change_sides_on_even_pages() {
     assert_eq!(l.pages.len(), 4);
     for (got, want) in lefts.iter().zip([120.0, 120.0, 50.0, 50.0, 120.0, 120.0, 50.0, 50.0]) {
         near(*got, want);
+    }
+}
+
+/// Three sections of one page each, which begin as told, below a header. Gives the numbers of the
+/// pages, and how many things are on each.
+fn sections(starts: [&str; 2], change: Option<write_doc::PageChange>) -> Vec<(i32, usize)> {
+    let sect = |start: &str| {
+        format!(
+            "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:headerReference w:type=\"even\" r:id=\"rIdT0\"/>{start}</w:sectPr>"
+        )
+    };
+    let text = format!("{}{}{}{}", p(&sect(""), "one"), p(&sect(starts[0]), "two"), p("", "three"), sect(starts[1]));
+    let mut d = open_with(&[("header1.xml", "header", format!("<w:hdr>{}</w:hdr>", p("", "Top")))], &text);
+    let id = d.snapshot().body().blocks.last().unwrap().id();
+    if let Some(change) = change {
+        d.edit(None, |e| e.change_page(id, &[change]).map(|()| None)).unwrap();
+    }
+    lay(&d).pages.iter().map(|p| (p.number, p.items.len())).collect()
+}
+
+#[test]
+fn sc06_an_empty_page_makes_up_for_the_wrong_side() {
+    let odd = "<w:type w:val=\"oddPage\"/>";
+    assert_eq!(sections([odd, ""], None), [(1, 2), (2, 0), (3, 2), (4, 2)]);
+    assert_eq!(sections(["", odd], None), [(1, 2), (2, 2), (3, 2)]);
+}
+
+/// Measured in Word: scraped wa_local_government_regulations, inside-outside-alignment-mirror.
+#[test]
+fn sc06_two_pages_after_each_other_are_never_on_the_same_side() {
+    let again = "<w:pgNumType w:start=\"1\"/>";
+    let ten = "<w:pgNumType w:start=\"10\"/>";
+    // Without two sides there is no wrong one, even when the section wants an odd page.
+    assert_eq!(sections([again, ""], None), [(1, 2), (1, 2), (2, 2)]);
+    let odd = "<w:type w:val=\"oddPage\"/><w:pgNumType w:start=\"1\"/>";
+    assert_eq!(sections([odd, ""], None), [(1, 2), (1, 2), (2, 2)]);
+    for change in [write_doc::PageChange::EvenDiffers(true), write_doc::PageChange::Mirrored(true)] {
+        assert_eq!(sections([again, ""], Some(change.clone())), [(1, 2), (2, 0), (1, 2), (2, 2)]);
+        assert_eq!(sections(["", ten], Some(change.clone())), [(1, 2), (2, 2), (3, 0), (10, 2)]);
+        assert_eq!(sections([ten, ""], Some(change)), [(1, 2), (10, 2), (11, 2)]);
     }
 }
 
@@ -710,6 +1191,17 @@ fn fonts_to_choose_from() {
     assert_eq!(fonts.drawn_with("calibri"), Some("Carlito"));
     assert_eq!(fonts.drawn_with("Carlito"), Some("Carlito"));
     assert_eq!(fonts.drawn_with("Zapfino"), None);
+    // Some documents name a face instead of a family.
+    let mut fonts = fonts;
+    for (name, family, weight, italic) in [
+        ("Arial Bold", "Liberation Sans", 700, false),
+        ("Times New Roman Italic", "Liberation Serif", 400, true),
+        ("Calibri,BoldItalic", "Carlito", 700, true),
+    ] {
+        let id = fonts.named(&name.into(), false, false).unwrap();
+        let face = fonts.face(id);
+        assert_eq!((face.family.as_str(), face.weight, face.italic), (family, weight, italic), "{name}");
+    }
 }
 
 /// The cells of a page, by the text that stands in the model at their place.
@@ -771,4 +1263,200 @@ fn a_cell_that_goes_on_without_text_leads_to_the_end_of_its_text() {
     let c = cells_on(&l, 1)[1].rect;
     let (id, at, _) = l.hit(1, c.x + 40.0, c.y + 5.0, &[Area::Body]).unwrap();
     assert_eq!((l.shown(id).unwrap().para.plain().as_str(), at), ("y", 1));
+}
+
+/// So many paragraphs of one line, called `name 0`, `name 1` and so on.
+fn some(name: &str, n: usize) -> String {
+    (0..n).map(|n| p("", &format!("{name} {n}"))).collect()
+}
+
+/// Looks for the lines that [`some`] made: every one is there once, in order, and on the paper between the margins.
+/// Tells how many there are on each page.
+#[track_caller]
+fn whole(l: &Layout, name: &str, n: usize) -> Vec<usize> {
+    let of = |l: &Seen| l.text.strip_prefix(name)?.strip_prefix(' ')?.parse::<usize>().ok();
+    let found: Vec<_> = lines(l).into_iter().filter_map(|l| Some((of(&l)?, l))).collect();
+    assert_eq!(found.iter().map(|(n, _)| *n).collect::<Vec<_>>(), (0..n).collect::<Vec<_>>(), "{name}");
+    let mut on = vec![0; l.pages.len()];
+    for (_, line) in &found {
+        assert!(line.top > 71.9 && line.top + line.height < 770.0, "{name}: {line:?}");
+        on[line.page] += 1;
+    }
+    on
+}
+
+const RESTART: &str = "<w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr>";
+const CONTINUE: &str = "<w:tcPr><w:vMerge/></w:tcPr>";
+
+/// A table of two columns in which the first cell covers all rows.
+fn merged(first: &str, rows: &[(&str, String)]) -> String {
+    let row = |(n, (tr, cell)): (usize, &(&str, String))| {
+        let first = if n == 0 { format!("{RESTART}{first}") } else { format!("{CONTINUE}<w:p/>") };
+        format!("<w:tr><w:trPr>{tr}</w:trPr><w:tc>{first}</w:tc><w:tc>{cell}</w:tc></w:tr>")
+    };
+    let rows: String = rows.iter().enumerate().map(row).collect();
+    format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>{rows}</w:tbl>")
+}
+
+fn with_note(note: &str, body: &str) -> Layout {
+    let notes = format!("<w:footnotes><w:footnote w:id=\"2\">{note}</w:footnote></w:footnotes>");
+    lay(&open_with(&[("footnotes.xml", "footnotes", notes)], body))
+}
+
+const REFERS: &str = "<w:p><w:r><w:t>see</w:t><w:footnoteReference w:id=\"2\"/></w:r></w:p>";
+
+#[test]
+fn fn01_a_note_in_a_row_that_fills_the_page_is_not_lost() {
+    // Room for 60 lines: the row has 58 of them, and the note does not fit below it.
+    let row = table("", &[("", vec![some("cell", 57) + REFERS])]);
+    let l = with_note(&some("note", 6), &format!("{row}{}", some("after", 3)));
+    whole(&l, "cell", 57);
+    whole(&l, "note", 6);
+    whole(&l, "after", 3);
+}
+
+#[test]
+fn fn01_a_note_stands_on_the_page_with_the_piece_of_the_row_that_refers_to_it() {
+    let row = table("", &[("", vec![some("first", 4) + REFERS + &some("cell", 30)])]);
+    let l = with_note(&some("note", 4), &format!("{}{row}{}", some("before", 40), some("after", 3)));
+    assert_eq!(whole(&l, "note", 4)[0], 4);
+    whole(&l, "first", 4);
+    let on = whole(&l, "cell", 30);
+    assert!(on[0] > 2 && on[1] > 2, "{on:?}");
+    // The text of the row ends above the note.
+    let all = lines(&l);
+    let low = all.iter().filter(|l| l.page == 0 && l.area == Area::Body).map(|l| l.top + l.height).fold(0.0, f32::max);
+    assert!(low < all.iter().find(|l| l.text == "note 0").unwrap().top);
+}
+
+#[test]
+fn tl24_a_merged_cell_in_a_table_in_a_cell_stays_whole() {
+    let rows = ["a", "b", "c"].map(|n| ("", some(n, 6)));
+    let inner = merged(&some("merged", 18), &rows);
+    let outer = table("", &[("", vec![format!("{inner}<w:p/>")])]);
+    let l = lay(&open(&format!("{}{outer}{}", some("before", 50), some("after", 3))));
+    whole(&l, "merged", 18);
+    ["a", "b", "c"].iter().for_each(|n| _ = whole(&l, n, 6));
+    whole(&l, "after", 3);
+}
+
+#[test]
+fn tl28_a_merged_cell_goes_on_when_the_last_of_its_rows_is_higher_than_a_page() {
+    let high = "<w:trHeight w:val=\"16000\" w:hRule=\"atLeast\"/>";
+    let t = merged(&some("merged", 100), &[("", some("a", 1)), ("", some("b", 1)), (high, some("c", 1))]);
+    let l = lay(&open(&format!("{t}{}", some("after", 3))));
+    whole(&l, "merged", 100);
+    ["a", "b", "c"].iter().for_each(|n| _ = whole(&l, n, 1));
+    whole(&l, "after", 3);
+}
+
+#[test]
+fn tl18_a_header_row_that_is_higher_than_a_page_is_split() {
+    let t = table("", &[("<w:tblHeader/>", vec![some("head", 80)]), ("", vec![some("cell", 3)])]);
+    let l = lay(&open(&format!("{}{t}{}", some("before", 3), some("after", 3))));
+    ["before", "cell", "after"].iter().for_each(|n| _ = whole(&l, n, 3));
+    whole(&l, "head", 80);
+}
+
+#[test]
+fn fl21_text_that_an_object_leaves_no_room_for_goes_on_the_next_page() {
+    let cover = float("<wp:wrapTopAndBottom/>", 0, 0, 595, 842);
+    let l = lay(&open(&format!("<w:p>{cover}<w:r><w:t>first 0</w:t></w:r></w:p>{}", some("after", 3))));
+    assert_eq!(whole(&l, "first", 1), [0, 1]);
+    assert_eq!(whole(&l, "after", 3), [0, 3]);
+    let object = |page: usize| l.pages[page].items.iter().filter(|i| matches!(i.what, What::Art { .. })).count();
+    assert_eq!((object(0), object(1)), (1, 0));
+}
+
+#[test]
+fn fl21_an_object_that_would_push_its_paragraph_out_of_the_column_goes_with_it() {
+    let sect = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:num=\"2\" w:space=\"400\"/></w:sectPr>";
+    let object = float("<wp:wrapTopAndBottom/>", 0, -60, 200, 150)
+        .replace("<wp:positionV relativeFrom=\"page\">", "<wp:positionV relativeFrom=\"paragraph\">")
+        .replace("<wp:positionH relativeFrom=\"page\">", "<wp:positionH relativeFrom=\"column\">");
+    let l = lay(&open(&format!(
+        "{}<w:p>{object}<w:r><w:t>with 0</w:t></w:r></w:p>{}{sect}",
+        some("before", 55),
+        some("after", 3)
+    )));
+    let b = body(&l);
+    let left = |name: &str| b.iter().filter(|l| l.text.starts_with(name) && l.left < 250.0).count();
+    // All that was above it stays where it was.
+    assert_eq!((left("before"), left("with"), left("after")), (55, 0, 0));
+    assert_eq!(l.pages.len(), 1);
+}
+
+#[test]
+fn pg03_a_heading_goes_with_a_paragraph_that_its_object_pushes_away() {
+    let object = float("<wp:wrapTopAndBottom/>", 72, 0, 400, 200)
+        .replace("<wp:positionV relativeFrom=\"page\">", "<wp:positionV relativeFrom=\"paragraph\">");
+    let text = format!("<w:p>{object}<w:r><w:t>with 0</w:t></w:r></w:p>");
+    let l = lay(&open(&format!("{}{}{text}", some("before", 50), p("<w:keepNext/>", "head 0"))));
+    assert_eq!((whole(&l, "head", 1), whole(&l, "with", 1)), (vec![0, 1], vec![0, 1]));
+    assert_eq!(whole(&l, "before", 50), [50, 0]);
+}
+
+/// Measured in Word in the document anchor_meadow_health_centre_letter.
+#[test]
+fn tl16_a_paragraph_in_a_cell_ends_with_the_space_after_it() {
+    let on = |after: u32| {
+        let cell = |n| p(&format!("<w:spacing w:after=\"{}\"/>", if n == 9 { after } else { 0 }), &format!("cell {n}"));
+        let row = table("", &[("", vec![(0..12).map(cell).collect()])]);
+        whole(&lay(&open(&format!("{}{row}{}", some("line", 50), some("after", 1)))), "cell", 12)
+    };
+    // There is room for ten lines and seven points.
+    assert_eq!(on(120), [10, 2]);
+    assert_eq!(on(160), [9, 3]);
+}
+
+#[test]
+fn tl14_what_does_not_fit_in_a_row_of_a_fixed_height_is_cut_off() {
+    let low = "<w:trHeight w:val=\"300\" w:hRule=\"exact\"/>";
+    let l = lay(&open(&format!("{}{}", table("", &[(low, vec![some("cell", 3)])]), some("after", 1))));
+    let clips: Vec<_> = l.pages[0]
+        .items
+        .iter()
+        .filter(|i| matches!(&i.what, What::Text { para, .. } if para.para.text.starts_with("cell")))
+        .map(|i| i.clip.map(|c| c.bottom()))
+        .collect();
+    assert_eq!(clips.len(), 3);
+    // The first line fits. The others end with the row.
+    assert_eq!(clips[0], None);
+    near(clips[1].unwrap(), 72.0 + 15.0);
+    near(clips[2].unwrap(), 72.0 + 15.0);
+}
+
+#[test]
+fn hd08_a_table_goes_below_the_lowest_of_the_frames_beside_it() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"2880\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let frame = |x: u32, y: u32, name: &str| {
+        let place = "w:w=\"2000\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"margin\"";
+        p(&format!("<w:framePr {place} w:x=\"{x}\" w:y=\"{y}\"/>"), name)
+    };
+    let tops = |frames: String| {
+        let table = table("", &[("", vec![p("", "next")])]);
+        let header = format!("<w:hdr>{frames}{table}<w:p/></w:hdr>");
+        let l = lay(&open_with(&[("header1.xml", "header", header)], &format!("{}{sect}", p("", "text"))));
+        let top = |name: &str| lines(&l).into_iter().find(|l| l.text == name).map(|l| l.top);
+        (top("one"), top("two"), top("next").unwrap())
+    };
+    let (one, two, next) = tops(frame(1, 1, "one") + &frame(4000, 1, "two"));
+    near(one.unwrap(), 36.05);
+    near(two.unwrap(), 36.05);
+    near(next, 36.0 + 11.5 + 1.0);
+    // One that begins lower ends lower.
+    near(tops(frame(1, 200, "one")).2, 36.0 + 10.0 + 11.5 + 1.0);
+}
+
+#[test]
+fn notes_do_not_stand_over_the_text_of_other_columns() {
+    let sect = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:num=\"2\" w:space=\"400\"/></w:sectPr>";
+    let l = with_note(&some("note", 6), &format!("{}{REFERS}{}{sect}", some("line", 80), some("after", 10)));
+    let all = lines(&l);
+    let note = all.iter().find(|l| l.text == "note 0").unwrap();
+    assert_eq!(note.page, 0);
+    let low = all.iter().filter(|l| l.page == 0 && l.area == Area::Body).map(|l| l.top + l.height).fold(0.0, f32::max);
+    assert!(low < note.top, "text goes down to {low}, the note begins at {}", note.top);
+    whole(&l, "line", 80);
+    whole(&l, "after", 10);
 }

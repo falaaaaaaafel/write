@@ -813,7 +813,7 @@ fn a_table_takes_a_style_that_word_knows() {
     let from = style.find("w:styleId=\"GridTable4-Accent1\"").expect("the id that Word gives it");
     let style = &style[from..from + style[from..].find("</w:style>").unwrap()];
     for part in [
-        "<w:name w:val=\"Grid Table 4 Accent 1\"/><w:uiPriority w:val=\"49\"/>",
+        "<w:name w:val=\"Grid Table 4 Accent 1\"/><w:basedOn w:val=\"TableNormal\"/><w:uiPriority w:val=\"49\"/>",
         "<w:tblStyleRowBandSize w:val=\"1\"/><w:tblStyleColBandSize w:val=\"1\"/><w:tblBorders>",
         "<w:tblStylePr w:type=\"firstRow\">",
         "<w:tblStylePr w:type=\"band1Horz\">",
@@ -1198,6 +1198,30 @@ fn the_height_of_a_row_is_told_without_its_line() {
     assert_eq!((cell(&s, "a1").h * 10.0).round() / 10.0, ((a1.h + 10.0) * 10.0).round() / 10.0);
     change(&mut s, TableChange::RowHeight(RowHeight::Exact(25.0)));
     assert_eq!(s.table_look().unwrap().height, Some(25.0));
+}
+
+/// The room above and below the text comes on top of the height that a file gives a row.
+#[test]
+fn the_height_of_a_row_is_told_without_the_room_around_its_text() {
+    let pad = "<w:tblCellMar><w:top w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/></w:tblCellMar>";
+    let mut s = open(&(p("before") + &rows_with(pad, 1, &[("", &["a1"]), ("", &["a2"])]) + &p("after")));
+    between(&mut s, "a1", "a2");
+    change(&mut s, TableChange::RowHeight(RowHeight::AtLeast(30.0)));
+    assert_eq!(cell(&s, "a1").h, 38.0);
+    assert_eq!(s.table_look().unwrap().height, Some(30.0));
+    change(&mut s, TableChange::ShareRows);
+    assert_eq!(cell(&s, "a1").h, 38.0);
+    let a1 = cell(&s, "a1");
+    let hold = spot(&s, (a1.x + 20.0, a1.bottom())).unwrap();
+    s.pull(&hold, 10.0).unwrap();
+    assert_eq!(cell(&s, "a1").h, 48.0);
+    // It does not get lower than its text.
+    let a1 = cell(&s, "a1");
+    let hold = spot(&s, (a1.x + 20.0, a1.bottom())).unwrap();
+    let (by, to) = s.pulled(&hold, -100.0).unwrap();
+    assert_eq!((by, to), (to - 40.0, to));
+    s.pull(&hold, by).unwrap();
+    assert!((cell(&s, "a1").h - to - 8.0).abs() < 0.1 && to > 10.0, "{} {to}", cell(&s, "a1").h);
 }
 
 #[test]

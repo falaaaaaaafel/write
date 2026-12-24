@@ -5,7 +5,7 @@ use crate::{
     order,
     package::{Package, Rel, part_bytes},
     store::{self, Ids},
-    template::Paper,
+    template::{Paper, WITHOUT_STYLES},
     theme::Theme,
     xml::{El, parse_fragment, parse_part},
 };
@@ -694,6 +694,11 @@ fn read_sheet(package: &Package, store: &LoroDoc, kind: &str, part: Option<Strin
         let xml = parsed.slice(&e.range);
         map.insert(&key, xml)?;
         origin.push((key, xml.into()));
+    }
+    if kind == "styles" && !readable {
+        // It is written only with the first style that is added, and then the rest of the text keeps its look.
+        map.insert("docDefaults", WITHOUT_STYLES)?;
+        origin.push(("docDefaults".into(), WITHOUT_STYLES.into()));
     }
     let file = SheetFile { frame: frame(&part, &parsed.source, &parsed.root), origin, readable };
     Ok(SheetStore { map, file: Arc::new(file) })

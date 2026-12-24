@@ -13,7 +13,7 @@ use gpui::{
 };
 use std::collections::HashSet;
 use write_doc::format::LineStyle;
-use write_layout::{Break, BreakAt, Layout, MarginAt, Rect, SectionAt, Start, Structure, draw::Step};
+use write_layout::{Break, BreakAt, Layout, MarginAt, Rect, SectionAt, Start, Structure, object::Step};
 use write_session::Margin;
 
 /// Signs have words from this scale on, and below the smaller one there are none.

@@ -24,6 +24,14 @@ impl Rgb {
             u32::from_str_radix(s.trim_start_matches('#'), 16).ok().filter(|_| s.trim_start_matches('#').len() == 6)?;
         Some(Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
     }
+    /// Red, green and blue from 0 to 1.
+    pub fn parts(self) -> [f32; 3] {
+        [self.0, self.1, self.2].map(|v| f32::from(v) / 255.0)
+    }
+    pub fn of(parts: [f32; 3]) -> Rgb {
+        let [r, g, b] = parts.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+        Rgb(r, g, b)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -46,6 +54,13 @@ pub struct Border {
     pub space: f32,
     /// `None` means black or white, whichever can be read.
     pub color: Option<Rgb>,
+}
+
+impl Border {
+    /// How thick it is altogether: a double line is two lines with as much between them.
+    pub fn thickness(&self) -> f32 {
+        self.width * if self.style == LineStyle::Double { 3.0 } else { 1.0 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -970,16 +985,23 @@ impl Formats {
     }
 
     pub fn table(&self, t: &Group) -> TableFormat {
-        self.table_as(self.table_style(t), t)
+        self.table_as(self.table_style(t), t, &Map::new())
     }
 
-    fn table_as(&self, style: Option<&Style>, t: &Group) -> TableFormat {
+    /// TL-22: the format of a table as a row of it sees it, if that row says anything about it.
+    pub fn table_in(&self, t: &Group, r: &Group) -> Option<TableFormat> {
+        let other = crate::xml::parse_fragment(&r.shell).ok().filter(|_| !r.shell.is_empty())?;
+        Some(self.table_as(self.table_style(t), t, &read(Some(&other))))
+    }
+
+    fn table_as(&self, style: Option<&Style>, t: &Group, other: &Map) -> TableFormat {
         let mut m =
             self.default_table.as_ref().and_then(|d| self.styles.get(d)).map_or_else(Map::new, |s| s.tblpr.clone());
         if let Some(s) = style {
             lay(&mut m, &s.tblpr);
         }
         lay(&mut m, &direct(&t.props));
+        lay(&mut m, other);
         let edge = self.edges(m.get("tblBorders"));
         let inside = |n: &str| m.get("tblBorders").and_then(|b| self.border(b.get(n)?));
         let float = m.get("tblpPr").map(|e| {
@@ -1001,6 +1023,8 @@ impl Formats {
             }
         });
         let grid = crate::xml::parse_fragment(&t.shell).ok();
+        // TL-11: the usual room beside the text is that of the style that documents have for this.
+        let beside = if self.default_table.is_some() { 5.4 } else { 0.5 };
         TableFormat {
             width: width(m.get("tblW")),
             fixed: m.get("tblLayout").and_then(|e| e.attr("w:type")) == Some("fixed"),
@@ -1021,7 +1045,7 @@ impl Formats {
             },
             inside_h: inside("w:insideH"),
             inside_v: inside("w:insideV"),
-            margins: margins(m.get("tblCellMar"), Edges { top: 0.0, left: 5.4, bottom: 0.0, right: 5.4 }),
+            margins: margins(m.get("tblCellMar"), Edges { top: 0.0, left: beside, bottom: 0.0, right: beside }),
             cell_spacing: match width(m.get("tblCellSpacing")) {
                 Width::Points(p) => p,
                 _ => 0.0,
@@ -1161,7 +1185,7 @@ impl Formats {
             kids: vec![],
         };
         let (t, c) = (group(GroupKind::Table, props), group(GroupKind::Cell, Props::default()));
-        let table = self.table_as(style, &t);
+        let table = self.table_as(style, &t, &Map::new());
         let mut formats = self.cells_as(style, parts, &table, (size, size));
         let mut cell = |row: usize, column: usize| {
             let format = formats.of(&c, (row, column));

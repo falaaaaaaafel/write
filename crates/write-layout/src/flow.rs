@@ -1,19 +1,22 @@
 //! Fills pages with the text: columns, page breaks, floating objects, footnotes and headers.
+mod margin;
+
 use crate::{
+    cut::Cut,
     engine::{Engine, Scene, Setting},
     line::{Line, ParaBox, break_lines},
-    object::{Along, Anchor, Art, From, How, Place, Rect, Side, Wrap},
+    object::{Along, Anchor, Art, Drawing, From, Full, How, Outline, Place, Rect, Shape, Side, Wrap},
     page::{Area, CellAt, Layout, Page, Placed, What, Zone},
     past::{Common, Done, Made, Past, Start},
     section::{Section, Start as Begin, sections},
     shape::{Force, Kind, NoteRef, Object, PageValues},
-    stack::{ParaPart, Part, Stack, frame_space, framed, gap, joined, notes_on},
+    stack::{Filled, Joint, LOST, ParaPart, Part, Stack, before, frame_space, notes_on, own_space, space_between},
     table::{TableBox, stronger},
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use write_doc::{
     Snapshot, Which,
-    format::{Border, Edges, Merge, ParaFormat, Rgb, VAlign},
+    format::{Border, Edges, Merge, ParaFormat, Rgb, TableFloat, VAlign},
     model::{Block, GroupKind, NodeId, Para},
     numbering::number,
 };
@@ -54,7 +57,7 @@ pub(crate) struct Draft {
     number: i32,
     /// What headers and footers leave for the text, with the first of the holes.
     body: Rect,
-    /// How many of the holes come from the header.
+    /// How many of the holes come from the header and the footer.
     given: usize,
     back: Vec<(i64, Placed)>,
     main: Vec<Placed>,
@@ -68,6 +71,8 @@ pub(crate) struct Draft {
     /// Lower end of the columns while they are being made equally long.
     limit: Option<f32>,
     zones: Vec<Zone>,
+    /// Stands between two sections and shows nothing at all.
+    empty: bool,
 }
 
 #[derive(Clone)]
@@ -77,7 +82,9 @@ pub(crate) struct State {
     cut: Option<(Arc<ParaBox>, usize)>,
     row: usize,
     /// How much of each cell in the row is already on an earlier page.
-    cuts: Option<Vec<usize>>,
+    cuts: Option<Vec<Cut>>,
+    /// The cells of that table that began on a page before and are not done.
+    merged: Vec<Merged>,
     section: usize,
     column: usize,
     /// The column that the section begins in on this page.
@@ -93,6 +100,10 @@ pub(crate) struct State {
     carry: Vec<(Arc<Stack>, usize)>,
     /// Up to this item, paragraphs that stay together have been seen to.
     chained: usize,
+    /// Up to this item, they are more than a page, and each of them only stays with the next one (PG-05).
+    paired: usize,
+    /// Of those, one that goes on after the page, with the number of its lines that are on it.
+    split: Option<(usize, usize)>,
     next_number: Option<i32>,
     /// The section has a column break of its own, so its columns are not evened out (SC-03).
     broken: bool,
@@ -135,10 +146,12 @@ impl State {
             && plain(now)
             && self.row == now.row
             && self.cuts == now.cuts
+            && self.merged == now.merged
             && (self.section, self.column, self.first_column) == (now.section, now.column, now.first_column)
             && (self.y, self.top, self.low) == (now.y, now.top, now.low)
             && self.fresh == now.fresh
             && moved(self.chained.max(self.item)) == now.chained.max(now.item) as isize
+            && moved(self.paired.max(self.item)) == now.paired.max(now.item) as isize
             && self.next_number == now.next_number
             && self.broken == now.broken
             && (p.section, p.first, p.number, p.body) == (q.section, q.first, q.number, q.body)
@@ -166,8 +179,14 @@ struct Flow<'a> {
     page_start: Option<(State, usize)>,
     /// The state when the current section began on this page.
     columns_start: Option<(State, usize)>,
-    /// Objects found late on this page that change what comes before them.
-    known: Vec<Hole>,
+    /// Objects found late on this page that change what comes before them, with the items that they hang from.
+    known: Vec<(usize, Hole)>,
+    /// An item that has to go in the next column.
+    waits: Option<usize>,
+    /// Room at the bottom of this page for notes that were found when other columns were already full.
+    reserved: f32,
+    /// Whether that was only now, so that the page has to be started again.
+    crowded: bool,
     retries: usize,
     /// What headers and footers leave for the text, where that is the same on every page: by section,
     /// for even pages or not, and by kind.
@@ -275,6 +294,7 @@ impl<'a> Flow<'a> {
             notes_height: 0.0,
             continued: false,
             limit: None,
+            empty: false,
             zones: vec![],
         };
         let s = State {
@@ -282,6 +302,7 @@ impl<'a> Flow<'a> {
             cut: None,
             row: 0,
             cuts: None,
+            merged: vec![],
             section: 0,
             column: 0,
             first_column: 0,
@@ -293,6 +314,8 @@ impl<'a> Flow<'a> {
             page: blank,
             carry: vec![],
             chained: 0,
+            paired: 0,
+            split: None,
             next_number: None,
             broken: false,
         };
@@ -311,6 +334,9 @@ impl<'a> Flow<'a> {
             page_start: None,
             columns_start: None,
             known: vec![],
+            waits: None,
+            reserved: 0.0,
+            crowded: false,
             retries: 0,
             rooms: HashMap::new(),
             pages,
@@ -385,7 +411,8 @@ impl<'a> Flow<'a> {
                 s.page = s.page - start.page + page;
                 s.stuck = s.stuck - start.stuck + stuck;
                 s.seen = moved(s.seen).max(self.seen);
-                (s.state.item, s.state.chained) = (moved(s.state.item), moved(s.state.chained));
+                let State { item, chained, paired, .. } = &mut s.state;
+                (*item, *chained, *paired) = (moved(*item), moved(*chained), moved(*paired));
                 s
             }));
             self.stuck += past.stuck - start.stuck;
@@ -399,9 +426,11 @@ impl<'a> Flow<'a> {
 
     /// Fills pages up to item `end`. Returns whether everything after that is done as well.
     fn run(&mut self, end: usize) -> bool {
-        let place = |s: &State| (s.item, s.cut.as_ref().map(|(b, l)| b.lines[*l].from), s.row, s.cuts.clone());
+        let place = |s: &State| {
+            (s.item, s.cut.as_ref().map(|(b, l)| b.lines[*l].from), s.row, s.cuts.clone(), s.merged.clone())
+        };
         let (mut last, mut tries) = (place(&self.s), 0);
-        while self.s.item < end {
+        while self.crowded_out() || self.s.item < end {
             if self.page_begins() {
                 return true;
             }
@@ -413,6 +442,11 @@ impl<'a> Flow<'a> {
                 self.stuck += 1;
                 self.s.item += 1;
                 (self.s.cut, self.s.row, self.s.cuts) = (None, 0, None);
+                self.s.merged.clear();
+                continue;
+            }
+            if self.waits == Some(self.s.item) && self.s.fresh == Fresh::No {
+                self.next_column(Fresh::Overflow);
                 continue;
             }
             let item = self.items[self.s.item].clone();
@@ -470,7 +504,7 @@ impl<'a> Flow<'a> {
     /// The lowest point that text may reach.
     fn bottom(&self) -> f32 {
         let p = &self.s.page;
-        let b = p.body.bottom() - p.notes_height;
+        let b = p.body.bottom() - p.notes_height.max(self.reserved);
         p.limit.map_or(b, |l| l.min(b))
     }
 
@@ -505,11 +539,14 @@ impl<'a> Flow<'a> {
             continued: false,
             limit: None,
             zones: vec![],
+            empty: false,
         };
         (self.s.column, self.s.first_column) = (0, 0);
         (self.s.y, self.s.top, self.s.low) = (body.y, body.y, body.y);
         self.carried_notes();
         self.known.clear();
+        self.waits = None;
+        (self.reserved, self.crowded) = (0.0, false);
         self.retries = 0;
         self.page_start = Some((self.s.clone(), self.done.len()));
     }
@@ -537,7 +574,7 @@ impl<'a> Flow<'a> {
         self.past = Some((past, common));
     }
 
-    /// The area for text on a page, and what in it is taken by objects of the header.
+    /// The area for text on a page, and what in it is taken by objects of the header and the footer.
     fn margins_leave(&mut self, section: usize, first: bool, number: i32) -> (Rect, Vec<Hole>) {
         let sec = self.side(section, number);
         let which = sec.which(first, number, &self.scene.formats);
@@ -556,63 +593,21 @@ impl<'a> Flow<'a> {
         let mut holes = Vec::new();
         // The numbers in them are filled in later, and do not count as numbers in the text.
         let paged = std::mem::take(&mut self.e.paged);
-        // HD-04: tall headers and footers push the text.
         if let Some(part) = sec.headers.get(&which)
-            && let Some(h) = self.margin_stack(part, &sec, &values)
+            && let Some(h) = self.header(part, &sec, &values)
         {
-            if !sec.fixed.0 {
-                let low = sec.header + h.height;
-                if low > body.y {
-                    body.h -= low - body.y;
-                    body.y = low;
-                }
-            }
-            self.header_holes(&h, sec.header, &sec, &mut holes);
+            self.below_header(&h, &sec, &values, &mut body, &mut holes);
         }
         if let Some(part) = sec.footers.get(&which)
-            && let Some(f) = self.margin_stack(part, &sec, &values)
-            && !sec.fixed.1
+            && let Some(f) = self.footer(part, &sec, &values)
         {
-            let top = sec.size.1 - sec.footer - f.height;
-            if top < body.bottom() {
-                body.h = top - body.y;
-            }
+            self.above_footer(&f, &sec, &values, &mut body, &mut holes);
         }
         body.h = body.h.max(20.0);
         if !std::mem::replace(&mut self.e.paged, paged) {
             self.rooms.insert(key, (body, holes.clone()));
         }
         (body, holes)
-    }
-
-    fn header_holes(&mut self, h: &Stack, y: f32, sec: &Section, holes: &mut Vec<Hole>) {
-        for part in &h.parts {
-            let Part::Para(p) = part else { continue };
-            for (n, (_, d)) in p.para.shaped.anchors.iter().enumerate() {
-                let Place::Anchor(a) = &d.place else { continue };
-                if a.wrap == Wrap::None {
-                    continue;
-                }
-                let body = sec.body();
-                let rect = place(a, d.size, y + p.y, (body.x, body.w), sec);
-                holes.push(Hole { rect: with_gap(rect, &a.gap), wrap: a.wrap, owner: (p.para.para.id, n) });
-            }
-        }
-    }
-
-    fn margin_stack(&mut self, part: &str, sec: &Section, values: &PageValues) -> Option<Stack> {
-        let snap = self.scene.snap.clone();
-        let story = snap.story(part)?;
-        let at = Setting {
-            part,
-            cell: None,
-            own_mark: None,
-            values,
-            ink: None,
-            grid: None,
-            modern: self.scene.formats.mode >= 15,
-        };
-        Some(self.e.stack(&story.blocks, sec.body().w, &at))
     }
 
     /// Puts what is left of footnotes from the page before at the bottom of this one.
@@ -695,18 +690,62 @@ impl<'a> Flow<'a> {
 
     /// Goes on in the next column, or on the next page after the last one.
     fn next_column(&mut self, why: Fresh) {
+        if why == Fresh::Overflow && self.pushed_off() {
+            return;
+        }
         self.s.low = self.s.low.max(self.s.y);
+        self.s.split = None;
         if self.s.column + 1 < self.section().columns.len() {
             self.s.column += 1;
             self.s.y = self.s.top;
+            self.s.fresh = why;
         } else {
             self.next_page(why);
         }
-        self.s.fresh = why;
+    }
+
+    /// FL-21: an object that pushes the paragraph that it hangs from out of the column goes in the next one with it,
+    /// and what is above them stays as it was. Returns whether the page was started again for that.
+    fn pushed_off(&mut self) -> bool {
+        let last = self.known.last().map(|(from, _)| *from);
+        let Some(from) = last.filter(|_| !self.trial && self.s.page.limit.is_none()) else { return false };
+        let there = self.s.item > from || self.s.item == from && self.s.cut.is_some();
+        let Some((start, pages)) = self.page_start.clone().filter(|(s, _)| !there && s.item < from) else {
+            return false;
+        };
+        self.known.retain(|(item, _)| *item != from);
+        self.again(start, pages);
+        self.waits = Some(from);
+        true
+    }
+
+    /// Notes stand below all columns. Returns whether the page was started again to make room for them in columns that
+    /// were already full.
+    fn crowded_out(&mut self) -> bool {
+        if !std::mem::take(&mut self.crowded) || self.trial || self.retries >= 6 || self.s.page.limit.is_some() {
+            return false;
+        }
+        let Some((start, pages)) = self.page_start.clone().filter(|(s, _)| s.section == self.s.section) else {
+            return false;
+        };
+        self.retries += 1;
+        self.again(start, pages);
+        true
+    }
+
+    /// Goes back to the start of the page, now that it is known what will be on it.
+    fn again(&mut self, start: State, pages: usize) {
+        self.done.truncate(pages);
+        self.s = start;
+        self.s.page.holes.extend(self.known.iter().map(|(_, hole)| hole.clone()));
     }
 
     fn next_page(&mut self, why: Fresh) {
+        if self.crowded_out() || why == Fresh::Overflow && self.pushed_off() {
+            return;
+        }
         self.end_page(None);
+        self.s.split = None;
         let n = self.s.next_number.take().unwrap_or(self.s.page.number.saturating_add(1));
         self.start_page(n, false, why);
         self.columns_start = Some((self.s.clone(), self.done.len()));
@@ -753,26 +792,35 @@ impl<'a> Flow<'a> {
             }
             Begin::NextPage | Begin::EvenPage | Begin::OddPage => {
                 self.end_page(Some(start));
-                let mut number =
-                    new.number_start.or(self.s.next_number.take()).unwrap_or(self.s.page.number.saturating_add(1));
+                let next = self.s.page.number.saturating_add(1);
+                let mut number = new.number_start.or(self.s.next_number.take()).unwrap_or(next);
                 self.s.next_number = None;
-                self.s.section = n;
                 let odd = number % 2 != 0;
-                // SC-06: a blank page makes up for the wrong side.
                 if (start == Begin::EvenPage && odd) || (start == Begin::OddPage && !odd) {
-                    if new.number_start.is_none() {
-                        self.s.section = n - 1;
-                        self.start_page(number, false, Fresh::Section);
-                        self.end_page(None);
-                        self.s.section = n;
-                    }
-                    number += 1;
+                    number = number.saturating_add(1);
                 }
+                // SC-06: an empty page makes up for the wrong side. A new count only has one in documents
+                // that are printed on both sides.
+                let f = &self.scene.formats;
+                let sides = new.number_start.is_none() || f.even_odd || f.mirrored;
+                if sides && number % 2 != next % 2 {
+                    self.empty_page(next);
+                }
+                self.s.section = n;
                 self.start_page(number, true, Fresh::Section);
             }
         }
         self.s.broken = false;
         self.columns_start = Some((self.s.clone(), self.done.len()));
+    }
+
+    /// Has no headers either, but it counts.
+    fn empty_page(&mut self, number: i32) {
+        let carry = std::mem::take(&mut self.s.carry);
+        self.start_page(number, false, Fresh::Section);
+        self.s.page.empty = true;
+        self.done.push(Done { draft: Arc::new(self.s.page.clone()), made: None });
+        self.s.carry = carry;
     }
 
     /// SC-02: makes the columns of a finished section equally long on its last page.
@@ -817,12 +865,12 @@ impl<'a> Flow<'a> {
 
     // --- Paragraphs ---------------------------------------------------------------------------
 
-    /// Space above the next paragraph, which depends on why the column starts here.
-    fn space_above(&self, f: &ParaFormat) -> f32 {
+    /// The room above the first line of the next paragraph, with its frame. It depends on why the column starts here.
+    fn room_above(&self, f: &ParaFormat) -> (f32, Option<Joint>) {
         let modern = self.scene.formats.mode >= 15;
-        let before = if f.before_auto { 14.0 } else { f.before };
-        match self.s.fresh {
-            Fresh::No => gap(self.s.prev.as_deref(), f),
+        let before = before(f);
+        let space = match self.s.fresh {
+            Fresh::No => return space_between(self.s.prev.as_deref(), f),
             // SP-06
             Fresh::Overflow => 0.0,
             // SP-07 and SP-08
@@ -831,7 +879,8 @@ impl<'a> Flow<'a> {
                 let after = self.s.prev.as_ref().map_or(0.0, |p| p.after);
                 if f.before_auto && self.s.prev.is_none() { 0.0 } else { (before - after).max(0.0) }
             }
-        }
+        };
+        (space + frame_space(f.borders.top), None)
     }
 
     fn holes_near(&self, y: f32) -> bool {
@@ -907,6 +956,10 @@ impl<'a> Flow<'a> {
             }
             page.notes.push((stack, 0..to));
         }
+        let page = &self.s.page;
+        if !notes.is_empty() && self.s.low > page.body.bottom() - page.notes_height + LOST {
+            (self.reserved, self.crowded) = (page.notes_height, true);
+        }
     }
 
     /// Whether the notes can start on this page when the text ends at `low` (FN-03).
@@ -966,34 +1019,35 @@ impl<'a> Flow<'a> {
         }
 
         // Where the first line goes.
-        let join = starting && self.s.fresh == Fresh::No && self.s.prev.as_ref().is_some_and(|l| joined(l, &f));
-        let mut space = if starting { self.space_above(&f) } else { 0.0 };
-        if starting {
-            space += if join {
-                frame_space(f.between)
-            } else {
-                let above = if self.s.fresh == Fresh::No {
-                    self.s.prev.as_ref().map_or(0.0, |l| frame_space(l.borders.bottom))
-                } else {
-                    0.0
-                };
-                above + frame_space(f.borders.top)
-            };
-        }
+        let (space, joint) = if starting { self.room_above(&f) } else { (0.0, None) };
         let y = self.s.y + space;
 
         let before = (self.s.page.holes.len(), self.s.page.back.len(), self.s.page.front.len());
-        if starting && !whole.shaped.anchors.is_empty() && !self.anchors(&whole, y) {
+        // FL-16: a break in a paragraph ends one part of it. What hangs from the next part goes on the next page with it.
+        let part = match &self.s.cut {
+            None => Some(0),
+            Some((b, line)) if *line > 0 && breaks(&b.lines[line - 1]) => {
+                Some(b.lines[..*line].iter().filter(|l| breaks(l)).count())
+            }
+            Some(_) => None,
+        };
+        if let Some(part) = part.filter(|_| !whole.shaped.anchors.is_empty())
+            && !self.anchors(&whole, part, y, own_space(&f, space), item)
+        {
             return;
         }
-        let (para, first) = match self.s.cut.clone() {
+        // The first line of a paragraph can start lower than `y`, below something in its way.
+        let (para, first, origin) = match self.s.cut.clone() {
             Some((b, line)) if self.holes_near(y) || b.width != width => {
                 let from = b.lines[line].from;
-                (self.around(&whole, from, y, item), 0)
+                (self.around(&whole, from, y, item), 0, y)
             }
-            Some(cut) => cut,
-            None if self.holes_near(y) => (self.around(&whole, 0, y, item), 0),
-            None => (whole.clone(), 0),
+            Some((b, line)) => {
+                let top = b.lines[line].top;
+                (b, line, y - top)
+            }
+            None if self.holes_near(y) => (self.around(&whole, 0, y, item), 0, y),
+            None => (whole.clone(), 0, y),
         };
 
         let n = para.lines.len();
@@ -1002,20 +1056,19 @@ impl<'a> Flow<'a> {
             self.s.item += 1;
             return;
         }
-        // The first line of a paragraph can start lower than `y`, below something in its way.
-        let origin = if first == 0 { y } else { y - para.lines[first].top };
         let mut count = 0;
         let bottom = self.bottom();
         let mut forced = None;
         let mut notes: Vec<NoteRef> = Vec::new();
-        for l in first..n {
+        let split = self.s.split.filter(|(item, _)| starting && *item == self.s.item).map(|(_, lines)| lines);
+        for l in first..split.map_or(n, |s| s.min(n)) {
             let line = &para.lines[l];
             let mut need = origin + line.top + line.need;
             if l + 1 == n {
                 need += frame_space(f.borders.bottom);
             }
             let here = notes_on(&para, l..l + 1);
-            if need > bottom + 0.05 {
+            if need > bottom + LOST {
                 break;
             }
             if !here.is_empty() {
@@ -1029,14 +1082,14 @@ impl<'a> Flow<'a> {
             // Notes found so far take room from the lines after them.
             if !notes.is_empty() && l > first {
                 let need_notes = self.notes_height(&notes);
-                if need > self.s.page.body.bottom() - self.s.page.notes_height - need_notes + 0.05
+                if need > self.s.page.body.bottom() - self.s.page.notes_height - need_notes + LOST
                     && notes_on(&para, l..l + 1).is_empty()
                 {
                     break;
                 }
             }
             count += 1;
-            if matches!(line.force, Some(Force::Page | Force::Column)) {
+            if breaks(line) {
                 forced = line.force;
                 break;
             }
@@ -1055,10 +1108,19 @@ impl<'a> Flow<'a> {
                     count = 0;
                 }
             }
+            // FL-21: what an object leaves no room for goes on without it.
+            let covered = self.s.page.holes.len() > self.s.page.given
+                && origin + para.lines[first].top + LOST >= bottom
+                && para.lines[first].pieces.iter().any(|p| p.width > 0.0);
+            if count == 0 && empty && covered {
+                self.s.cut = Some((para, first));
+                self.next_column(Fresh::Overflow);
+                return;
+            }
             if count == 0 && empty {
                 // Not even on an empty page: take what fits and at least one line.
                 count = (first..n)
-                    .take_while(|l| origin + para.lines[*l].top + para.lines[*l].need <= bottom + 0.05)
+                    .take_while(|l| origin + para.lines[*l].top + para.lines[*l].need <= bottom + LOST)
                     .count()
                     .max(1);
             }
@@ -1077,7 +1139,7 @@ impl<'a> Flow<'a> {
             return;
         }
 
-        let part = ParaPart { para: para.clone(), y: origin, above: join.then_some(y - self.s.y), below: false };
+        let part = ParaPart { para: para.clone(), y: origin, space: own_space(&f, space), above: joint, below: false };
         let lines = first..first + count;
         let notes: Vec<NoteRef> = notes_on(&para, lines.clone());
         let end = lines.end == n;
@@ -1112,7 +1174,7 @@ impl<'a> Flow<'a> {
 
     fn next_joins(&mut self, f: &ParaFormat) -> bool {
         let Some(Item { block: Block::Para(p), .. }) = self.items.get(self.s.item + 1) else { return false };
-        framed(f) && joined(f, &self.scene.formats.para(&p.props, None))
+        Joint::of(f, &self.scene.formats.para(&p.props, None)).is_some()
     }
 
     /// PG-03 to PG-06: moves on when this paragraph has to stay with the next ones and they do not
@@ -1121,14 +1183,21 @@ impl<'a> Flow<'a> {
         if self.s.item < self.s.chained {
             return false;
         }
+        let paired = self.s.item < self.s.paired;
         let values = self.values();
         let (_, width) = self.column();
         let mut at = self.s.item;
         let mut height = 0.0;
         let mut prev = self.s.prev.clone();
         let mut first = true;
+        let (mut split, mut waits) = (None, false);
+        let room = self.bottom() - self.s.y;
         let end = self.sections[self.s.section].blocks.end;
         while let Some(next) = self.items.get(at).filter(|_| at < end).cloned() {
+            if at > self.s.item && self.waits == Some(at) {
+                waits = true;
+                break;
+            }
             let setting = Setting { grid: self.section().grid, ..self.setting(&next, &values) };
             match &next.block {
                 Block::Para(p) => {
@@ -1137,16 +1206,24 @@ impl<'a> Flow<'a> {
                     if (at > self.s.item && f.page_break_before) || frame_of(p).is_some() {
                         break;
                     }
-                    let space = if first { self.space_above(&f) } else { gap(prev.as_deref(), &f) };
-                    let breaks = b.lines.iter().any(|l| matches!(l.force, Some(Force::Page | Force::Column)));
+                    let above = if first { self.room_above(&f) } else { space_between(prev.as_deref(), &f) };
+                    let breaks = b.lines.iter().any(breaks);
                     if first && !f.keep_next {
                         return false;
                     }
                     first = false;
-                    height += space + frame_space(f.borders.top);
-                    if f.keep_next && !breaks {
+                    height += above.0;
+                    if f.keep_next && !breaks && !(paired && at > self.s.item) {
                         let notes = notes_on(&b, 0..b.lines.len());
-                        height += b.height + frame_space(f.borders.bottom) + self.notes_height(&notes);
+                        // PG-15: a paragraph can be split if its last lines stay with what follows.
+                        let least = if f.widow_control { 2 } else { 1 };
+                        let last = b.lines.len().saturating_sub(least);
+                        let fits = |l: &&Line| height + l.top + l.need <= room + LOST;
+                        let lines = b.lines[..last].iter().take_while(fits).count();
+                        if lines >= least && !f.keep_lines && notes.is_empty() {
+                            split = Some((at, lines));
+                        }
+                        height += b.height + self.notes_height(&notes);
                         prev = Some(f);
                         at += 1;
                         continue;
@@ -1166,7 +1243,7 @@ impl<'a> Flow<'a> {
                 }
                 Block::Group(g) => {
                     let t = self.e.table(g, width, &setting, false);
-                    height += prev.as_ref().map_or(0.0, |p| p.after);
+                    height += prev.as_ref().map_or(0.0, |p| p.after + frame_space(p.borders.bottom));
                     let rows = t.headers() + 1;
                     height += t
                         .rows
@@ -1179,12 +1256,21 @@ impl<'a> Flow<'a> {
             }
             break;
         }
-        self.s.chained = at.max(self.s.item + 1);
         self.seen = self.seen.max(at + 1);
-        let page = self.s.page.body.h;
-        if self.s.fresh == Fresh::No && self.s.y + height > self.bottom() + 0.05 {
-            // PG-05: a chain longer than a page starts on a new one, unless it is only one item.
-            if height <= page || at > self.s.item + 1 {
+        let full = height > room + LOST;
+        // PG-05: of a chain longer than a page, each only stays with the next one.
+        let long = height > self.s.page.body.h && !paired;
+        self.s.chained = if long || paired { self.s.item + 1 } else { at.max(self.s.item + 1) };
+        if long {
+            self.s.paired = at;
+        }
+        if (full || waits) && split.is_some() {
+            self.s.split = split;
+            return false;
+        }
+        if self.s.fresh == Fresh::No && (full || waits) {
+            // PG-05: it starts on a new page, unless it is only one item.
+            if waits || !long || at > self.s.item + 1 {
                 self.next_column(Fresh::Overflow);
                 return true;
             }
@@ -1194,18 +1280,28 @@ impl<'a> Flow<'a> {
 
     // --- Floating objects -----------------------------------------------------------------------
 
-    /// Places the objects anchored in a paragraph that starts at `y`. Returns false when the page
-    /// has to be started again because one of them changes the text above.
-    fn anchors(&mut self, p: &Arc<ParaBox>, y: f32) -> bool {
+    /// Places the objects anchored in a paragraph whose text starts at `y`, below so much `space` of its own. Returns
+    /// false when the page has to be started again because one of them changes the text above.
+    fn anchors(&mut self, p: &Arc<ParaBox>, part: usize, y: f32, space: f32, item: &Item) -> bool {
         let col = self.column();
         let sec = self.section().clone();
-        for (n, (at, d)) in p.shaped.anchors.iter().enumerate() {
+        // Those that hang from a line come last, because the others can move it.
+        let mut all: Vec<_> = p.shaped.anchors.iter().enumerate().collect();
+        all.sort_by_key(|(_, (_, d))| matches!(&d.place, Place::Anchor(a) if a.y.from == From::Line));
+        for (n, (at, d)) in all {
             let Place::Anchor(a) = &d.place else { continue };
+            if p.lines[..p.line_of(*at, false)].iter().filter(|l| breaks(l)).count() != part {
+                continue;
+            }
             let owner = (p.para.id, n);
-            let mut size = d.size;
-            relative_size(a, &mut size, &sec);
-            let line_y = || p.lines.get(p.line_of(*at, false)).map_or(0.0, |l| l.top);
-            let from = if a.y.from == From::Line { y + line_y() } else { y };
+            let values = self.values();
+            let size = self.size(d, a, &sec, &values);
+            let from = if a.y.from == From::Line {
+                let set = if self.holes_near(y) { self.around(p, 0, y, item) } else { p.clone() };
+                y + set.lines.get(set.line_of(*at, false)).map_or(0.0, |l| l.top)
+            } else {
+                y - space
+            };
             let mut rect = place(a, size, from, col, &sec);
             // Word keeps objects on the page.
             if matches!(a.y.from, From::Paragraph | From::Line) && a.wrap != Wrap::None {
@@ -1246,15 +1342,31 @@ impl<'a> Flow<'a> {
             && self.s.page.limit.is_none()
             && let Some((start, pages)) = self.page_start.clone().filter(|(s, _)| s.section == self.s.section)
         {
-            self.known.push(hole);
+            self.known.push((self.s.item, hole));
             self.retries += 1;
-            self.done.truncate(pages);
-            self.s = start;
-            self.s.page.holes.extend(self.known.iter().cloned());
+            self.again(start, pages);
             return false;
         }
         self.s.page.holes.push(hole);
         true
+    }
+
+    /// How large a floating object is.
+    fn size(&mut self, d: &Drawing, a: &Anchor, sec: &Section, values: &PageValues) -> (f32, f32) {
+        let body = sec.body();
+        let (mut w, mut h) = d.size;
+        if let Some((from, part)) = a.relative.0 {
+            w = part * if from == From::Page { sec.size.0 } else { body.w };
+        }
+        if let Some((from, part)) = a.relative.1 {
+            h = part * if from == From::Page { sec.size.1 } else { body.h };
+        }
+        if let Art::Shape(s) = &d.art
+            && let Some(t) = s.text.as_ref().filter(|t| t.full == Full::Grow)
+        {
+            (w, h) = self.e.text_in(t, (w, h), values).size;
+        }
+        (w, h)
     }
 
     fn draw(&mut self, art: &Art, rect: Rect, owner: (NodeId, u32), a: &Anchor) {
@@ -1275,25 +1387,27 @@ impl<'a> Flow<'a> {
                     self.art(a, r.moved(rect.x, rect.y), owner, anchored, out);
                 }
             }
-            _ => {
-                out.push(BODY.put(What::Art { rect, art: Arc::new(art.clone()), owner, anchored }));
-            }
+            Art::Shape(s) => self.shape(s, rect, owner, anchored, out),
+            _ => out.push(BODY.put(What::Art { rect, art: Arc::new(art.clone()), owner, anchored })),
         }
-        let Art::Shape(s) = art else { return };
-        let Some(t) = &s.text else { return };
-        self.e.label_aside(&t.blocks, &t.part);
-        let values = self.values();
-        let at = Setting {
-            part: &t.part,
-            cell: None,
-            own_mark: None,
-            values: &values,
-            ink: t.ink,
-            grid: None,
-            modern: true,
+    }
+
+    fn shape(&mut self, s: &Shape, mut rect: Rect, owner: (NodeId, u32), anchored: bool, out: &mut Vec<Placed>) {
+        let mut shape = s.clone();
+        if let Outline::Words(w) = &s.outline {
+            shape.outline = w.outline(&mut self.e.fonts);
+        }
+        let mut show = |rect| {
+            let art = Arc::new(Art::Shape(Box::new(shape.clone())));
+            out.push(BODY.put(What::Art { rect, art, owner, anchored }));
         };
-        let inner = (rect.w - t.inset.left - t.inset.right).max(1.0);
-        let stack = self.e.stack(&t.blocks, inner, &at);
+        let Some(t) = &s.text else { return show(rect) };
+        let values = self.values();
+        let Filled { stack, width, size } = self.e.text_in(t, (rect.w, rect.h), &values);
+        (rect.w, rect.h) = size;
+        show(rect);
+        let rect =
+            Rect::new(rect.x + t.area.x * rect.w, rect.y + t.area.y * rect.h, t.area.w * rect.w, t.area.h * rect.h);
         let room = rect.h - t.inset.top - t.inset.bottom;
         let dy = match t.valign {
             VAlign::Top => 0.0,
@@ -1301,7 +1415,18 @@ impl<'a> Flow<'a> {
             VAlign::Bottom => (room - stack.height).max(0.0),
         };
         let all = 0..stack.atoms.len();
-        self.stack_items(&stack, all, rect.x + t.inset.left, rect.y + t.inset.top + dy, Area::Shape.into(), out);
+        let (x, top) = (rect.x + t.inset.left, rect.y + t.inset.top);
+        let from = out.len();
+        self.stack_items(&stack, all, x, top + dy, Area::Shape.into(), out);
+        if t.full == Full::Cut {
+            for item in out.iter_mut().skip(from) {
+                // FL-17: letters may stand in the insets on the left and right, pictures may not.
+                let picture = matches!(item.what, What::Art { anchored: false, .. });
+                let more = if picture { 0.0 } else { t.inset.left };
+                let right = if picture { 0.0 } else { t.inset.right };
+                item.cut(Rect::new(x - more, top, width + more + right, room.max(0.0)));
+            }
+        }
     }
 
     fn float_table(&mut self, item: &Item, g: &Arc<write_doc::model::Group>) {
@@ -1310,35 +1435,15 @@ impl<'a> Flow<'a> {
         let at = self.setting(item, &values);
         let t = self.e.table(g, cw, &at, true);
         let sec = self.section().clone();
-        let f = t.format.float.clone().expect("checked by the caller");
         let (w, h) = (t.width(), t.height());
-        if h > self.s.page.body.h * 0.95 {
-            // Too long to float: goes into the text, where it can be split.
+        let split = self.s.row > 0 || self.s.cuts.is_some();
+        if split || h > self.s.page.body.h * 0.95 {
+            // Too long to float: goes into the text, where it can be split. What is left of it stays there.
             self.table(item, g);
             return;
         }
         let y0 = self.s.y + self.s.prev.as_ref().filter(|_| self.s.fresh == Fresh::No).map_or(0.0, |p| p.after);
-        let from = |a: &str, vertical: bool| match a {
-            "page" => From::Page,
-            "margin" => From::Margin,
-            _ if vertical => From::Paragraph,
-            _ => From::Column,
-        };
-        let how = |spec: &Option<String>, offset: f32| match spec.as_deref() {
-            Some("center") => How::Center,
-            Some("right" | "bottom" | "outside") => How::End,
-            Some(_) => How::Start,
-            None => How::Offset(offset),
-        };
-        let anchor = Anchor {
-            x: Along { from: from(&f.anchor_x, false), how: how(&f.align_x, f.x) },
-            y: Along { from: from(&f.anchor_y, true), how: how(&f.align_y, f.y) },
-            wrap: Wrap::Square(Side::Both),
-            gap: f.margins,
-            behind: false,
-            order: 0,
-            relative: (None, None),
-        };
+        let anchor = table_anchor(t.format.float.as_ref().expect("checked by the caller"));
         let rect = place(&anchor, (w, h), y0, (cx, cw), &sec);
         let owner = (g.id, 0);
         let known = self.s.page.holes.iter().any(|x| x.owner == owner);
@@ -1369,23 +1474,8 @@ impl<'a> Flow<'a> {
         let values = self.values();
         let (cx, cw) = self.column();
         let at = self.setting(item, &values);
-        let mut stack = self.e.stack(&blocks, frame.width.unwrap_or(cw).max(1.0), &at);
-        let width = frame.width.unwrap_or_else(|| {
-            let widest = |p: &Part| match p {
-                Part::Para(p) => p.para.lines.iter().flat_map(|l| &l.pieces).map(|p| p.x + p.width).fold(0.0, f32::max),
-                Part::Row { table, .. } => table.width(),
-            };
-            stack.parts.iter().map(widest).fold(1.0, f32::max)
-        });
-        if frame.width.is_none() {
-            stack = self.e.stack(&blocks, width + 0.1, &at);
-        }
+        let (stack, (width, height)) = self.framed(&blocks, frame, cw, &at);
         let sec = self.section().clone();
-        let height = match frame.height {
-            Some((h, true)) => h,
-            Some((h, false)) => stack.height.max(h),
-            None => stack.height,
-        };
         let above = self.s.prev.as_ref().filter(|_| self.s.fresh == Fresh::No).map_or(0.0, |p| p.after);
         let rect = if frame.drop {
             Rect::new(cx, self.s.y + above, width, height)
@@ -1413,6 +1503,27 @@ impl<'a> Flow<'a> {
         self.s.item = to;
     }
 
+    /// The text of a frame, and the size of the frame. Without a width of its own it is as wide as its text.
+    fn framed(&mut self, blocks: &[Block], frame: &Frame, room: f32, at: &Setting) -> (Stack, (f32, f32)) {
+        let mut stack = self.e.stack(blocks, frame.width.unwrap_or(room).max(1.0), at);
+        let width = frame.width.unwrap_or_else(|| {
+            let widest = |p: &Part| match p {
+                Part::Para(p) => p.para.lines.iter().flat_map(|l| &l.pieces).map(|p| p.x + p.width).fold(0.0, f32::max),
+                Part::Row { table, .. } => table.width(),
+            };
+            stack.parts.iter().map(widest).fold(1.0, f32::max)
+        });
+        if frame.width.is_none() {
+            stack = self.e.stack(blocks, width + 0.1, at);
+        }
+        let height = match frame.height {
+            Some((h, true)) => h,
+            Some((h, false)) => stack.height.max(h),
+            None => stack.height,
+        };
+        (stack, (width, height))
+    }
+
     // --- Tables ---------------------------------------------------------------------------------
 
     fn table(&mut self, item: &Item, g: &Arc<write_doc::model::Group>) {
@@ -1431,20 +1542,34 @@ impl<'a> Flow<'a> {
         let head: f32 = t.rows[..headers].iter().map(|r| r.height).sum();
         let mut rows: Vec<PlacedRow> = Vec::new();
         // Repeat the header rows on top of every page after the first (TL-18).
-        if !starting && headers > 0 && self.s.row >= headers && head < self.s.page.body.h * 0.7 {
+        let fits = |row: &crate::RowBox| head < self.s.page.body.h * 0.7 && head + row.asked <= self.s.page.body.h;
+        if !starting && headers > 0 && self.s.row >= headers && t.rows.get(self.s.row).is_some_and(fits) {
             rows = placed_rows(&t, 0..headers, y);
             y += head;
         }
         let repeated = rows.len();
         let mut r = self.s.row;
         let mut cuts = self.s.cuts.take();
-        let mut full = false;
+        let mut merged = std::mem::take(&mut self.s.merged);
+        merged.iter_mut().for_each(|m| m.at = repeated);
+        let (mut full, mut must) = (false, false);
         while r < n {
             let row = &t.rows[r];
-            let start = cuts.clone().unwrap_or_else(|| vec![0; row.cells.len()]);
-            let need = rest_height(row, &start);
+            let empty = rows.len() == repeated && self.s.fresh != Fresh::No;
+            let start = cuts.clone().unwrap_or_else(|| row.start());
+            if cuts.is_none() {
+                let cells = row.cells.iter().enumerate().filter(|(_, c)| c.rows > 1);
+                merged.extend(cells.map(|(cell, _)| Merged { row: r, cell, got: Cut::default(), at: rows.len() }));
+            }
+            // A merged cell that needs more than its rows have makes the last of them higher.
+            // The least height of a row that is higher than a page ends where the page does.
+            let space = self.bottom() - y;
+            let own = row.own_height(&start);
+            let own = if empty && row.text_height(&start) <= space { own.min(space.max(0.0)) } else { own };
+            let ending = merged.iter().filter(|m| m.end(&t) == r + 1 && !row.exact);
+            let need = ending.map(|m| m.bottom(&t, &rows, (r, y)) - y).fold(own, f32::max);
             let last = if r + 1 == n { t.bottom_line() } else { 0.0 };
-            let notes = row_notes(row, &start, None);
+            let notes = row.notes(&start, &row.end());
             // Rows that stay with the next one are looked at together (TL-19).
             let mut chain = need + last;
             if cuts.is_none() {
@@ -1462,10 +1587,9 @@ impl<'a> Flow<'a> {
                     }
                 }
             }
-            let empty = rows.len() == repeated && self.s.fresh != Fresh::No;
             let room = self.bottom() - self.notes_height(&notes);
-            if y + chain <= room + 0.05 || (empty && y + need + last <= room + 0.05) {
-                rows.push(PlacedRow { row: r, y, height: need, from: start, to: ends(row) });
+            if y + chain <= room + LOST || (empty && y + need + last <= room + LOST) {
+                rows.push(PlacedRow { row: r, y, height: need, from: start, to: row.end() });
                 self.add_notes(&notes, y + need);
                 y += need;
                 r += 1;
@@ -1474,25 +1598,58 @@ impl<'a> Flow<'a> {
             }
             full = true;
             // TL-15: part of the row stays here if every cell can leave enough lines.
-            let space = self.bottom() - y;
-            let may = !row.exact && !row.header && !row.cant_split;
-            let split = if may { split_row(row, &start, space, modern, empty) } else { None };
-            if let Some(to) = split {
-                let notes = row_notes(row, &start, Some(&to));
-                rows.push(PlacedRow { row: r, y, height: space, from: start, to: to.clone() });
-                self.add_notes(&notes, y + space);
-                y += space;
-                cuts = Some(to);
+            let split = if r < headers && !empty {
+                None
+            } else if empty && y + need + last <= self.bottom() + LOST {
+                // It is only the notes that there is no room for.
+                self.piece(row, &start, (y, need), modern, true)
+            } else if need > space && own <= space + LOST && (empty || !row.cant_split) && !row.exact {
+                // Only the merged cells go on.
+                must = empty && start == row.end();
+                Some((row.end(), space))
+            } else {
+                self.piece(row, &start, (y, space), modern, empty)
+            };
+            if let Some((to, height)) = split {
+                let notes = row.notes(&start, &to);
+                let done = to == row.end() && need <= height + LOST;
+                rows.push(PlacedRow { row: r, y, height, from: start, to: to.clone() });
+                self.add_notes(&notes, y + height);
+                y += height;
+                cuts = if done { None } else { Some(to) };
+                if done {
+                    r += 1;
+                    full = r < n;
+                }
             } else if empty {
-                // TL-17: higher than a page and not to be split. The end is cut off.
-                rows.push(PlacedRow { row: r, y, height: need.min(space.max(10.0)), from: start, to: ends(row) });
+                // Higher than a page and not to be split. The end is cut off.
+                let notes = row.notes(&start, &row.end());
+                rows.push(PlacedRow { row: r, y, height: need.min(space.max(10.0)), from: start, to: row.end() });
                 y += need.min(space.max(10.0));
+                self.add_notes(&notes, y);
                 r += 1;
                 cuts = None;
                 full = r < n;
             }
             break;
         }
+        // Those of a row that did not get here begin with it.
+        merged.retain(|m| m.row < r || cuts.is_some());
+        for m in &mut merged {
+            let c = &t.rows[m.row].cells[m.cell];
+            let Some(first) = rows.get_mut(m.at) else { continue };
+            let top = &t.rows[first.row];
+            let to = if m.end(&t) <= r {
+                c.stack.end()
+            } else {
+                c.stack.cut(&m.got, y - first.y - top.line - c.with_pads(0.0), modern, must)
+            };
+            if let Some(n) = top.cells.iter().position(|x| x.columns.start == c.columns.start) {
+                (first.from[n], first.to[n]) = (std::mem::replace(&mut m.got, to.clone()), to);
+            }
+        }
+        merged.retain(|m| m.end(&t) > r);
+        self.s.merged = merged;
         if rows.len() > repeated {
             self.table_items(&t, &rows, cx);
             self.s.fresh = Fresh::No;
@@ -1505,6 +1662,7 @@ impl<'a> Flow<'a> {
             self.s.y += t.bottom_line();
             self.s.low = self.s.low.max(self.s.y);
             (self.s.row, self.s.cuts) = (0, None);
+            self.s.merged.clear();
             self.s.item += 1;
             self.s.prev = None;
         } else if full {
@@ -1513,6 +1671,33 @@ impl<'a> Flow<'a> {
     }
 
     /// Everything that shows of some rows of a table, for a table whose space starts at `x`.
+    /// How much of a row goes on the page from `y` on, in so many points, and how high that is. There has to be room for
+    /// the notes that it refers to (FN-01), and if there is not, for the start of them (FN-03).
+    fn piece(
+        &mut self,
+        row: &crate::RowBox,
+        from: &[Cut],
+        (y, space): (f32, f32),
+        modern: bool,
+        must: bool,
+    ) -> Option<(Vec<Cut>, f32)> {
+        let mut room = space;
+        let mut whole = row.rest(from) <= space + LOST;
+        let mut to = if whole { row.end() } else { row.cut(from, room, modern, must)? };
+        for _ in 0..4 {
+            let notes = self.notes_height(&row.notes(from, &to));
+            if notes <= self.bottom() - y - room + LOST {
+                // All of a row that does not go here has another reason to go on the next page.
+                return (must || !whole).then_some((to, room));
+            }
+            let less = self.bottom() - y - notes;
+            let Some(cut) = row.cut(from, less, modern, false) else { break };
+            (to, room, whole) = (cut, less, false);
+        }
+        let notes = row.notes(from, &to);
+        (must || !whole && self.notes_fit(&notes, y + room)).then_some((to, room))
+    }
+
     fn table_items(&mut self, t: &Arc<TableBox>, rows: &[PlacedRow], x: f32) {
         let mut out = Vec::new();
         self.rows_out(t, rows, x, BODY, &mut out);
@@ -1541,7 +1726,6 @@ impl<'a> Flow<'a> {
                 // A merged cell that began on an earlier page goes on here.
                 let start = t.merge_start(p.row, c.columns.start);
                 let own = t.cell_at(start, c.columns.start).unwrap_or(c);
-                let own_from = if start == p.row { p.from[n] } else { 0 };
                 let reach = start + own.rows;
                 let height: f32 =
                     rows[i..].iter().take_while(|q| q.row < reach && q.row >= p.row).map(|q| q.height).sum();
@@ -1551,20 +1735,24 @@ impl<'a> Flow<'a> {
                 }
                 let cell = t.rows[start].cells.iter().position(|c| c.id == own.id).unwrap_or(n);
                 out.push(home.put(What::Cell(CellAt { of: t.clone(), row: start, cell, rect })));
-                if start != p.row {
-                    continue;
-                }
-                let to = p.to[n];
-                let line = if own_from == 0 { row.line } else { 0.0 };
-                let content = own.stack.span(own_from, to);
-                let room = height - line - own.pad.top - own.pad.bottom;
+                let (from, to) = (&p.from[n], &p.to[n]);
+                let room = height - row.line - own.pad.top - own.pad.bottom;
+                // What is cut in the middle of a table fills the page.
+                let content = if to.inside.is_empty() { own.stack.height_between(from, to.atom) } else { room };
                 let dy = match own.valign {
                     VAlign::Top => 0.0,
                     VAlign::Center => (room - content).max(0.0) / 2.0,
                     VAlign::Bottom => (room - content).max(0.0),
                 };
-                let (ix, iy) = (left + own.pad.left, p.y + line + own.pad.top + dy);
-                self.stack_items(&own.stack, own_from..to, ix, iy, Home { cell: own.id, ..home }, &mut text);
+                let (ix, iy) = (left + own.pad.left, p.y + row.line + own.pad.top);
+                let home = Home { cell: own.id, ..home };
+                let begun = text.len();
+                self.stack_piece(&own.stack, (from, to), ix, (iy + dy, iy + room), home, &mut text);
+                // TL-14: a row of a fixed height does not show what is higher than that.
+                let last = rows[i..].iter().take_while(|q| q.row < reach && q.row >= p.row).last();
+                if content > room + LOST && last.is_some_and(|q| t.rows[q.row].exact) {
+                    text[begun..].iter_mut().for_each(|item| item.cut(rect));
+                }
             }
         }
         out.extend(text);
@@ -1598,7 +1786,7 @@ impl<'a> Flow<'a> {
                     continue;
                 }
                 let border = stronger(up.and_then(|c| c.borders.bottom), down.and_then(|c| c.borders.top));
-                let half = border.map_or(0.0, |b| b.width / 2.0);
+                let half = border.map_or(0.0, |b| b.thickness() / 2.0);
                 let (a, z) = (edge(c), edge(c + 1));
                 rule((a.min(z), y + half), (a.max(z), y + half), border);
             }
@@ -1622,16 +1810,35 @@ impl<'a> Flow<'a> {
 
     /// Atoms of a stack, with the first of them at `y`.
     fn stack_items(&mut self, s: &Stack, atoms: Range<usize>, x: f32, y: f32, home: Home, out: &mut Vec<Placed>) {
-        if atoms.is_empty() {
-            return;
-        }
-        let origin = if atoms.start == 0 { 0.0 } else { s.atoms[atoms.start].top };
-        let dy = y - origin;
-        let mut i = atoms.start;
-        while i < atoms.end {
+        let (from, to) = (Cut::at(atoms.start), Cut::at(atoms.end));
+        self.stack_piece(s, (&from, &to), x, (y, f32::MAX), home, out);
+    }
+
+    /// What is between two cuts of a stack, from `top` on. When there is a table in the second cut, it goes on as
+    /// far as `bottom`.
+    fn stack_piece(
+        &mut self,
+        s: &Stack,
+        (from, to): (&Cut, &Cut),
+        x: f32,
+        (top, bottom): (f32, f32),
+        home: Home,
+        out: &mut Vec<Placed>,
+    ) {
+        let dy = top - s.origin(from);
+        let row = |atom: usize, t: &TableBox, row: usize, y: f32| {
+            let b = &t.rows[row];
+            let begun = atom == from.atom && !from.inside.is_empty();
+            let (y, start) = if begun { (top, from.inside.clone()) } else { (y + dy, b.start()) };
+            let (height, end) =
+                if atom == to.atom { (bottom - y, to.inside.clone()) } else { (b.rest(&start), b.end()) };
+            PlacedRow { row, y, height, from: start, to: end }
+        };
+        let (mut i, end) = (from.atom, to.end());
+        while i < end {
             let a = &s.atoms[i];
             let mut e = i + 1;
-            while e < atoms.end && s.atoms[e].part == a.part {
+            while e < end && s.atoms[e].part == a.part {
                 e += 1;
             }
             match &s.parts[a.part] {
@@ -1643,14 +1850,14 @@ impl<'a> Flow<'a> {
                     }
                     self.para_items(p, lines, x, dy, home, out);
                 }
-                Part::Row { table, row, y } => {
+                Part::Row { table, row: n, y } => {
                     // Rows of one table that follow each other are drawn together.
-                    let mut rows = placed_rows(table, *row..*row + 1, y + dy);
-                    while e < atoms.end
-                        && let Part::Row { table: t, row, y } = &s.parts[s.atoms[e].part]
+                    let mut rows = vec![row(i, table, *n, *y)];
+                    while e < end
+                        && let Part::Row { table: t, row: n, y } = &s.parts[s.atoms[e].part]
                         && Arc::ptr_eq(t, table)
                     {
-                        rows.extend(placed_rows(t, *row..*row + 1, y + dy));
+                        rows.push(row(e, t, *n, *y));
                         e += 1;
                     }
                     let table = table.clone();
@@ -1663,12 +1870,10 @@ impl<'a> Flow<'a> {
 
     /// Floating objects inside cells, headers and text boxes. Text there does not go around them.
     fn stack_anchors(&mut self, p: &ParaPart, x: f32, dy: f32, home: Home, out: &mut Vec<Placed>) {
-        let sec = self.section().clone();
+        let (sec, values) = (self.section().clone(), self.values());
         for (at, d) in p.para.shaped.anchors.clone() {
             let Place::Anchor(a) = &d.place else { continue };
-            let mut size = d.size;
-            relative_size(a, &mut size, &sec);
-            let rect = place(a, size, p.y + dy, (x, p.para.width), &sec);
+            let rect = self.hung(p, (at, &d, a), (x, dy), &sec, &values);
             let mut items = Vec::new();
             self.art(&d.art, rect, (p.para.para.id, at), true, &mut items);
             if home.area == Area::Body {
@@ -1684,6 +1889,24 @@ impl<'a> Flow<'a> {
                 }
             }
         }
+    }
+
+    /// Where an object is that hangs from a paragraph in a stack, which has its corner at `corner`.
+    fn hung(
+        &mut self,
+        p: &ParaPart,
+        (at, d, a): (u32, &Drawing, &Anchor),
+        corner: (f32, f32),
+        sec: &Section,
+        values: &PageValues,
+    ) -> Rect {
+        let from = if a.y.from == From::Line {
+            p.para.lines.get(p.para.line_of(at, false)).map_or(0.0, |l| l.top)
+        } else {
+            -p.space
+        };
+        let size = self.size(d, a, sec, values);
+        place(a, size, p.y + corner.1 + from, (corner.0, p.para.width), sec)
     }
 
     fn emit(&mut self, p: &ParaPart, lines: Range<usize>, x: f32, dy: f32) {
@@ -1705,18 +1928,22 @@ impl<'a> Flow<'a> {
         if framed || f.shade.is_some() {
             let (lead, trail) = (f.left + f.first.min(0.0), f.right);
             let (l, r) = if f.bidi { (trail, lead) } else { (lead, trail) };
-            let side = |b: Option<Border>| b.map_or(0.0, |b| b.space + b.width / 2.0);
+            let side = |b: Option<Border>| b.map_or(0.0, |b| b.space + b.thickness() / 2.0);
             let (left, right) = (x + l - side(e.left), x + b.width - r + side(e.right));
-            // Frames that run on have no line between the paragraphs.
-            let up = match p.above {
-                Some(gap) if starts => top - gap,
-                _ => top - if starts { side(e.top) } else { 0.0 },
-            };
+            // A frame that goes on from the paragraph above has its line between them, if any.
+            let joint = p.above.filter(|_| starts);
+            let up = top - joint.map_or(if starts { side(e.top) } else { 0.0 }, |j| j.under);
             let down = if ends && !p.below { bottom + side(e.bottom) } else { bottom };
-            if let Some(color) = f.shade {
-                let rect = Rect::new(left, up, right - left, down - up);
-                out.push(home.put(What::Fill { rect, color }));
+            let mut fill = |color: Option<Rgb>, up: f32, down: f32| {
+                if let Some(color) = color.filter(|_| down > up) {
+                    let rect = Rect::new(left, up, right - left, down - up);
+                    out.push(home.put(What::Fill { rect, color }));
+                }
+            };
+            if let Some(j) = joint {
+                fill(j.shade, top - j.height(), top - j.height() + j.over);
             }
+            fill(f.shade, up, down);
             let mut rule = |from, to, border: Option<Border>| {
                 if let Some(border) = border {
                     out.push(home.put(What::Rule { from, to, border }));
@@ -1725,10 +1952,11 @@ impl<'a> Flow<'a> {
             if starts && p.above.is_none() {
                 rule((left, up), (right, up), e.top);
             }
-            if let (true, Some(gap), Some(_)) = (starts, p.above, f.between) {
-                let mid = top - gap / 2.0;
-                rule((left, mid), (right, mid), f.between);
+            if let Some(Joint { line: Some(line), .. }) = joint {
+                let mid = up - line.thickness() / 2.0;
+                rule((left, mid), (right, mid), Some(line));
             }
+            let up = top - joint.map_or(top - up, |j| j.height());
             if ends && !p.below {
                 rule((left, down), (right, down), e.bottom);
             }
@@ -1749,7 +1977,18 @@ impl<'a> Flow<'a> {
                         && let Object::Drawing(d) = &b.shaped.objects[usize::from(o)]
                     {
                         let raise = b.shaped.looks[usize::from(c.look)].format.raise;
-                        let rect = Rect::new(x + at, y + line.top + line.base - d.size.1 - raise, d.size.0, d.size.1);
+                        // A line across the text takes a part of its width, wherever the text would begin.
+                        let (at, w) = d.across.map_or((at, d.size.0), |(part, how)| {
+                            let w = b.width * part;
+                            let free = b.width - w;
+                            let shift = match how {
+                                How::Center => free / 2.0,
+                                How::End => free,
+                                _ => 0.0,
+                            };
+                            (shift, w)
+                        });
+                        let rect = Rect::new(x + at, y + line.top + line.base - d.size.1 - raise, w, d.size.1);
                         let mut items = Vec::new();
                         self.art(&d.art, rect, (b.para.id, c.at), false, &mut items);
                         items.iter_mut().filter(|i| i.area == Area::Body).for_each(|i| i.area = home.area);
@@ -1791,19 +2030,30 @@ impl<'a> Flow<'a> {
         self.s.section = d.section;
         self.s.page.number = d.number;
         let values = self.values();
-        let body = sec.body();
+        let mut page = Page {
+            size: sec.size,
+            section: d.section,
+            number: d.number,
+            label: number(d.number, &sec.number_format),
+            body: d.body,
+            items: vec![],
+            zones: d.zones.clone(),
+            which,
+        };
+        if d.empty {
+            return page;
+        }
         // Behind the text of the page come the headers, and before that what is in them.
         let mut below: Vec<Placed> = Vec::new();
         if let Some(part) = sec.headers.get(&which)
-            && let Some(h) = self.margin_stack(part, &sec, &values)
+            && let Some(h) = self.header(part, &sec, &values)
         {
-            self.stack_items(&h, 0..h.atoms.len(), body.x, sec.header, Area::Header.into(), &mut below);
+            self.margin_out(&h, Area::Header, &sec, &mut below);
         }
         if let Some(part) = sec.footers.get(&which)
-            && let Some(f) = self.margin_stack(part, &sec, &values)
+            && let Some(f) = self.footer(part, &sec, &values)
         {
-            let y = sec.size.1 - sec.footer - f.height;
-            self.stack_items(&f, 0..f.atoms.len(), body.x, y, Area::Footer.into(), &mut below);
+            self.margin_out(&f, Area::Footer, &sec, &mut below);
         }
         let mut items = below;
         page_frame(&sec, &d.body, &mut items);
@@ -1814,7 +2064,7 @@ impl<'a> Flow<'a> {
         };
         items.extend(layer(&d.back));
         items.extend(d.main.iter().cloned());
-        let mut y = d.body.bottom() - d.notes_height;
+        let (body, mut y) = (sec.body(), d.body.bottom() - d.notes_height);
         if !d.notes.is_empty() {
             let h = SEPARATOR;
             self.separator(d.continued, body.x, y, body.w, &values, &mut items);
@@ -1825,19 +2075,11 @@ impl<'a> Flow<'a> {
             y += n.span(r.start, r.end);
         }
         // Shapes inside cells of headers and notes end up in the layers of the scratch page.
-        let page = &mut self.s.page;
-        items.extend(page.back.drain(..).chain(page.front.drain(..)).map(|(_, p)| p));
+        let scratch = &mut self.s.page;
+        items.extend(scratch.back.drain(..).chain(scratch.front.drain(..)).map(|(_, p)| p));
         items.extend(layer(&d.front));
-        Page {
-            size: sec.size,
-            section: d.section,
-            number: d.number,
-            label: number(d.number, &sec.number_format),
-            body: d.body,
-            items,
-            zones: d.zones.clone(),
-            which,
-        }
+        page.items = items;
+        page
     }
 
     fn separator(&mut self, continued: bool, x: f32, y: f32, w: f32, values: &PageValues, out: &mut Vec<Placed>) {
@@ -1877,7 +2119,32 @@ impl std::convert::From<Area> for Home {
 
 impl Home {
     fn put(self, what: What) -> Placed {
-        Placed { area: self.area, cell: self.cell, what }
+        Placed { area: self.area, cell: self.cell, clip: None, what }
+    }
+}
+
+/// A cell that covers several rows, as far as it is on the pages before.
+#[derive(Clone, Debug, PartialEq)]
+struct Merged {
+    /// The row that it begins in, and which of its cells it is.
+    row: usize,
+    cell: usize,
+    got: Cut,
+    /// The first of the rows on this page that it covers.
+    at: usize,
+}
+
+impl Merged {
+    /// The row after the last one that it covers.
+    fn end(&self, t: &TableBox) -> usize {
+        self.row + t.rows[self.row].cells[self.cell].rows
+    }
+
+    /// Where it would end when all that is left of it stays on this page. `next` is the row that comes after `rows`.
+    fn bottom(&self, t: &TableBox, rows: &[PlacedRow], next: (usize, f32)) -> f32 {
+        let c = &t.rows[self.row].cells[self.cell];
+        let (first, y) = rows.get(self.at).map_or(next, |p| (p.row, p.y));
+        y + t.rows[first].line + c.with_pads(c.stack.rest(&self.got))
     }
 }
 
@@ -1885,68 +2152,19 @@ struct PlacedRow {
     row: usize,
     y: f32,
     height: f32,
-    /// First atom of each cell that is here, and the first that is not any more.
-    from: Vec<usize>,
-    to: Vec<usize>,
+    /// What is here of each cell.
+    from: Vec<Cut>,
+    to: Vec<Cut>,
 }
 
 fn placed_rows(t: &TableBox, rows: Range<usize>, mut y: f32) -> Vec<PlacedRow> {
     rows.map(|r| {
         let row = &t.rows[r];
-        let p = PlacedRow { row: r, y, height: row.height, from: vec![0; row.cells.len()], to: ends(row) };
+        let p = PlacedRow { row: r, y, height: row.height, from: row.start(), to: row.end() };
         y += row.height;
         p
     })
     .collect()
-}
-
-fn ends(row: &crate::table::RowBox) -> Vec<usize> {
-    row.cells.iter().map(|c| c.stack.atoms.len()).collect()
-}
-
-/// Height of what is left of a row.
-fn rest_height(row: &crate::table::RowBox, from: &[usize]) -> f32 {
-    if from.iter().all(|f| *f == 0) {
-        return row.height;
-    }
-    row.cells
-        .iter()
-        .zip(from)
-        .filter(|(c, _)| c.rows == 1)
-        .map(|(c, f)| c.pad.top + c.stack.span(*f, c.stack.atoms.len()) + c.pad.bottom)
-        .fold(0.0, f32::max)
-}
-
-fn row_notes(row: &crate::table::RowBox, from: &[usize], to: Option<&[usize]>) -> Vec<NoteRef> {
-    let mut out = Vec::new();
-    for (n, c) in row.cells.iter().enumerate() {
-        let end = to.map_or(c.stack.atoms.len(), |t| t[n]);
-        for a in &c.stack.atoms[from[n].min(end)..end] {
-            out.extend(a.notes.iter().cloned());
-        }
-    }
-    out
-}
-
-/// Finds how much of each cell fits into `space`. `None` when the row should move as a whole.
-fn split_row(row: &crate::table::RowBox, from: &[usize], space: f32, modern: bool, must: bool) -> Option<Vec<usize>> {
-    let mut to = Vec::with_capacity(from.len());
-    let mut moved = false;
-    for (c, f) in row.cells.iter().zip(from) {
-        let line = if *f == 0 { row.line } else { 0.0 };
-        let room = space - line - c.pad.top - c.pad.bottom;
-        let end = c.stack.fit(*f, room);
-        let left = c.stack.atoms.len() - f;
-        // One line alone may only stay behind in older files, or when there is no other way.
-        let least = if modern { 2 } else { 1 }.min(left);
-        if left > 0 && end - f < least && !must {
-            return None;
-        }
-        moved |= end > *f;
-        to.push(end);
-    }
-    let rest = row.cells.iter().zip(&to).any(|(c, t)| *t < c.stack.atoms.len());
-    (moved && rest).then_some(to)
 }
 
 /// Free stretches for a line at `top` below `y0`, and the top where there are any.
@@ -2002,14 +2220,9 @@ fn with_gap(r: Rect, g: &Edges<f32>) -> Rect {
     Rect::new(r.x - g.left, r.y - g.top, r.w + g.left + g.right, r.h + g.top + g.bottom)
 }
 
-fn relative_size(a: &Anchor, size: &mut (f32, f32), sec: &Section) {
-    let body = sec.body();
-    if let Some((from, part)) = a.relative.0 {
-        size.0 = part * if from == From::Page { sec.size.0 } else { body.w };
-    }
-    if let Some((from, part)) = a.relative.1 {
-        size.1 = part * if from == From::Page { sec.size.1 } else { body.h };
-    }
+/// Whether what comes after a line is on another page or in another column.
+fn breaks(l: &Line) -> bool {
+    matches!(l.force, Some(Force::Page | Force::Column))
 }
 
 /// Where a floating object goes. `y` is the top of its paragraph and `col` the column.
@@ -2081,8 +2294,33 @@ struct Frame {
     anchor: Anchor,
 }
 
+/// Where a floating table goes.
+fn table_anchor(f: &TableFloat) -> Anchor {
+    let from = |a: &str, vertical: bool| match a {
+        "page" => From::Page,
+        "margin" => From::Margin,
+        _ if vertical => From::Paragraph,
+        _ => From::Column,
+    };
+    let how = |spec: &Option<String>, offset: f32| match spec.as_deref() {
+        Some("center") => How::Center,
+        Some("right" | "bottom" | "outside") => How::End,
+        Some(_) => How::Start,
+        None => How::Offset(offset),
+    };
+    Anchor {
+        x: Along { from: from(&f.anchor_x, false), how: how(&f.align_x, f.x) },
+        y: Along { from: from(&f.anchor_y, true), how: how(&f.align_y, f.y) },
+        wrap: Wrap::Square(Side::Both),
+        gap: f.margins,
+        behind: false,
+        order: 0,
+        relative: (None, None),
+    }
+}
+
 fn frame_of(p: &Para) -> Option<Frame> {
-    let e = p.props.el("framePr")?;
+    let e = p.props.el("framePr").filter(|e| e.attr("w:yAlign") != Some("inline"))?;
     let tw = |a: &str| e.attr(a).and_then(write_doc::format::twips);
     let from = |a: Option<&str>, vertical: bool| match a {
         Some("page") => From::Page,

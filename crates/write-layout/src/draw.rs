@@ -5,7 +5,7 @@
 use crate::{
     fonts::Face,
     line::ParaBox,
-    object::{Art, Image, Outline, Rect, Shape},
+    object::{Art, Fill, Image, Line, Outline, Rect, Shape, Step, TipKind},
     page::{CellAt, Layout, Placed, What},
     shape::{Cluster, Kind, Look, Object},
 };
@@ -23,13 +23,16 @@ pub trait Canvas {
     fn shows(&self, _: Rect) -> bool {
         true
     }
+    /// Draws something of which only what is inside of an area shows.
+    fn within(&mut self, area: Rect, what: Inside);
     fn fill(&mut self, area: Rect, color: Rgb);
     /// A line across or down, centred between two points. Its colour is settled already.
     fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, color: Rgb);
     /// The letters of one line.
     fn letters(&mut self, para: &ParaBox, letters: &[Letter]);
-    /// A picture, and whether it could be drawn.
+    /// A picture, cut out along its outline, and whether it could be drawn. Its line is drawn by itself.
     fn image(&mut self, area: Rect, image: &Image) -> bool;
+    /// A shape with one path. Its fill is a colour or a blend.
     fn shape(&mut self, area: Rect, shape: &Shape);
     /// Holds the place of something that cannot be drawn, by name.
     fn missing(&mut self, area: Rect, name: &str);
@@ -67,6 +70,19 @@ impl Letter<'_> {
     }
 }
 
+/// Something on a page that only shows in part.
+pub struct Inside<'a> {
+    faces: &'a [Arc<Face>],
+    item: &'a Placed,
+    fills: &'a mut Vec<(Rect, Rgb)>,
+}
+
+impl Inside<'_> {
+    pub fn draw(self, on: &mut impl Canvas) {
+        item(self.faces, self.item, self.fills, on);
+    }
+}
+
 /// Draws a page.
 pub fn page(layout: &Layout, page: usize, on: &mut impl Canvas) {
     // Coloured areas so far, to choose between black and white for text without a colour.
@@ -75,33 +91,46 @@ pub fn page(layout: &Layout, page: usize, on: &mut impl Canvas) {
         if !on.begins(item) {
             continue;
         }
-        match &item.what {
-            What::Fill { rect, color } => {
-                on.fill(*rect, *color);
-                fills.push((*rect, *color));
+        match item.clip {
+            Some(area) if area.w > 0.0 && area.h > 0.0 => {
+                on.within(area, Inside { faces: &layout.faces, item, fills: &mut fills });
             }
-            What::Cell(c) => on.cell(c, ground(&fills, c.rect.x + 1.0, c.rect.y + 1.0)),
-            What::Rule { from, to, border } => {
-                on.rule(*from, *to, border, ink(border.color, ground(&fills, from.0, from.1)));
+            Some(_) => {}
+            None => self::item(&layout.faces, item, &mut fills, on),
+        }
+    }
+}
+
+fn item(faces: &[Arc<Face>], item: &Placed, fills: &mut Vec<(Rect, Rgb)>, on: &mut impl Canvas) {
+    match &item.what {
+        What::Fill { rect, color } => {
+            on.fill(*rect, *color);
+            fills.push((*rect, *color));
+        }
+        What::Cell(c) => on.cell(c, ground(fills, c.rect.x + 1.0, c.rect.y + 1.0)),
+        What::Rule { from, to, border } => {
+            on.rule(*from, *to, border, ink(border.color, ground(fills, from.0, from.1)));
+        }
+        What::Art { rect, art: a, .. } => {
+            if let Art::Shape(s) = &**a
+                && let Some(c) = s.fill.as_ref().and_then(Fill::ground)
+            {
+                fills.push((*rect, c));
             }
-            What::Art { rect, art: a, .. } => {
-                if let Art::Shape(s) = &**a
-                    && let Some((c, alpha)) = s.fill
-                    && alpha > 0.5
-                {
-                    fills.push((*rect, c));
+            art(*rect, a, on);
+        }
+        What::Text { para, lines, x, y } => {
+            for n in lines.clone() {
+                let l = &para.lines[n];
+                let top = y + l.top;
+                if item.clip.is_some_and(|c| top >= c.bottom() || top + l.height <= c.y) {
+                    continue;
                 }
-                art(*rect, a, on);
-            }
-            What::Text { para, lines, x, y } => {
-                for n in lines.clone() {
-                    let l = &para.lines[n];
-                    // Letters can stand out of their line, for example in tight line spacing.
-                    let area = Rect::new(*x - 36.0, y + l.top - l.height, para.width + 72.0, l.height * 3.0);
-                    if on.shows(area) {
-                        let ground = ground(&fills, x + 1.0, y + l.top + l.height / 2.0);
-                        line(&layout.faces, para, n, (*x, y + l.top), ground, on);
-                    }
+                // Letters can stand out of their line, for example in tight line spacing.
+                let area = Rect::new(*x - 36.0, top - l.height, para.width + 72.0, l.height * 3.0);
+                if on.shows(area) {
+                    let ground = ground(fills, x + 1.0, top + l.height / 2.0);
+                    line(faces, para, n, (*x, top), ground, on);
                 }
             }
         }
@@ -117,21 +146,137 @@ pub fn art(area: Rect, art: &Art, on: &mut impl Canvas) {
             if !on.shows(Rect::new(x - w / 2.0, y - h / 2.0, w, h)) {
                 return;
             }
-            if !on.image(area, i) {
-                let kind = i.part.rsplit('.').next().unwrap_or("").to_uppercase();
-                on.missing(area, &format!("{kind} picture"));
-            }
+            picture(area, i, on);
             if i.line.is_some() {
-                on.shape(area, &Shape { outline: Outline::Rect, fill: None, line: i.line, turn: i.turn, text: None });
+                let edge = Shape { outline: i.outline.clone(), fill: None, line: i.line, turn: i.turn, text: None };
+                shape(area, &edge, on);
             }
         }
         Art::Shape(s) => {
-            if s.turn != 0.0 || on.shows(Rect::new(area.x - 4.0, area.y - 4.0, area.w + 8.0, area.h + 8.0)) {
-                on.shape(area, s);
+            // Callouts and arrow heads stand out of their shape.
+            let more = 8.0 + area.w.max(area.h) * if matches!(s.outline, Outline::Free(_)) { 1.0 } else { 0.0 };
+            let near = Rect::new(area.x - more, area.y - more, area.w + 2.0 * more, area.h + 2.0 * more);
+            if s.turn != 0.0 || on.shows(near) {
+                shape(area, s, on);
             }
         }
         Art::Group(all) => all.iter().for_each(|(place, a)| self::art(place.moved(area.x, area.y), a, on)),
         Art::Missing(name) => on.missing(area, name),
+    }
+}
+
+fn picture(area: Rect, i: &Image, on: &mut impl Canvas) {
+    if !on.image(area, i) {
+        let kind = i.part.rsplit('.').next().unwrap_or("").to_uppercase();
+        on.missing(area, &format!("{kind} picture"));
+    }
+}
+
+/// Draws a shape one path after the other, so that a [`Canvas`] only gets those with one path.
+fn shape(area: Rect, s: &Shape, on: &mut impl Canvas) {
+    let Outline::Free(paths) = &s.outline else {
+        if let Some(Fill::Picture(i)) = &s.fill {
+            picture(area, &Image { outline: s.outline.clone(), turn: s.turn, ..i.clone() }, on);
+            on.shape(area, &Shape { fill: None, ..s.clone() });
+        } else {
+            on.shape(area, s);
+        }
+        return;
+    };
+    if let Some(Fill::Picture(i)) = &s.fill {
+        let filled = paths.iter().filter(|c| c.shade.is_some()).cloned().collect();
+        picture(area, &Image { outline: Outline::Free(filled), turn: s.turn, ..i.clone() }, on);
+    }
+    for c in paths.iter() {
+        let fill = s.fill.as_ref().filter(|f| !matches!(f, Fill::Picture(_))).zip(c.shade);
+        let fill = fill.map(|(f, by)| if by == 0.0 { f.clone() } else { f.shaded(by) });
+        let mut line = s.line.filter(|_| c.lined);
+        let mut path = c.clone();
+        let mut heads = Vec::new();
+        if let Some(l) = &mut line
+            && l.tips != (None, None)
+            && !c.steps.contains(&Step::Close)
+        {
+            heads = tips(&mut path.steps, area, s.turn, l);
+        }
+        on.shape(area, &Shape { outline: Outline::Free([path].into()), fill, line, turn: s.turn, text: None });
+        for (area, head) in heads {
+            on.shape(area, &head);
+        }
+    }
+}
+
+/// The heads of an arrow, each with its own area. The line gets shorter, so that it does not stand out of them.
+fn tips(steps: &mut [Step], area: Rect, turn: f32, line: &Line) -> Vec<(Rect, Shape)> {
+    let mut out = Vec::new();
+    // Heads stay large enough to be seen on thin lines.
+    let unit = line.width.max(2.0);
+    let on_page = |(x, y): (f32, f32)| (area.x + x * area.w, area.y + y * area.h);
+    for (tip, first) in [(line.tips.0, true), (line.tips.1, false)] {
+        let Some(t) = tip else { continue };
+        let Some((end, before)) = ends(steps, first) else { continue };
+        let (p, q) = (on_page(end), on_page(before));
+        let (dx, dy) = (p.0 - q.0, p.1 - q.1);
+        let far = dx.hypot(dy);
+        if far < 0.01 {
+            continue;
+        }
+        let (dx, dy) = (dx / far, dy / far);
+        let (long, half) = (t.length * unit, t.width * unit / 2.0);
+        // `along` is the way back from the tip.
+        let at = |along: f32, aside: f32| (p.0 - dx * along - dy * aside, p.1 - dy * along + dx * aside);
+        let (points, back) = match t.kind {
+            TipKind::Triangle => (vec![at(0.0, 0.0), at(long, half), at(long, -half)], long * 0.9),
+            TipKind::Stealth => (vec![at(0.0, 0.0), at(long, half), at(long * 0.65, 0.0), at(long, -half)], long * 0.6),
+            TipKind::Open => (vec![at(long, half), at(0.0, 0.0), at(long, -half)], line.width * 0.5),
+            TipKind::Diamond => (vec![at(-long / 2.0, 0.0), at(0.0, half), at(long / 2.0, 0.0), at(0.0, -half)], 0.0),
+            TipKind::Oval => {
+                let angle = |i: u16| f32::from(i).to_radians().sin_cos();
+                ((0..360).step_by(15).map(|i| at(long / 2.0 * angle(i).1, half * angle(i).0)).collect(), 0.0)
+            }
+        };
+        let points: Vec<(f32, f32)> = points.into_iter().map(|(x, y)| area.turned(turn, x, y)).collect();
+        // Any area will do that has a size.
+        let own = Rect::new(points[0].0, points[0].1, 100.0, 100.0);
+        let parts: Vec<_> = points.iter().map(|(x, y)| ((x - own.x) / own.w, (y - own.y) / own.h)).collect();
+        let open = t.kind == TipKind::Open;
+        let plain = Line { tips: (None, None), style: LineStyle::Single, ..*line };
+        let head = Shape {
+            outline: Outline::corners(&parts, !open),
+            fill: (!open).then_some(Fill::Plain(line.color, line.alpha)),
+            line: open.then_some(plain),
+            turn: 0.0,
+            text: None,
+        };
+        out.push((own, head));
+        let part = |v: f32, of: f32| if of > 0.01 { v / of } else { 0.0 };
+        let back = back.min(far);
+        shorten(steps, first, (part(-dx * back, area.w), part(-dy * back, area.h)));
+    }
+    out
+}
+
+/// Where a way begins or ends, and the last point before that.
+fn ends(steps: &[Step], first: bool) -> Option<((f32, f32), (f32, f32))> {
+    let after = |s: &Step| match *s {
+        Step::Quad(a, b, ..) | Step::Cubic(a, b, ..) => Some((a, b)),
+        _ => s.end(),
+    };
+    let before = |s: &Step| match *s {
+        Step::Quad(a, b, ..) | Step::Cubic(_, _, a, b, ..) => Some((a, b)),
+        _ => None,
+    };
+    match steps {
+        [start, next, ..] if first => Some((start.end()?, after(next)?)),
+        [.., last, end] if !first => Some((end.end()?, before(end).or_else(|| last.end())?)),
+        _ => None,
+    }
+}
+
+fn shorten(steps: &mut [Step], first: bool, (dx, dy): (f32, f32)) {
+    let step = if first { steps.first_mut() } else { steps.last_mut() };
+    if let Some(Step::Move(x, y) | Step::Line(x, y) | Step::Quad(.., x, y) | Step::Cubic(.., x, y)) = step {
+        (*x, *y) = (*x + dx, *y + dy);
     }
 }
 
@@ -317,104 +462,5 @@ pub fn strokes(from: (f32, f32), to: (f32, f32), thick: f32, style: LineStyle) -
             Strokes::Along(steps)
         }
         _ => Strokes::Along(vec![Step::Move(from.0, from.1), Step::Line(to.0, to.1)]),
-    }
-}
-
-/// A step along an outline.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Step {
-    Move(f32, f32),
-    Line(f32, f32),
-    Quad(f32, f32, f32, f32),
-    Cubic(f32, f32, f32, f32, f32, f32),
-    Close,
-}
-
-impl Step {
-    /// The same step with every point put elsewhere.
-    pub fn map(self, at: impl Fn(f32, f32) -> (f32, f32)) -> Step {
-        match self {
-            Step::Move(x, y) => {
-                let (x, y) = at(x, y);
-                Step::Move(x, y)
-            }
-            Step::Line(x, y) => {
-                let (x, y) = at(x, y);
-                Step::Line(x, y)
-            }
-            Step::Quad(a, b, x, y) => {
-                let ((a, b), (x, y)) = (at(a, b), at(x, y));
-                Step::Quad(a, b, x, y)
-            }
-            Step::Cubic(a, b, c, d, x, y) => {
-                let ((a, b), (c, d), (x, y)) = (at(a, b), at(c, d), at(x, y));
-                Step::Cubic(a, b, c, d, x, y)
-            }
-            Step::Close => Step::Close,
-        }
-    }
-}
-
-impl Image {
-    /// Where the whole picture is when only a part of it shows in an area. A turn does not count.
-    pub fn whole(&self, area: Rect) -> Rect {
-        let c = &self.crop;
-        let left = if self.flip.0 { c.right } else { c.left };
-        let top = if self.flip.1 { c.bottom } else { c.top };
-        let rest = |a: f32, b: f32| (1.0 - a - b).max(0.01);
-        let (w, h) = (area.w / rest(c.left, c.right), area.h / rest(c.top, c.bottom));
-        Rect::new(area.x - left * w, area.y - top * h, w, h)
-    }
-}
-
-impl Shape {
-    /// The outline on the page, turned, and whether it is closed.
-    pub fn steps(&self, area: Rect) -> (Vec<Step>, bool) {
-        let (steps, closed) = outline(&self.outline, area);
-        let place = |x: f32, y: f32| area.turned(self.turn, area.x + x * area.w, area.y + y * area.h);
-        (steps.into_iter().map(|s| s.map(place)).collect(), closed)
-    }
-}
-
-/// An outline in parts of the width and height, and whether it is closed.
-fn outline(o: &Outline, area: Rect) -> (Vec<Step>, bool) {
-    use Step::*;
-    // How far control points are from the ends of a quarter circle.
-    const ROUND: f32 = 0.552_284_8;
-    match o {
-        Outline::Rect => (vec![Move(0.0, 0.0), Line(1.0, 0.0), Line(1.0, 1.0), Line(0.0, 1.0), Close], true),
-        Outline::Path(p, closed) => {
-            let mut s: Vec<Step> = p.iter().map(|(x, y)| Line(*x, *y)).collect();
-            if let Some(first) = p.first() {
-                s[0] = Move(first.0, first.1);
-            }
-            if *closed {
-                s.push(Close);
-            }
-            (s, *closed)
-        }
-        Outline::Ellipse | Outline::Round(_) => {
-            let (a, b) = match o {
-                Outline::Round(k) => {
-                    let c = k * area.w.min(area.h);
-                    ((c / area.w.max(0.01)).min(0.5), (c / area.h.max(0.01)).min(0.5))
-                }
-                _ => (0.5, 0.5),
-            };
-            let (i, j) = (a * (1.0 - ROUND), b * (1.0 - ROUND));
-            let s = vec![
-                Move(a, 0.0),
-                Line(1.0 - a, 0.0),
-                Cubic(1.0 - i, 0.0, 1.0, j, 1.0, b),
-                Line(1.0, 1.0 - b),
-                Cubic(1.0, 1.0 - j, 1.0 - i, 1.0, 1.0 - a, 1.0),
-                Line(a, 1.0),
-                Cubic(i, 1.0, 0.0, 1.0 - j, 0.0, 1.0 - b),
-                Line(0.0, b),
-                Cubic(0.0, j, i, 0.0, a, 0.0),
-                Close,
-            ];
-            (s, true)
-        }
     }
 }

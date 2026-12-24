@@ -65,6 +65,12 @@ pub fn blank(paper: Paper) -> Result<Package> {
     Ok(p)
 }
 
+/// What Word goes by when a document has no styles at all (ST-23).
+pub const WITHOUT_STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr>\
+    <w:rFonts w:ascii=\"Aptos\" w:hAnsi=\"Aptos\" w:eastAsia=\"Aptos\" w:cs=\"Arial\"/>\
+    <w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr></w:rPrDefault>\
+    <w:pPrDefault><w:pPr><w:spacing w:after=\"160\" w:line=\"278\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>";
+
 /// The styles of an empty document, one by one.
 pub fn styles() -> Vec<El> {
     let all = parse_fragment(&format!("<x>{}</x>", sheet())).expect("the built-in styles are valid");

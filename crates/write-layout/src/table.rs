@@ -2,7 +2,6 @@
 use crate::{
     engine::{Engine, Setting},
     line::extent,
-    shape::NoteRef,
     stack::Stack,
 };
 use std::sync::Arc;
@@ -32,8 +31,10 @@ pub struct TableBox {
 pub struct RowBox {
     pub id: NodeId,
     pub height: f32,
-    /// The height that its text takes, without the line above.
+    /// The height that its text takes, as files count it.
     pub least: f32,
+    /// The height that the document asks for at least, with the room around the text and without the line above.
+    pub asked: f32,
     /// Thickness of the line above, which is part of the height.
     pub line: f32,
     pub exact: bool,
@@ -58,12 +59,26 @@ pub struct CellBox {
     pub rows: usize,
 }
 
+impl CellBox {
+    /// Whether it has to do with one row only.
+    pub fn alone(&self) -> bool {
+        self.rows == 1 && self.merge != Merge::Continue
+    }
+    /// Its height when what is in it is this high.
+    pub fn with_pads(&self, height: f32) -> f32 {
+        self.pad.top + height + self.pad.bottom
+    }
+}
+
 impl RowBox {
-    /// The height as files count it: without the line above, and without the room below the text when
-    /// the height is fixed.
+    /// The height as files count it: without the line above and without the room above and below the text (TL-25).
+    /// A fixed height has all of that in it but the room below (TL-14).
     pub fn counted(&self) -> f32 {
-        let more = if self.exact { bottom_pad(&self.cells) } else { self.line };
-        self.height - more
+        self.height - self.uncounted() - if self.exact { 0.0 } else { self.line }
+    }
+    /// The room above and below the text that files do not count as height.
+    fn uncounted(&self) -> f32 {
+        bottom_pad(&self.cells) + if self.exact { 0.0 } else { self.cells.first().map_or(0.0, |c| c.pad.top) }
     }
 }
 
@@ -87,7 +102,7 @@ impl TableBox {
     pub fn bottom_line(&self) -> f32 {
         self.rows
             .last()
-            .map_or(0.0, |r| r.cells.iter().filter_map(|c| c.borders.bottom).map(|b| b.width).fold(0.0, f32::max))
+            .map_or(0.0, |r| r.cells.iter().filter_map(|c| c.borders.bottom).map(|b| b.thickness()).fold(0.0, f32::max))
     }
     /// Rows at the top that are repeated on every page (TL-18).
     pub fn headers(&self) -> usize {
@@ -105,12 +120,6 @@ impl TableBox {
             r -= 1;
         }
         r
-    }
-}
-
-impl RowBox {
-    pub fn notes(&self) -> Vec<NoteRef> {
-        self.cells.iter().flat_map(|c| c.stack.atoms.iter().flat_map(|a| a.notes.clone())).collect()
     }
 }
 
@@ -164,11 +173,22 @@ impl Engine {
             kept.push(cells);
         }
         let count = rows.len();
-        let mut looks = formats.cells(t, &format, (count, columns));
+        // Rows can see their table in another way, and those that do often say the same.
+        let mut seen: Vec<(&str, TableFormat)> = vec![("", format.clone())];
+        let sees: Vec<usize> = rows
+            .iter()
+            .map(|(r, ..)| {
+                seen.iter().position(|(s, _)| *s == r.shell).unwrap_or_else(|| {
+                    seen.push((&r.shell, formats.table_in(t, r).unwrap_or_else(|| format.clone())));
+                    seen.len() - 1
+                })
+            })
+            .collect();
+        let mut looks: Vec<_> = seen.iter().map(|(_, f)| formats.cells(t, f, (count, columns))).collect();
         for (n, cells) in kept.iter().enumerate() {
             let mut col = rows[n].1.grid_before;
             for c in *cells {
-                let f = looks.of(c, (n, col));
+                let f = looks[sees[n]].of(c, (n, col));
                 let end = col + f.span;
                 rows[n].2.push(Cell { group: c, format: f, columns: col..end });
                 col = end;
@@ -214,7 +234,7 @@ impl Engine {
                     pad: m,
                     valign: c.format.valign,
                     shade: c.format.shade,
-                    borders: format.lines(&c.format, outer),
+                    borders: seen[sees[n]].1.lines(&c.format, outer),
                     merge: c.format.merge,
                     rows: 1,
                 });
@@ -227,6 +247,7 @@ impl Engine {
                 id: group.id,
                 height: 0.0,
                 least: 0.0,
+                asked: 0.0,
                 line: 0.0,
                 exact: matches!(f.height, RowHeight::Exact(_)),
                 header: f.header,
@@ -247,7 +268,8 @@ impl Engine {
     fn wants(&mut self, c: &Cell, at: &Setting) -> (f32, f32) {
         let place = Setting { cell: Some(&c.format.text), ..*at };
         let (mut min, mut max) = self.block_extent(&c.group.kids, &place);
-        if c.format.no_wrap {
+        // TL-26: a cell that has a width in points wraps its text at that all the same.
+        if c.format.no_wrap && !matches!(c.format.width, Width::Points(w) if w > 0.0) {
             min = min.max(max);
         }
         max = max.max(min);
@@ -464,7 +486,7 @@ fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) 
                 let over = above
                     .and_then(|a| a.cells.iter().find(|x| x.columns.contains(&c.columns.start)))
                     .and_then(|x| x.borders.bottom);
-                stronger(c.borders.top, over).map_or(0.0, |b| b.width)
+                stronger(c.borders.top, over).map_or(0.0, |b| b.thickness())
             })
             .fold(0.0, f32::max);
         // TL-12: text starts below the largest top padding of the row.
@@ -472,25 +494,22 @@ fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) 
         for c in &mut rows[r].cells {
             c.pad.top = top;
         }
-        let content = rows[r]
-            .cells
-            .iter()
-            .filter(|c| c.rows == 1 && c.merge != Merge::Continue)
-            .map(|c| c.pad.top + c.stack.height + c.pad.bottom)
-            .fold(0.0, f32::max);
+        let content =
+            rows[r].cells.iter().filter(|c| c.alone()).map(|c| c.with_pads(c.stack.height)).fold(0.0, f32::max);
         let bottom = bottom_pad(&rows[r].cells);
         rows[r].line = line;
-        rows[r].least = content;
+        rows[r].least = content - rows[r].uncounted();
+        // TL-25: the room above and below the text comes on top of that.
+        rows[r].asked = if let RowHeight::AtLeast(h) = source[r].1.height { top + h + bottom } else { 0.0 };
         rows[r].height = match source[r].1.height {
             // TL-14
             RowHeight::Exact(h) => h + bottom,
-            RowHeight::AtLeast(h) => line + content.max(h),
-            RowHeight::Auto => line + content,
+            RowHeight::AtLeast(_) | RowHeight::Auto => line + content.max(rows[r].asked),
         };
         // A merged cell that needs more than its rows have makes the last of them higher.
         for (s, c) in &ends[r] {
             let c = &rows[*s].cells[*c];
-            let need = c.pad.top + c.stack.height + c.pad.bottom;
+            let need = c.with_pads(c.stack.height);
             let have: f32 = rows[*s..=r].iter().map(|r| r.height).sum::<f32>() - rows[*s].line;
             if need > have && !rows[r].exact {
                 rows[r].height += need - have;

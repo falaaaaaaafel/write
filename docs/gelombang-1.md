@@ -48,6 +48,8 @@ Uji ditulis lebih dulu. Setiap tahap berakhir dengan uji otomatis yang lolos, pe
 
 ## Syarat lolos
 
+Hasil pengukurannya ada di [hasil-gelombang-1.md](hasil-gelombang-1.md).
+
 | Syarat | Ukuran |
 |---|---|
 | Simpan ulang tanpa kehilangan isi | 100% file uji (N11) |

@@ -31,9 +31,14 @@ pub struct Source<'a> {
     pub file: &'a dyn Fn(&str) -> Option<Arc<[u8]>>,
     /// Whether a picture can be read without more memory than one may take.
     pub fits: &'a dyn Fn(&[u8]) -> bool,
-    /// Reads a picture that is neither PNG nor JPEG.
+    /// Reads a picture that cannot go into the file as it is.
     pub pixels: &'a dyn Fn(&[u8]) -> Option<Pixels>,
+    /// How large a picture is by its file, in points.
+    pub natural: &'a dyn Fn(&[u8]) -> Option<Points>,
 }
+
+/// A width and a height in points.
+pub type Points = (f32, f32);
 
 /// A picture as four bytes for each pixel: red, green, blue and how opaque it is.
 pub struct Pixels {

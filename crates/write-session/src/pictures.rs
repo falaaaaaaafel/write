@@ -1,5 +1,5 @@
 //! Pictures: putting them in the text, taking hold of them, and changing them.
-use crate::{Error, Motion, NewPicture, Session, picture_file::natural_size};
+use crate::{Error, Motion, NewPicture, Session, natural_size};
 use std::sync::Arc;
 use write_doc::{
     DrawingChange, Editor, Pos, Selection, Wrapping,

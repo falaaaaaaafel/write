@@ -2,7 +2,7 @@
 use crate::{
     format::Rgb,
     package::Package,
-    xml::{El, parse_part},
+    xml::{El, Node, parse_part},
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -11,6 +11,10 @@ pub struct Theme {
     /// By name as used in run properties, such as `minorHAnsi`.
     fonts: HashMap<&'static str, Arc<str>>,
     colors: HashMap<String, Rgb>,
+    /// Ways to fill shapes, ways to fill what is behind them, and lines. Shapes name them by number.
+    fills: Vec<El>,
+    grounds: Vec<El>,
+    lines: Vec<El>,
 }
 
 impl Theme {
@@ -35,7 +39,28 @@ impl Theme {
                 t.colors.insert(c.local().into(), rgb);
             }
         }
+        let list = |name: &str| doc.root.find(name).map_or_else(Vec::new, |l| l.els().cloned().collect());
+        t.fills = list("a:fillStyleLst");
+        t.grounds = list("a:bgFillStyleLst");
+        t.lines = list("a:lnStyleLst");
         t
+    }
+
+    /// GB-01: the fill with this number, in the colour that a shape asks for: an element such as `a:schemeClr`.
+    pub fn fill(&self, number: usize, color: &El) -> Option<El> {
+        let from = number.checked_sub(1001).map_or((&self.fills, number.checked_sub(1)), |n| (&self.grounds, Some(n)));
+        from.0.get(from.1?).map(|e| in_color(e, color))
+    }
+
+    /// The line with this number, in the colour that a shape asks for.
+    pub fn line(&self, number: usize, color: &El) -> Option<El> {
+        self.lines.get(number.checked_sub(1)?).map(|e| in_color(e, color))
+    }
+
+    /// A colour in a drawing. Word has colours of its own for a document that comes without a theme.
+    pub fn drawn(&self, name: &str) -> Option<Rgb> {
+        let own = self.color(name, None, None);
+        own.or_else(|| OFFICE.iter().find(|(n, _)| *n == slot(name)).map(|(_, rgb)| *rgb))
     }
 
     pub fn font(&self, name: &str) -> Option<Arc<str>> {
@@ -44,16 +69,7 @@ impl Theme {
 
     /// A theme colour made lighter by `tint` or darker by `shade`, both hexadecimal out of FF.
     pub fn color(&self, name: &str, tint: Option<&str>, shade: Option<&str>) -> Option<Rgb> {
-        let slot = match name {
-            "dark1" | "text1" | "tx1" => "dk1",
-            "light1" | "background1" | "bg1" => "lt1",
-            "dark2" | "text2" | "tx2" => "dk2",
-            "light2" | "background2" | "bg2" => "lt2",
-            "hyperlink" => "hlink",
-            "followedHyperlink" => "folHlink",
-            other => other,
-        };
-        let base = *self.colors.get(slot)?;
+        let base = *self.colors.get(slot(name))?;
         let part = |s: Option<&str>| s.and_then(|s| u8::from_str_radix(s, 16).ok()).map(|n| f32::from(n) / 255.0);
         // In lightness, not in red, green and blue (ST-15).
         Some(match (part(tint), part(shade)) {
@@ -63,6 +79,50 @@ impl Theme {
         })
     }
 }
+
+/// What a colour is called in the theme itself.
+fn slot(name: &str) -> &str {
+    match name {
+        "dark1" | "text1" | "tx1" => "dk1",
+        "light1" | "background1" | "bg1" => "lt1",
+        "dark2" | "text2" | "tx2" => "dk2",
+        "light2" | "background2" | "bg2" => "lt2",
+        "hyperlink" => "hlink",
+        "followedHyperlink" => "folHlink",
+        other => other,
+    }
+}
+
+/// The same element with `color` wherever it leaves the colour open. What is done to that place is done to `color`.
+fn in_color(e: &El, color: &El) -> El {
+    let open = e.name == "a:schemeClr" && e.attr("val") == Some("phClr");
+    let kids = e.kids.iter().map(|k| match k {
+        Node::El(e) => Node::El(in_color(e, color)),
+        other => other.clone(),
+    });
+    let first = if open { color.kids.clone() } else { Vec::new() };
+    let like = if open { color } else { e };
+    let mut new = El::new(&like.name);
+    new.attrs = like.attrs.clone();
+    new.kids = first.into_iter().chain(kids).collect();
+    new
+}
+
+/// What Word draws with in a document without a theme.
+const OFFICE: [(&str, Rgb); 12] = [
+    ("dk1", Rgb(0x00, 0x00, 0x00)),
+    ("lt1", Rgb(0xFF, 0xFF, 0xFF)),
+    ("dk2", Rgb(0x0E, 0x28, 0x41)),
+    ("lt2", Rgb(0xE8, 0xE8, 0xE8)),
+    ("accent1", Rgb(0x15, 0x60, 0x82)),
+    ("accent2", Rgb(0xE9, 0x71, 0x32)),
+    ("accent3", Rgb(0x19, 0x6B, 0x24)),
+    ("accent4", Rgb(0x0F, 0x9E, 0xD5)),
+    ("accent5", Rgb(0xA0, 0x2B, 0x93)),
+    ("accent6", Rgb(0x4E, 0xA7, 0x2E)),
+    ("hlink", Rgb(0x46, 0x78, 0x86)),
+    ("folHlink", Rgb(0x96, 0x60, 0x7D)),
+];
 
 /// A colour to give to something, which may follow the theme of the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,7 +233,12 @@ impl Theme {
 }
 
 pub fn with_lightness(c: Rgb, f: impl Fn(f32) -> f32) -> Rgb {
-    let [r, g, b] = [c.0, c.1, c.2].map(|v| f32::from(v) / 255.0);
+    Rgb::of(in_hsl(c.parts(), |[h, s, l]| [h, s, f(l)]))
+}
+
+/// Changes the hue, from 0 to 6, the saturation and the lightness of red, green and blue. More saturation than there
+/// can be is kept for the red, green and blue that come out of it, as Word does.
+pub fn in_hsl([r, g, b]: [f32; 3], f: impl FnOnce([f32; 3]) -> [f32; 3]) -> [f32; 3] {
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let (l, d) = ((max + min) / 2.0, max - min);
     let s = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) };
@@ -186,7 +251,8 @@ pub fn with_lightness(c: Rgb, f: impl Fn(f32) -> f32) -> Rgb {
     } else {
         (r - g) / d + 4.0
     };
-    let l = f(l).clamp(0.0, 1.0);
+    let [h, s, l] = f([h, s, l]);
+    let (h, l) = (h.rem_euclid(6.0), l.clamp(0.0, 1.0));
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - (h % 2.0 - 1.0).abs());
     let (r, g, b) = match h as u32 {
@@ -197,8 +263,7 @@ pub fn with_lightness(c: Rgb, f: impl Fn(f32) -> f32) -> Rgb {
         4 => (x, 0.0, c),
         _ => (c, 0.0, x),
     };
-    let up = |v: f32| ((v + l - c / 2.0) * 255.0).round().clamp(0.0, 255.0) as u8;
-    Rgb(up(r), up(g), up(b))
+    [r, g, b].map(|v| (v + l - c / 2.0).clamp(0.0, 1.0))
 }
 
 #[cfg(test)]

@@ -1,16 +1,21 @@
 //! Blocks set one below the other in a fixed width: the content of a cell, a header, a note or a
 //! text box. It can be cut between any two lines that are allowed to part.
 use crate::{
+    cut::Cut,
     engine::{Engine, Setting},
     line::ParaBox,
-    shape::NoteRef,
+    object::{Full, TextBox},
+    shape::{NoteRef, PageValues},
     table::TableBox,
 };
 use std::sync::Arc;
 use write_doc::{
-    format::{Border, Edges, ParaFormat},
-    model::{Block, GroupKind},
+    format::{Border, Edges, Merge, ParaFormat, Rgb},
+    model::{Block, GroupKind, NodeId},
 };
+
+/// How much adding heights up can be wrong. A line that is a twentieth of a point too high does not fit (PG-14).
+pub const LOST: f32 = 0.02;
 
 #[derive(Debug, Default)]
 pub struct Stack {
@@ -37,9 +42,11 @@ pub struct ParaPart {
     pub para: Arc<ParaBox>,
     /// Where the first line of `para` starts.
     pub y: f32,
-    /// Whether it shares one frame and background with the paragraph above or below, and how far
-    /// away the one above ends.
-    pub above: Option<f32>,
+    /// How much of the room above `y` belongs to it.
+    pub space: f32,
+    /// How the frame that it shares with the paragraph above goes on between them.
+    pub above: Option<Joint>,
+    /// Whether it shares its frame with the paragraph below.
     pub below: bool,
 }
 
@@ -50,26 +57,56 @@ pub struct Atom {
     pub line: usize,
     pub top: f32,
     pub bottom: f32,
+    /// How low there has to be room for it before a cut.
+    pub need: f32,
     /// Whether a cut may come right before it.
     pub free: bool,
     pub notes: Vec<NoteRef>,
 }
 
+/// As wide as a page can be in Word.
+const WIDEST: f32 = 1584.0;
+
+/// The text of a shape, and the shape around it.
+pub struct Filled {
+    pub stack: Stack,
+    /// The width that the lines have.
+    pub width: f32,
+    /// The size of the shape, which can depend on its text.
+    pub size: (f32, f32),
+}
+
 impl Stack {
+    /// How much width the longest line takes, with its indents.
+    fn widest(&self) -> f32 {
+        let all = self.parts.iter().flat_map(|p| match p {
+            Part::Para(p) => {
+                let (f, lines) = (&p.para.format, &p.para.lines);
+                let first = |n: usize| if n == 0 { f.first } else { 0.0 };
+                let words = |l: &crate::line::Line| l.pieces.iter().map(|p| p.width).sum::<f32>();
+                lines.iter().enumerate().map(|(n, l)| f.left + first(n) + words(l) + f.right).collect()
+            }
+            Part::Row { table, .. } => vec![table.x + table.grid.last().unwrap_or(&0.0)],
+        });
+        all.fold(0.0, f32::max)
+    }
     /// As many atoms as fit into `height`, wherever that cuts, and at least one.
     pub fn fit_anyway(&self, from: usize, height: f32) -> usize {
         let Some(first) = self.atoms.get(from) else { return from };
-        let n = self.atoms[from..].iter().take_while(|a| a.bottom - first.top <= height + 0.05).count();
+        let n = self.atoms[from..].iter().take_while(|a| a.bottom - first.top <= height + LOST).count();
         from + n.max(1)
     }
     /// The atom after the last one that fits into `height`, where a cut is allowed.
     pub fn fit(&self, from: usize, height: f32) -> usize {
         let Some(first) = self.atoms.get(from) else { return from };
         let mut end = from;
-        while end < self.atoms.len() && self.atoms[end].bottom - first.top <= height + 0.05 {
+        while end < self.atoms.len() && self.atoms[end].bottom - first.top <= height + LOST {
             end += 1;
         }
-        // Back to a place where a cut is allowed.
+        self.back_to_free(from, end)
+    }
+    /// The last place from `from` to `end` where a cut is allowed. Before `from` nobody looks.
+    pub fn back_to_free(&self, from: usize, mut end: usize) -> usize {
         while end > from && end < self.atoms.len() && !self.atoms[end].free {
             end -= 1;
         }
@@ -77,64 +114,122 @@ impl Stack {
     }
     /// Height from atom `from` up to but without atom `to`.
     pub fn span(&self, from: usize, to: usize) -> f32 {
-        if from >= to {
-            return 0.0;
-        }
-        let end = if to == self.atoms.len() { self.height } else { self.atoms[to - 1].bottom };
-        let start = if from == 0 { 0.0 } else { self.atoms[from].top };
-        end - start
+        self.height_between(&Cut::at(from), to)
+    }
+    /// Where everything before atom `to` ends.
+    pub fn bottom(&self, to: usize) -> f32 {
+        if to == self.atoms.len() { self.height } else { self.atoms[to - 1].bottom }
     }
 }
 
+/// SP-04: the space above or below a paragraph that leaves it to Word.
+const AUTO: f32 = 14.0;
+
 /// Space that a frame takes above the first and below the last line.
 pub fn frame_space(b: Option<Border>) -> f32 {
-    b.map_or(0.0, |b| b.space + b.width)
+    b.map_or(0.0, |b| b.space + b.thickness())
 }
 
 /// Whether something is drawn around or behind a paragraph.
-pub fn framed(f: &ParaFormat) -> bool {
+fn framed(f: &ParaFormat) -> bool {
     let Edges { top, left, bottom, right } = f.borders;
     top.or(left).or(bottom).or(right).is_some() || f.shade.is_some()
 }
 
-/// Whether two paragraphs are drawn as one block with one frame (SP-12).
-pub fn joined(a: &ParaFormat, b: &ParaFormat) -> bool {
-    framed(a)
-        && a.borders == b.borders
-        && a.between == b.between
-        && a.shade.is_some() == b.shade.is_some()
-        && (a.left + a.first.min(0.0) - b.left - b.first.min(0.0)).abs() < 0.05
-        && (a.right - b.right).abs() < 0.05
+/// What is between the text of two paragraphs that are drawn as one block with one frame (SP-12).
+#[derive(Clone, Copy, Debug)]
+pub struct Joint {
+    /// The background of the upper one, which goes on down to the line.
+    pub shade: Option<Rgb>,
+    /// From the upper text to the line.
+    pub over: f32,
+    /// The upper one tells which line there is.
+    pub line: Option<Border>,
+    /// From the line to the lower text.
+    pub under: f32,
+}
+
+impl Joint {
+    pub fn of(a: &ParaFormat, b: &ParaFormat) -> Option<Joint> {
+        let Edges { top, left, bottom, right } = a.borders;
+        let lined = top.or(left).or(bottom).or(right).is_some();
+        let joined = framed(a)
+            && a.borders == b.borders
+            && (lined || b.shade.is_some())
+            && (a.left + a.first.min(0.0) - b.left - b.first.min(0.0)).abs() < 0.05
+            && (a.right - b.right).abs() < 0.05;
+        let space = |f: &ParaFormat| f.between.map_or(0.0, |b| b.space);
+        joined.then(|| Joint { shade: a.shade, over: gap(Some(a), b) + space(b), line: a.between, under: space(a) })
+    }
+
+    pub fn height(&self) -> f32 {
+        self.over + self.line.map_or(0.0, |l| l.thickness()) + self.under
+    }
+}
+
+/// The room between the text of two paragraphs, with their frames. Without `a`, `b` comes first.
+pub fn space_between(a: Option<&ParaFormat>, b: &ParaFormat) -> (f32, Option<Joint>) {
+    let joint = a.and_then(|a| Joint::of(a, b));
+    let apart = || gap(a, b) + a.map_or(0.0, |a| frame_space(a.borders.bottom)) + frame_space(b.borders.top);
+    (joint.map_or_else(apart, |j| j.height()), joint)
 }
 
 /// The space between two paragraphs: the larger one counts (SP-01), and paragraphs of one style
 /// can ask for none (SP-02). Without `a`, `b` comes first.
-pub fn gap(a: Option<&ParaFormat>, b: &ParaFormat) -> f32 {
+fn gap(a: Option<&ParaFormat>, b: &ParaFormat) -> f32 {
     let same_list = a.is_some_and(|a| a.list.is_some() && a.list.map(|l| l.0) == b.list.map(|l| l.0));
     let same_style = a.is_some_and(|a| a.style == b.style);
     let after = a.map_or(0.0, |a| after(a, same_style, same_list));
     let before = if b.contextual && same_style {
         0.0
     } else if b.before_auto {
-        // SP-04
-        if a.is_none() || same_list { 0.0 } else { 14.0 }
+        if a.is_none() || same_list { 0.0 } else { AUTO }
     } else {
         b.before
     };
     after.max(before)
 }
 
-pub fn after(a: &ParaFormat, same_style: bool, same_list: bool) -> f32 {
+/// How much of the `space` above a paragraph is its own. What hangs from the paragraph hangs from above that.
+pub fn own_space(f: &ParaFormat, space: f32) -> f32 {
+    space.min(before(f))
+}
+
+pub fn before(f: &ParaFormat) -> f32 {
+    if f.before_auto { AUTO } else { f.before }
+}
+
+fn after(a: &ParaFormat, same_style: bool, same_list: bool) -> f32 {
     if a.contextual && same_style {
         0.0
     } else if a.after_auto {
-        if same_list { 0.0 } else { 14.0 }
+        if same_list { 0.0 } else { AUTO }
     } else {
         a.after
     }
 }
 
 impl Engine {
+    /// Sets the text in a shape that is `size` as far as the document tells.
+    ///
+    /// FL-18: a shape that fits its text is as high as that takes, whatever the document says. FL-20: when its lines
+    /// do not wrap, it is also as wide as the longest one.
+    pub(crate) fn text_in(&mut self, t: &TextBox, size: (f32, f32), values: &PageValues) -> Filled {
+        self.label_aside(&t.blocks, &t.part);
+        let at = Setting { part: &t.part, cell: None, own_mark: None, values, ink: t.ink, grid: None, modern: true };
+        let (fits, mut width) = (t.full == Full::Grow, t.width(size.0));
+        if !t.wraps {
+            // A little more, so that no line wraps for want of a rounding.
+            let longest = self.stack(&t.blocks, WIDEST, &at).widest() + 0.05;
+            width = if fits { longest } else { longest.max(width) };
+        }
+        let stack = self.stack(&t.blocks, width, &at);
+        let around = |own: f32, inset: f32, part: f32| (own + inset) / part.max(0.1);
+        let wide = if t.wraps { size.0 } else { around(width, t.inset.left + t.inset.right, t.area.w) };
+        let high = around(stack.height, t.inset.top + t.inset.bottom, t.area.h);
+        Filled { stack, width, size: if fits { (wide, high) } else { size } }
+    }
+
     pub(crate) fn stack(&mut self, blocks: &[Block], width: f32, at: &Setting) -> Stack {
         let mut s = Stack::default();
         let mut last: Option<Arc<ParaFormat>> = None;
@@ -167,34 +262,44 @@ impl Engine {
                         let flat = Arc::new(para.flat());
                         if !flat.lines.is_empty() {
                             let part = s.parts.len();
-                            s.atoms.push(Atom { part, line: 0, top: *y, bottom: *y, free: false, notes: vec![] });
-                            s.parts.push(Part::Para(ParaPart { para: flat, y: *y, above: None, below: false }));
+                            s.atoms.push(Atom {
+                                part,
+                                line: 0,
+                                top: *y,
+                                bottom: *y,
+                                need: *y,
+                                free: false,
+                                notes: vec![],
+                            });
+                            s.parts.push(Part::Para(ParaPart {
+                                para: flat,
+                                y: *y,
+                                space: 0.0,
+                                above: None,
+                                below: false,
+                            }));
                         }
                         continue;
                     }
                     let f = para.format.clone();
-                    let space = gap(last.as_deref(), &f);
-                    let join = last.as_ref().is_some_and(|l| joined(l, &f));
-                    if join {
-                        if let Some(Part::Para(p)) = s.parts.last_mut() {
-                            p.below = true;
-                        }
-                        *y += space + frame_space(f.between);
-                    } else {
-                        *y += space
-                            + last.as_ref().map_or(0.0, |l| frame_space(l.borders.bottom))
-                            + frame_space(f.borders.top);
+                    let (space, joint) = space_between(last.as_deref(), &f);
+                    if let (Some(_), Some(Part::Para(p))) = (joint, s.parts.last_mut()) {
+                        p.below = true;
                     }
+                    *y += space;
                     let n = para.lines.len();
                     for (l, line) in para.lines.iter().enumerate() {
+                        let bottom = *y + line.top + line.height;
                         // TL-15: two lines stay together on either side.
                         let whole = f.keep_lines || (f.widow_control && at.modern && (l == 1 || l + 1 == n));
-                        let kept = last.as_ref().is_some_and(|p| p.keep_next);
+                        let kept = at.modern && last.as_ref().is_some_and(|p| p.keep_next);
                         s.atoms.push(Atom {
                             part: s.parts.len(),
                             line: l,
                             top: *y + line.top,
-                            bottom: *y + line.top + line.height,
+                            bottom,
+                            // TL-16: a paragraph is not done without the space after it.
+                            need: if l + 1 == n { bottom + f.after } else { bottom },
                             free: if l == 0 { !kept } else { !whole },
                             notes: notes_on(&para, l..l + 1),
                         });
@@ -202,7 +307,8 @@ impl Engine {
                     s.parts.push(Part::Para(ParaPart {
                         para: para.clone(),
                         y: *y,
-                        above: join.then_some(space),
+                        space: own_space(&f, space),
+                        above: joint,
                         below: false,
                     }));
                     *y += para.height;
@@ -217,8 +323,10 @@ impl Engine {
                             line: 0,
                             top: *y,
                             bottom: *y + row.height,
-                            free: true,
-                            notes: row.notes(),
+                            need: *y + row.height,
+                            // Cells that cover several rows are only cut when there is no other way.
+                            free: row.cells.iter().all(|c| c.merge != Merge::Continue),
+                            notes: row.notes(&row.start(), &row.end()),
                         });
                         s.parts.push(Part::Row { table: table.clone(), row: r, y: *y });
                         *y += row.height;
@@ -230,6 +338,31 @@ impl Engine {
                 Block::Raw(_) | Block::Section(_) => {}
             }
         }
+    }
+}
+
+impl Stack {
+    /// Where the block with this name begins, with the room above it that belongs to it.
+    pub fn top(&self, id: NodeId) -> Option<f32> {
+        self.parts.iter().find_map(|p| match p {
+            Part::Para(p) => (p.para.para.id == id).then_some(p.y - p.space),
+            Part::Row { table, y, .. } => (table.id == id).then_some(*y),
+        })
+    }
+
+    /// Moves the table with this name, and all that is below it, down.
+    pub fn push_down(&mut self, table: NodeId, by: f32) {
+        let own = |p: &Part| matches!(p, Part::Row { table: t, .. } if t.id == table);
+        let Some(first) = self.parts.iter().position(own) else { return };
+        for p in &mut self.parts[first..] {
+            let (Part::Para(ParaPart { y, .. }) | Part::Row { y, .. }) = p;
+            *y += by;
+        }
+        for a in self.atoms.iter_mut().filter(|a| a.part >= first) {
+            a.top += by;
+            a.bottom += by;
+        }
+        self.height += by;
     }
 }
 

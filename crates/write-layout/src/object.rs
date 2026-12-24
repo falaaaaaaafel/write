@@ -1,4 +1,14 @@
 //! Reads images and shapes: how large they are, where they go and what to draw.
+mod geometry;
+mod older;
+mod paint;
+mod words;
+
+pub use geometry::{Contour, Outline, Step};
+pub use paint::{Blend, Colors, Fill, Run, Stop, Tone};
+pub use words::Words;
+
+use geometry::Geometry;
 use rustc_hash::FxHasher;
 use std::{
     cell::Cell,
@@ -9,7 +19,7 @@ use write_doc::{
     Snapshot,
     format::{Edges, LineStyle, Rgb, VAlign},
     model::{Block, NodeId},
-    theme::with_lightness,
+    theme::in_hsl,
     xml::{El, Node},
 };
 
@@ -34,6 +44,11 @@ impl Rect {
     }
     pub fn moved(self, dx: f32, dy: f32) -> Self {
         Rect { x: self.x + dx, y: self.y + dy, ..self }
+    }
+    /// What is in both, without any size when they are apart.
+    pub fn common(self, o: Rect) -> Self {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        Rect { x, y, w: (self.right().min(o.right()) - x).max(0.0), h: (self.bottom().min(o.bottom()) - y).max(0.0) }
     }
     /// The smallest rectangle with both in it.
     pub fn around(&self, o: &Rect) -> Self {
@@ -64,6 +79,8 @@ pub struct Drawing {
     pub size: (f32, f32),
     pub place: Place,
     pub art: Art,
+    /// For a line across the text: how much of its width it takes, and at which side it is.
+    pub across: Option<(f32, How)>,
     /// What it shows, in words, for readers who cannot see it.
     pub alt: String,
 }
@@ -170,32 +187,87 @@ pub struct Image {
     /// Whether left and right, and above and below, change places.
     pub flip: (bool, bool),
     pub line: Option<Line>,
+    /// What shows of it is cut out along this.
+    pub outline: Outline,
+    pub tone: Tone,
+    /// It is put side by side at these parts of its own size, instead of once.
+    pub tiles: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
     pub width: f32,
     pub color: Rgb,
+    /// How much of it one sees, from 0 to 1.
+    pub alpha: f32,
     pub style: LineStyle,
+    /// What is at its beginning and at its end.
+    pub tips: (Option<Tip>, Option<Tip>),
+}
+
+impl Line {
+    pub fn new(width: f32, color: Rgb, style: LineStyle) -> Self {
+        Line { width, color, alpha: 1.0, style, tips: (None, None) }
+    }
+}
+
+impl Image {
+    /// Where the whole picture is when only a part of it shows in an area. A turn does not count.
+    pub fn whole(&self, area: Rect) -> Rect {
+        // Files that were made to do harm cut off more than there is.
+        let c = Edges {
+            top: self.crop.top.clamp(-1e4, 1e4),
+            left: self.crop.left.clamp(-1e4, 1e4),
+            bottom: self.crop.bottom.clamp(-1e4, 1e4),
+            right: self.crop.right.clamp(-1e4, 1e4),
+        };
+        let left = if self.flip.0 { c.right } else { c.left };
+        let top = if self.flip.1 { c.bottom } else { c.top };
+        let rest = |a: f32, b: f32| (1.0 - a - b).max(0.01);
+        let (w, h) = (area.w / rest(c.left, c.right), area.h / rest(c.top, c.bottom));
+        Rect::new(area.x - left * w, area.y - top * h, w, h)
+    }
+
+    /// The same picture for another area, so that it stays where it is. Around it there is nothing.
+    fn seen_from(self, area: Rect, other: Rect) -> Image {
+        let all = self.whole(area);
+        let part = |v: f32, of: f32| if of > 0.0 { v / of } else { 0.0 };
+        let crop = Edges {
+            top: part(other.y - all.y, all.h),
+            left: part(other.x - all.x, all.w),
+            bottom: part(all.bottom() - other.bottom(), all.h),
+            right: part(all.right() - other.right(), all.w),
+        };
+        Image { crop, ..self }
+    }
+}
+
+/// The head of an arrow. Its size is in widths of the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tip {
+    pub kind: TipKind,
+    pub width: f32,
+    pub length: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipKind {
+    Triangle,
+    /// A triangle with a notch.
+    Stealth,
+    /// Two strokes.
+    Open,
+    Diamond,
+    Oval,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub outline: Outline,
-    pub fill: Option<(Rgb, f32)>,
+    pub fill: Option<Fill>,
     pub line: Option<Line>,
     pub turn: f32,
     pub text: Option<Arc<TextBox>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Outline {
-    Rect,
-    /// Corner radius as a part of the shorter side.
-    Round(f32),
-    Ellipse,
-    /// Corners as parts of the width and height. The flag tells whether it is closed.
-    Path(Vec<(f32, f32)>, bool),
 }
 
 impl Art {
@@ -209,21 +281,50 @@ impl Art {
     }
 }
 
+/// What happens when there is more text than a shape has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Full {
+    /// What is past the inset does not show.
+    Cut,
+    /// The shape is as high as it takes.
+    Grow,
+    /// All of it shows. Write cannot yet set text that runs down, or that goes on in another shape.
+    Show,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBox {
     pub blocks: Vec<Block>,
+    /// Where in the shape it goes, in parts of the width and height, before the inset.
+    pub area: Rect,
     pub inset: Edges<f32>,
     pub valign: VAlign,
+    pub full: Full,
+    /// Whether lines end at the side of the shape. Otherwise only paragraphs and breaks end them.
+    pub wraps: bool,
     /// Colour of text that states none.
     pub ink: Option<Rgb>,
     /// The part its links belong to.
     pub part: Arc<str>,
 }
 
+impl TextBox {
+    /// How wide its lines are in a shape of a width.
+    pub fn width(&self, of: f32) -> f32 {
+        (of * self.area.w - self.inset.left - self.inset.right).max(1.0)
+    }
+}
+
 const EMU: f32 = 12_700.0;
 
+/// A number in a drawing. One that is no number, or larger than anything can be, counts as not told: it would
+/// go on from here into every place and size.
+fn number(v: &str) -> Option<f32> {
+    v.trim().parse::<f32>().ok().filter(|n| n.abs() < 1e12)
+}
+
 fn emu(e: &El, attr: &str) -> Option<f32> {
-    e.attr(attr)?.trim().parse::<f32>().ok().map(|n| n / EMU)
+    number(e.attr(attr)?).map(|n| n / EMU)
 }
 
 /// Namespaces of alternative content that this module can draw.
@@ -322,21 +423,20 @@ impl Ctx<'_> {
         let ext = h.get("wp:extent")?;
         let size = (emu(ext, "cx")?, emu(ext, "cy")?);
         let data = h.path(&["a:graphic", "a:graphicData"])?;
-        let art = data.els().find_map(|d| self.art(d, size)).unwrap_or(Art::Missing("object"));
+        let art = data.els().find_map(|d| self.art(d, size, None)).unwrap_or(Art::Missing("object"));
         let doc = h.get("wp:docPr");
         let alt = doc.and_then(|d| d.attr("descr").or_else(|| d.attr("title"))).unwrap_or_default().to_string();
         let place = if h.name == "wp:inline" { Place::Inline } else { Place::Anchor(anchor(h)) };
-        Some(Drawing { size, place, art, alt })
+        Some(Drawing { size, place, art, across: None, alt })
     }
 
-    fn art(&self, e: &El, size: (f32, f32)) -> Option<Art> {
+    fn art(&self, e: &El, size: (f32, f32), group: Option<&Fill>) -> Option<Art> {
         match e.name.as_str() {
-            "pic:pic" => self.picture(e),
-            "wps:wsp" => Some(self.shape(e)),
-            "wps:cxnSp" => Some(self.shape(e)),
-            "wpg:wgp" | "wpg:grpSp" => Some(Art::Group(self.group(e, size))),
+            "pic:pic" => self.picture(e, size),
+            "wps:wsp" | "wps:cxnSp" => Some(self.shape(e, size, group)),
+            "wpg:wgp" | "wpg:grpSp" => Some(Art::Group(self.group(e, size, group))),
             "wpc:wpc" => {
-                Some(Art::Group(e.els().filter_map(|k| self.member(k, (0.0, 0.0), (1.0, 1.0), (0.0, 0.0))).collect()))
+                Some(Art::Group(e.els().filter_map(|k| self.member(k, (0.0, 0.0), (1.0, 1.0), None)).collect()))
             }
             "c:chart" | "cx:chart" => Some(Art::Missing("chart")),
             "dgm:relIds" => Some(Art::Missing("diagram")),
@@ -349,73 +449,184 @@ impl Ctx<'_> {
         self.snap.rel(self.part, id).filter(|r| !r.external).map(|r| r.target.as_str().into())
     }
 
-    fn picture(&self, e: &El) -> Option<Art> {
+    fn picture(&self, e: &El, size: (f32, f32)) -> Option<Art> {
         let fill = e.get("pic:blipFill")?;
-        let blip = fill.get("a:blip")?;
-        let Some(part) = blip.attr("r:embed").and_then(|id| self.image_part(id)) else {
-            return Some(Art::Missing("linked picture"));
-        };
+        fill.get("a:blip")?;
+        let Some(image) = self.image(fill) else { return Some(Art::Missing("linked picture")) };
         let props = e.get("pic:spPr");
         let xfrm = props.and_then(|p| p.get("a:xfrm"));
-        let cut =
-            |a: &str| fill.get("a:srcRect").and_then(|r| r.attr(a)?.parse::<f32>().ok()).unwrap_or(0.0) / 100_000.0;
         Some(Art::Image(Image {
-            part,
-            crop: Edges { top: cut("t"), left: cut("l"), bottom: cut("b"), right: cut("r") },
             turn: turn(xfrm),
-            flip: (flag(xfrm, "flipH"), flag(xfrm, "flipV")),
+            flip: flips(xfrm),
             line: props.and_then(|p| self.line(p.get("a:ln")?)),
+            outline: props.map_or(Outline::Rect, |p| Geometry::read(p, size).outline.flipped(flips(xfrm))),
+            ..image
         }))
     }
 
-    fn shape(&self, e: &El) -> Art {
-        let props = e.get("wps:spPr");
-        let style = e.get("wps:style");
-        let styled = |name: &str| {
-            style.and_then(|s| s.get(name)).filter(|r| r.attr("idx").is_none_or(|i| i != "0" && i != "none"))
-        };
-        let get = |name: &str| props.and_then(|p| p.get(name));
-        let fill = if get("a:noFill").is_some() {
-            None
-        } else if let Some(f) = get("a:solidFill") {
-            self.color(f)
-        } else if let Some(g) = get("a:gradFill") {
-            // One colour stands for the blend.
-            g.path(&["a:gsLst", "a:gs"]).and_then(|s| self.color(s))
-        } else if get("a:blipFill").is_some() || get("a:pattFill").is_some() {
-            get("a:pattFill").and_then(|p| self.color(p.get("a:bgClr")?))
-        } else {
-            styled("a:fillRef").and_then(|r| self.color(r))
-        };
-        let line = match get("a:ln") {
-            Some(l) if l.get("a:noFill").is_some() => None,
-            Some(l) => self.line(l).or_else(|| {
-                let (color, _) = styled("a:lnRef").and_then(|r| self.color(r))?;
-                Some(Line { width: emu(l, "w").unwrap_or(0.75), color, style: LineStyle::Single })
-            }),
-            None => styled("a:lnRef").and_then(|r| self.color(r)).map(|(color, _)| Line {
-                width: 1.0,
-                color,
-                style: LineStyle::Single,
-            }),
-        };
-        let xfrm = get("a:xfrm");
-        let mut outline = props.map_or(Outline::Rect, outline);
-        if let Outline::Path(p, _) = &mut outline {
-            for (x, y) in p {
-                if flag(xfrm, "flipH") {
-                    *x = 1.0 - *x;
+    /// The picture that `pic:blipFill` or `a:blipFill` names, with what is cut off and how it is coloured.
+    fn image(&self, fill: &El) -> Option<Image> {
+        let blip = fill.get("a:blip")?;
+        let part = blip.attr("r:embed").and_then(|id| self.image_part(id))?;
+        let source = fill.get("a:srcRect");
+        let cut = |a: &str| source.and_then(|r| thousandths(r, a)).unwrap_or(0.0);
+        Some(Image {
+            part,
+            crop: Edges { top: cut("t"), left: cut("l"), bottom: cut("b"), right: cut("r") },
+            turn: 0.0,
+            flip: (false, false),
+            line: None,
+            outline: Outline::Rect,
+            tone: self.tone(blip),
+            tiles: None,
+        })
+    }
+
+    fn tone(&self, blip: &El) -> Tone {
+        let mut tone = Tone::default();
+        for e in blip.els() {
+            let part = |a: &str| (thousandths(e, a).unwrap_or(0.0) * 1000.0).round().clamp(-1000.0, 1000.0) as i16;
+            match e.local() {
+                "lum" => (tone.bright, tone.contrast) = (part("bright"), part("contrast")),
+                "grayscl" => tone.colors = Colors::Grey,
+                "biLevel" => tone.colors = Colors::Ink(part("thresh").unsigned_abs()),
+                "alphaModFix" => tone.faint = e.attr("amt").map_or(0, |_| 1000 - part("amt").unsigned_abs()),
+                "duotone" => {
+                    let mut two = e.els().filter_map(|c| self.one_color(c)).map(|c| c.0);
+                    if let Some((a, z)) = two.next().zip(two.next()) {
+                        tone.colors = Colors::Two(a, z);
+                    }
                 }
-                if flag(xfrm, "flipV") {
-                    *y = 1.0 - *y;
-                }
+                _ => {}
             }
         }
+        tone
+    }
+
+    /// What the properties of a shape or a group say about its fill: nothing, no fill, or this one.
+    fn fill(&self, props: Option<&El>, group: Option<&Fill>) -> Option<Option<Fill>> {
+        let plain = |(color, alpha)| Fill::Plain(color, alpha);
+        props?.els().find_map(|f| {
+            Some(match f.name.as_str() {
+                "a:noFill" => None,
+                "a:solidFill" => self.color(f).map(plain),
+                "a:gradFill" => self.blend(f),
+                "a:blipFill" => self.picture_fill(f),
+                "a:pattFill" => self.pattern(f).map(plain),
+                "a:grpFill" => group.cloned(),
+                _ => return None,
+            })
+        })
+    }
+
+    /// GB-08: patterns are not drawn yet. The colour that one sees from afar stands for them.
+    fn pattern(&self, f: &El) -> Option<(Rgb, f32)> {
+        let (front, back) =
+            (f.get("a:fgClr").and_then(|c| self.color(c)), f.get("a:bgClr").and_then(|c| self.color(c)));
+        let ((front, a), (back, b)) = (front.or(back)?, back.or(front)?);
+        let name = f.attr("prst").unwrap_or("pct50");
+        let part = match name.strip_prefix("pct").and_then(number) {
+            Some(percent) => percent / 100.0,
+            None if name.starts_with("dk") => 0.5,
+            None => 0.25,
+        };
+        let mix = |x: f32, y: f32| x * part + y * (1.0 - part);
+        let (x, y) = (front.parts(), back.parts());
+        Some((Rgb::of([mix(x[0], y[0]), mix(x[1], y[1]), mix(x[2], y[2])]), mix(a, b)))
+    }
+
+    fn blend(&self, f: &El) -> Option<Fill> {
+        let stop = |s: &El| {
+            let (color, alpha) = self.color(s)?;
+            let at = (thousandths(s, "pos")? * 1000.0).round().clamp(0.0, 1000.0) as u16;
+            Some(Stop { at, color, alpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8 })
+        };
+        let stops: Vec<Stop> = f.get("a:gsLst")?.els().filter_map(stop).collect();
+        let run = match f.get("a:path") {
+            Some(p) => {
+                let to = p.get("a:fillToRect");
+                let side = |a: &str| to.and_then(|t| thousandths(t, a)).unwrap_or(0.0).clamp(0.0, 1.0);
+                let middle = |near: f32, far: f32| ((near + 1.0 - far) * 500.0).round() as i16;
+                // GB-03: Word draws circles around the middle, whatever the document says about where they begin.
+                match p.attr("path") {
+                    Some("circle") => Run::Round,
+                    _ => Run::Frames(middle(side("l"), side("r")), middle(side("t"), side("b"))),
+                }
+            }
+            None => {
+                let angle = f.get("a:lin").and_then(|l| number(l.attr("ang")?)).unwrap_or(0.0);
+                Run::Along((angle / 6000.0).round().rem_euclid(3600.0) as i16)
+            }
+        };
+        let one = stops.first().map(|s| Fill::Plain(s.color, f32::from(s.alpha) / 255.0));
+        let turns = !matches!(f.attr("rotWithShape"), Some("0" | "false"));
+        Blend::new(stops, run, turns).map(|b| Fill::Blend(Arc::new(b))).or(one)
+    }
+
+    fn picture_fill(&self, f: &El) -> Option<Fill> {
+        let image = self.image(f)?;
+        Some(Fill::Picture(match f.get("a:tile") {
+            Some(t) => {
+                let scale = |a: &str| thousandths(t, a).unwrap_or(1.0).abs().max(0.01);
+                Image { tiles: Some((scale("sx"), scale("sy"))), ..image }
+            }
+            None => {
+                let to = f.path(&["a:stretch", "a:fillRect"]);
+                let side = |a: &str| to.and_then(|t| thousandths(t, a)).unwrap_or(0.0);
+                let (l, t) = (side("l"), side("t"));
+                let lies = Rect::new(l, t, 1.0 - l - side("r"), 1.0 - t - side("b"));
+                image.seen_from(lies, Rect::new(0.0, 0.0, 1.0, 1.0))
+            }
+        }))
+    }
+
+    fn shape(&self, e: &El, size: (f32, f32), group: Option<&Fill>) -> Art {
+        let props = e.get("wps:spPr");
+        let style = e.get("wps:style");
+        // A number and a colour, for something that the theme describes. 0 and 1000 stand for nothing.
+        let styled = |name: &str| {
+            let r = style?.get(name)?;
+            let number = r.attr("idx").map_or(Some(1), |i| i.parse::<usize>().ok()).filter(|n| n % 1000 > 0)?;
+            Some((number, r))
+        };
+        let get = |name: &str| props.and_then(|p| p.get(name));
+        let fill = self.fill(props, group).unwrap_or_else(|| {
+            let (number, r) = styled("a:fillRef")?;
+            // A picture there belongs to the theme, where its number stands for something else.
+            let fill = self.snap.theme.fill(number, r.els().next()?).filter(|f| f.name != "a:blipFill");
+            let plain = || self.color(r).map(|(color, alpha)| Fill::Plain(color, alpha));
+            fill.map_or_else(plain, |f| self.fill(Some(&El::new("a:fill").child(f)), group).flatten())
+        });
+        let from_theme = styled("a:lnRef").and_then(|(number, r)| {
+            let color = r.els().next()?;
+            let plain = || El::new("a:ln").child(El::new("a:solidFill").child(color.clone()));
+            Some(self.snap.theme.line(number, color).unwrap_or_else(plain))
+        });
+        let line = match (get("a:ln"), from_theme) {
+            (Some(own), Some(theme)) => Some(line_over(own, theme)),
+            (own, theme) => own.cloned().or(theme),
+        };
+        // FL-19: text keeps clear of the inner half of the line, even when that does not show.
+        let clear = line.as_ref().and_then(|l| emu(l, "w")).map_or(0.0, |w| w / 2.0);
+        let line = line.filter(|l| l.get("a:noFill").is_none()).and_then(|l| self.line(&l));
+        let xfrm = get("a:xfrm");
+        let geometry = props.map_or(Geometry::plain(Outline::Rect), |p| Geometry::read(p, size));
+        let outline = geometry.outline.flipped(flips(xfrm));
         let body = e.get("wps:bodyPr");
         let text = e.path(&["wps:txbx", "w:txbxContent"]).map(|c| {
-            let inset = |a: &str, base: f32| body.and_then(|b| emu(b, a)).unwrap_or(base);
+            let inset = |a: &str, base: f32| body.and_then(|b| emu(b, a)).unwrap_or(base) + clear;
+            let goes_on = e.get("wps:txbx").is_some_and(|t| t.attr("id").is_some());
+            let full = if body.is_some_and(|b| b.get("a:spAutoFit").is_some()) {
+                Full::Grow
+            } else if goes_on || body.and_then(|b| b.attr("vert")).is_some_and(|v| v != "horz") {
+                Full::Show
+            } else {
+                Full::Cut
+            };
             self.text_box(
                 c,
+                geometry.text,
+                full,
                 Edges {
                     top: inset("tIns", 3.6),
                     left: inset("lIns", 7.2),
@@ -427,13 +638,24 @@ impl Ctx<'_> {
                     Some("b") => VAlign::Bottom,
                     _ => VAlign::Top,
                 },
-                style.and_then(|s| s.get("a:fontRef")).and_then(|r| self.color(r)).map(|(c, _)| c),
+                (
+                    body.and_then(|b| b.attr("wrap")) != Some("none"),
+                    style.and_then(|s| s.get("a:fontRef")).and_then(|r| self.color(r)).map(|(c, _)| c),
+                ),
             )
         });
         Art::Shape(Box::new(Shape { outline, fill, line, turn: turn(xfrm), text }))
     }
 
-    fn text_box(&self, content: &El, inset: Edges<f32>, valign: VAlign, ink: Option<Rgb>) -> Arc<TextBox> {
+    fn text_box(
+        &self,
+        content: &El,
+        area: Rect,
+        full: Full,
+        inset: Edges<f32>,
+        valign: VAlign,
+        (wraps, ink): (bool, Option<Rgb>),
+    ) -> Arc<TextBox> {
         let mut xml = String::new();
         content.els().for_each(|k| k.write(&mut xml));
         // The text in no two boxes may have the same ids, even if it is the same.
@@ -441,22 +663,32 @@ impl Ctx<'_> {
         (self.at, self.boxes.replace(self.boxes.get() + 1), &xml).hash(&mut hash);
         let hash = hash.finish();
         let blocks = write_doc::read_aside(&xml, (hash ^ (hash >> 32)) as u32).unwrap_or_default();
-        Arc::new(TextBox { blocks, inset, valign, ink, part: self.part.into() })
+        Arc::new(TextBox { blocks, area, inset, valign, full, wraps, ink, part: self.part.into() })
     }
 
     /// Members of a group, placed in a box of `size` points.
-    fn group(&self, e: &El, size: (f32, f32)) -> Vec<(Rect, Art)> {
-        let xfrm = e.path(&["wpg:grpSpPr", "a:xfrm"]);
+    fn group(&self, e: &El, size: (f32, f32), outer: Option<&Fill>) -> Vec<(Rect, Art)> {
+        let props = e.get("wpg:grpSpPr");
+        let fill = self.fill(props, outer).flatten();
+        let xfrm = props.and_then(|p| p.get("a:xfrm"));
         let pair =
             |name: &str, a: &str, b: &str| xfrm.and_then(|x| x.get(name)).and_then(|p| Some((emu(p, a)?, emu(p, b)?)));
         let off = pair("a:chOff", "x", "y").unwrap_or((0.0, 0.0));
         let inner = pair("a:chExt", "cx", "cy").unwrap_or(size);
         let scale = |a: f32, b: f32| if b > 0.0 { a / b } else { 1.0 };
         let scale = (scale(size.0, inner.0), scale(size.1, inner.1));
-        e.els().filter_map(|k| self.member(k, off, scale, (0.0, 0.0))).collect()
+        let all = e.els().filter_map(|k| self.member(k, off, scale, fill.as_ref().map(|f| (f, size)))).collect();
+        turned(all, size, turn(xfrm), flips(xfrm))
     }
 
-    fn member(&self, k: &El, off: (f32, f32), scale: (f32, f32), at: (f32, f32)) -> Option<(Rect, Art)> {
+    /// `fill` is that of the group, with the size of the group.
+    fn member(
+        &self,
+        k: &El,
+        off: (f32, f32),
+        scale: (f32, f32),
+        fill: Option<(&Fill, (f32, f32))>,
+    ) -> Option<(Rect, Art)> {
         let props = match k.name.as_str() {
             "pic:pic" => k.get("pic:spPr"),
             "wps:wsp" | "wps:cxnSp" => k.get("wps:spPr"),
@@ -466,218 +698,250 @@ impl Ctx<'_> {
         let xfrm = props?.get("a:xfrm")?;
         let (o, x) = (xfrm.get("a:off")?, xfrm.get("a:ext")?);
         let rect = Rect::new(
-            at.0 + (emu(o, "x")? - off.0) * scale.0,
-            at.1 + (emu(o, "y")? - off.1) * scale.1,
+            (emu(o, "x")? - off.0) * scale.0,
+            (emu(o, "y")? - off.1) * scale.1,
             emu(x, "cx")? * scale.0,
             emu(x, "cy")? * scale.1,
         );
-        Some((rect, self.art(k, (rect.w, rect.h))?))
+        // Each member shows its own part of a picture that fills the group.
+        let own = fill.map(|(fill, (w, h))| match fill {
+            Fill::Picture(i) if i.tiles.is_none() => {
+                Fill::Picture(i.clone().seen_from(Rect::new(0.0, 0.0, w, h), rect))
+            }
+            _ => fill.clone(),
+        });
+        Some((rect, self.art(k, (rect.w, rect.h), own.as_ref())?))
     }
 
     fn line(&self, l: &El) -> Option<Line> {
-        let (color, _) = self.color(l.get("a:solidFill")?)?;
-        let style = match l.get("a:prstDash").and_then(|d| d.attr("val")) {
-            Some("dot" | "sysDot") => LineStyle::Dotted,
-            Some("dash" | "sysDash" | "lgDash") => LineStyle::Dashed,
-            Some("dashDot" | "lgDashDot" | "sysDashDot") => LineStyle::DotDash,
-            _ => LineStyle::Single,
+        let (color, alpha) = match self.fill(Some(l), None)?? {
+            Fill::Plain(color, alpha) => (color, alpha),
+            // One colour stands for the blend.
+            Fill::Blend(b) => (b.stops[0].color, f32::from(b.stops[0].alpha) / 255.0),
+            Fill::Picture(..) => return None,
         };
-        Some(Line { width: emu(l, "w").unwrap_or(0.75), color, style })
+        let tips = (tip(l, "a:headEnd"), tip(l, "a:tailEnd"));
+        Some(Line { tips, alpha, ..Line::new(emu(l, "w").unwrap_or(0.75), color, dash(l)) })
     }
 
     /// The colour held by an element such as `a:solidFill`, with its opacity.
     fn color(&self, holder: &El) -> Option<(Rgb, f32)> {
-        let e = holder.els().find(|k| k.name.ends_with("Clr"))?;
+        holder.els().find_map(|e| self.one_color(e))
+    }
+
+    /// The colour that an element such as `a:srgbClr` is, with its opacity.
+    fn one_color(&self, e: &El) -> Option<(Rgb, f32)> {
         let base = match e.name.as_str() {
             "a:srgbClr" => Rgb::hex(e.attr("val")?)?,
             "a:sysClr" => Rgb::hex(e.attr("lastClr")?)?,
-            "a:schemeClr" => self.snap.theme.color(e.attr("val")?, None, None)?,
+            "a:schemeClr" => self.snap.theme.drawn(e.attr("val")?)?,
             "a:prstClr" => named_color(e.attr("val")?),
+            "a:hslClr" => {
+                let hue = number(e.attr("hue")?)? / 60_000.0 / 60.0;
+                let hsl = [hue, thousandths(e, "sat")?, thousandths(e, "lum")?];
+                Rgb::of(in_hsl([0.0; 3], |_| hsl))
+            }
+            "a:scrgbClr" => {
+                let [r, g, b] = ["r", "g", "b"].map(|part| thousandths(e, part).unwrap_or(0.0));
+                Rgb::of([r, g, b].map(from_light))
+            }
             _ => return None,
         };
-        let (mut rgb, mut alpha) = (base, 1.0);
+        let (mut rgb, mut alpha) = (base.parts(), 1.0);
         for m in e.els() {
-            let v = m.attr("val").and_then(|v| v.trim_end_matches('%').parse::<f32>().ok()).unwrap_or(0.0) / 100_000.0;
-            match m.local() {
-                "lumMod" => rgb = with_lightness(rgb, |l| l * v),
-                "lumOff" => rgb = with_lightness(rgb, |l| l + v),
-                "shade" => rgb = Rgb(dim(rgb.0, v), dim(rgb.1, v), dim(rgb.2, v)),
-                "tint" => rgb = Rgb(255 - dim(255 - rgb.0, v), 255 - dim(255 - rgb.1, v), 255 - dim(255 - rgb.2, v)),
-                "alpha" => alpha = v,
-                _ => {}
+            let v = m.attr("val").and_then(|v| number(v.trim_end_matches('%'))).unwrap_or(0.0) / 100_000.0;
+            rgb = match m.local() {
+                "lumMod" => in_hsl(rgb, |[h, s, l]| [h, s, l * v]),
+                "lumOff" => in_hsl(rgb, |[h, s, l]| [h, s, l + v]),
+                "satMod" => in_hsl(rgb, |[h, s, l]| [h, s * v, l]),
+                "satOff" => in_hsl(rgb, |[h, s, l]| [h, (s + v).max(0.0), l]),
+                "hueMod" => in_hsl(rgb, |[h, s, l]| [h * v, s, l]),
+                // Written in 60,000ths of a degree, where a step of the hue is 60 degrees.
+                "hueOff" => in_hsl(rgb, |[h, s, l]| [h + v / 36.0, s, l]),
+                // GB-02: by how much light there is, not by the numbers that stand for it.
+                "shade" => rgb.map(|c| from_light(light(c) * v)),
+                "tint" => rgb.map(|c| from_light(1.0 - (1.0 - light(c)) * v)),
+                "alpha" => {
+                    alpha = v;
+                    rgb
+                }
+                "alphaMod" => {
+                    alpha *= v;
+                    rgb
+                }
+                "alphaOff" => {
+                    alpha += v;
+                    rgb
+                }
+                _ => rgb,
             }
         }
-        Some((rgb, alpha))
-    }
-
-    /// Drawings in the older format, still used for embedded objects and watermarks.
-    fn vml(&self, e: &El) -> Option<Drawing> {
-        let shape = e.els().find(|k| {
-            matches!(k.name.as_str(), "v:shape" | "v:rect" | "v:roundrect" | "v:oval" | "v:line" | "v:group")
-        })?;
-        let style: Vec<(String, String)> = shape
-            .attr("style")
-            .unwrap_or_default()
-            .split(';')
-            .filter_map(|p| p.split_once(':'))
-            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
-            .collect();
-        let get = |k: &str| style.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        let size = (get("width").and_then(css).unwrap_or(0.0), get("height").and_then(css).unwrap_or(0.0));
-        let off = |v: Option<&str>| matches!(v, Some("f" | "false"));
-        let art = if let Some(image) = shape.find("v:imagedata") {
-            let cut = |a: &str| {
-                image
-                    .attr(a)
-                    .and_then(|v| match v.strip_suffix('f') {
-                        Some(f) => f.parse::<f32>().ok().map(|f| f / 65_536.0),
-                        None => v.parse::<f32>().ok(),
-                    })
-                    .unwrap_or(0.0)
-            };
-            let part = image.attr("r:id").or_else(|| image.attr("r:pict")).and_then(|id| self.image_part(id))?;
-            Art::Image(Image {
-                part,
-                crop: Edges {
-                    top: cut("croptop"),
-                    left: cut("cropleft"),
-                    bottom: cut("cropbottom"),
-                    right: cut("cropright"),
-                },
-                turn: 0.0,
-                flip: (false, false),
-                line: None,
-            })
-        } else if shape.name == "v:group" || shape.find("v:textpath").is_some() {
-            Art::Missing("drawing")
-        } else {
-            let color = |a: &str, base: Option<Rgb>| {
-                shape.attr(a).map_or(base, |c| {
-                    let c = c.split_whitespace().next().unwrap_or_default();
-                    if c.starts_with('#') { Rgb::hex(c).or_else(|| short_hex(c)) } else { Some(named_color(c)) }
-                })
-            };
-            let text = shape
-                .find("w:txbxContent")
-                .map(|c| self.text_box(c, Edges { top: 3.6, left: 7.2, bottom: 3.6, right: 7.2 }, VAlign::Top, None));
-            Art::Shape(Box::new(Shape {
-                outline: match shape.name.as_str() {
-                    "v:oval" => Outline::Ellipse,
-                    "v:roundrect" => Outline::Round(0.17),
-                    _ => Outline::Rect,
-                },
-                fill: color("fillcolor", Some(Rgb(255, 255, 255)))
-                    .filter(|_| !off(shape.attr("filled")))
-                    .map(|c| (c, 1.0)),
-                line: color("strokecolor", Some(Rgb(0, 0, 0))).filter(|_| !off(shape.attr("stroked"))).map(|color| {
-                    Line {
-                        width: shape.attr("strokeweight").and_then(css).unwrap_or(0.75),
-                        color,
-                        style: LineStyle::Single,
-                    }
-                }),
-                turn: 0.0,
-                text,
-            }))
-        };
-        let place = if get("position") == Some("absolute") {
-            let from = |k: &str| match get(k) {
-                Some("page") => From::Page,
-                Some("margin") => From::Margin,
-                Some("char") => From::Character,
-                Some("line") => From::Line,
-                _ if k.contains("horizontal") => From::Column,
-                _ => From::Paragraph,
-            };
-            let how = |align: &str, offset: &str| match get(align) {
-                Some("center") => How::Center,
-                Some("left" | "top" | "inside") => How::Start,
-                Some("right" | "bottom" | "outside") => How::End,
-                _ => How::Offset(get(offset).and_then(css).unwrap_or(0.0)),
-            };
-            let order = get("z-index").and_then(|z| z.parse::<i64>().ok()).unwrap_or(0);
-            let wrap = e.find("w10:wrap").and_then(|w| w.attr("type"));
-            Place::Anchor(Anchor {
-                x: Along {
-                    from: from("mso-position-horizontal-relative"),
-                    how: how("mso-position-horizontal", "margin-left"),
-                },
-                y: Along {
-                    from: from("mso-position-vertical-relative"),
-                    how: how("mso-position-vertical", "margin-top"),
-                },
-                wrap: match wrap {
-                    Some("square" | "tight" | "through") => Wrap::Square(Side::Both),
-                    Some("topAndBottom") => Wrap::TopBottom,
-                    _ => Wrap::None,
-                },
-                gap: Edges { top: 0.0, left: 9.0, bottom: 0.0, right: 9.0 },
-                behind: order < 0,
-                order,
-                relative: (None, None),
-            })
-        } else {
-            Place::Inline
-        };
-        Some(Drawing { size, place, art, alt: shape.attr("alt").unwrap_or_default().to_string() })
+        Some((Rgb::of(rgb), alpha.clamp(0.0, 1.0)))
     }
 }
 
+/// What is in a group, once that is mirrored and then turned around its middle.
+fn turned(all: Vec<(Rect, Art)>, size: (f32, f32), degrees: f32, flip: (bool, bool)) -> Vec<(Rect, Art)> {
+    if degrees == 0.0 && flip == (false, false) {
+        return all;
+    }
+    let whole = Rect::new(0.0, 0.0, size.0, size.1);
+    let mut out = Vec::new();
+    for (mut r, mut art) in all {
+        if let Art::Group(inner) = art {
+            let inner = inner.into_iter().map(|(place, a)| (place.moved(r.x, r.y), a)).collect();
+            out.extend(turned(inner, size, degrees, flip));
+            continue;
+        }
+        if flip.0 {
+            r.x = size.0 - r.right();
+        }
+        if flip.1 {
+            r.y = size.1 - r.bottom();
+        }
+        let (x, y) = r.middle();
+        let (to_x, to_y) = whole.turned(degrees, x, y);
+        r = r.moved(to_x - x, to_y - y);
+        // What is turned to the right is turned to the left in a mirror.
+        let own = |turn: f32| if flip.0 != flip.1 { degrees - turn } else { degrees + turn };
+        match &mut art {
+            Art::Image(i) => {
+                i.turn = own(i.turn);
+                i.flip = (i.flip.0 != flip.0, i.flip.1 != flip.1);
+                i.outline = i.outline.clone().flipped(flip);
+            }
+            Art::Shape(s) => {
+                s.turn = own(s.turn);
+                s.outline = s.outline.clone().flipped(flip);
+            }
+            Art::Group(_) | Art::Missing(_) => {}
+        }
+        out.push((r, art));
+    }
+    out
+}
+
 fn turn(xfrm: Option<&El>) -> f32 {
-    xfrm.and_then(|x| x.attr("rot")?.parse::<f32>().ok()).unwrap_or(0.0) / 60_000.0
+    xfrm.and_then(|x| number(x.attr("rot")?)).unwrap_or(0.0) / 60_000.0
+}
+
+fn flips(xfrm: Option<&El>) -> (bool, bool) {
+    (flag(xfrm, "flipH"), flag(xfrm, "flipV"))
+}
+
+/// An attribute in thousandths of a percent, as a part of the whole.
+fn thousandths(e: &El, name: &str) -> Option<f32> {
+    number(e.attr(name)?).map(|v| v / 100_000.0)
+}
+
+fn dash(l: &El) -> LineStyle {
+    if l.get("a:custDash").is_some() {
+        return LineStyle::Dashed;
+    }
+    match l.get("a:prstDash").and_then(|d| d.attr("val")) {
+        Some("dot" | "sysDot") => LineStyle::Dotted,
+        Some("dash" | "sysDash" | "lgDash") => LineStyle::Dashed,
+        Some("dashDot" | "lgDashDot" | "sysDashDot" | "lgDashDotDot" | "sysDashDotDot") => LineStyle::DotDash,
+        _ => LineStyle::Single,
+    }
+}
+
+fn tip(l: &El, name: &str) -> Option<Tip> {
+    let e = l.get(name)?;
+    let kind = match e.attr("type")? {
+        "triangle" => TipKind::Triangle,
+        "stealth" => TipKind::Stealth,
+        "arrow" => TipKind::Open,
+        "diamond" => TipKind::Diamond,
+        "oval" => TipKind::Oval,
+        _ => return None,
+    };
+    let size = |a: &str| match e.attr(a) {
+        Some("sm") => 2.0,
+        Some("lg") => 5.0,
+        _ => 3.0,
+    };
+    Some(Tip { kind, width: size("w"), length: size("len") })
 }
 
 fn flag(e: Option<&El>, name: &str) -> bool {
     e.and_then(|e| e.attr(name)).is_some_and(|v| matches!(v, "1" | "true"))
 }
 
-fn dim(c: u8, by: f32) -> u8 {
-    (f32::from(c) * by).round().clamp(0.0, 255.0) as u8
+/// How much light a part of a colour stands for, both from 0 to 1.
+fn light(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-fn short_hex(c: &str) -> Option<Rgb> {
-    let d: Vec<u8> = c.trim_start_matches('#').chars().filter_map(|c| c.to_digit(16)).map(|d| d as u8 * 17).collect();
-    (d.len() == 3).then(|| Rgb(d[0], d[1], d[2]))
+fn from_light(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
+
+/// The line of a shape, with what it does not say about it taken from the theme.
+fn line_over(own: &El, theme: El) -> El {
+    let kind = |e: &El| match e.local() {
+        "solidFill" | "gradFill" | "pattFill" | "noFill" => 0,
+        "prstDash" | "custDash" => 1,
+        "round" | "bevel" | "miter" => 2,
+        "headEnd" => 3,
+        "tailEnd" => 4,
+        _ => 5,
+    };
+    let mut all = own.clone();
+    for (name, value) in &theme.attrs {
+        if own.attr(name).is_none() {
+            all.set(name, value);
+        }
+    }
+    all.kids
+        .extend(theme.kids.into_iter().filter(|k| matches!(k, Node::El(t) if own.els().all(|e| kind(e) != kind(t)))));
+    all
+}
+
+/// Colours by name, as in web pages. After them come those of the parts of windows, as Windows has them.
+const COLORS: &str = "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 \
+black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 \
+cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc \
+crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 \
+darkgreen 006400 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 \
+darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b \
+darkslategray 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff \
+dimgray 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff \
+gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f \
+honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa \
+lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 \
+lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightpink ffb6c1 \
+lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightsteelblue b0c4de \
+lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 \
+mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 \
+mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 \
+midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 \
+oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 \
+palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 \
+peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 red ff0000 \
+rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 \
+seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 snow fffafa \
+springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 \
+violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 \
+window ffffff buttonface f0f0f0 menu f0f0f0 scrollbar c8c8c8 threedface f0f0f0 buttonhighlight ffffff \
+buttonshadow a0a0a0 graytext 6d6d6d highlight 0078d7 highlighttext ffffff infobackground ffffe1";
 
 fn named_color(name: &str) -> Rgb {
-    match name.to_ascii_lowercase().as_str() {
-        "white" | "window" => Rgb(255, 255, 255),
-        "red" => Rgb(255, 0, 0),
-        "green" => Rgb(0, 128, 0),
-        "lime" => Rgb(0, 255, 0),
-        "blue" => Rgb(0, 0, 255),
-        "yellow" => Rgb(255, 255, 0),
-        "gray" | "grey" => Rgb(128, 128, 128),
-        "silver" => Rgb(192, 192, 192),
-        "maroon" => Rgb(128, 0, 0),
-        "navy" => Rgb(0, 0, 128),
-        "teal" => Rgb(0, 128, 128),
-        "purple" => Rgb(128, 0, 128),
-        "olive" => Rgb(128, 128, 0),
-        "aqua" | "cyan" => Rgb(0, 255, 255),
-        "fuchsia" | "magenta" => Rgb(255, 0, 255),
-        "orange" => Rgb(255, 165, 0),
-        _ => Rgb(0, 0, 0),
-    }
-}
-
-/// A length as written in style attributes. A bare number counts pixels... except that Word
-/// writes points without a unit only for zero.
-fn css(v: &str) -> Option<f32> {
-    let v = v.trim();
-    let split = v.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(v.len());
-    let n: f32 = v[..split].trim().parse().ok()?;
-    Some(match &v[split..] {
-        "in" => n * 72.0,
-        "cm" => n * 72.0 / 2.54,
-        "mm" => n * 72.0 / 25.4,
-        "px" => n * 0.75,
-        "pc" => n * 12.0,
-        "emu" => n / EMU,
-        "%" => return None,
-        _ => n,
-    })
+    let name = name.to_ascii_lowercase().replace("grey", "gray");
+    // Drawings have short words for some.
+    let long = [("dk", "dark"), ("lt", "light"), ("med", "medium")].into_iter();
+    let long = long.filter_map(|(short, long)| Some(format!("{long}{}", name.strip_prefix(short)?)));
+    let known = |name: &str| {
+        let mut words = COLORS.split_whitespace();
+        while let Some((n, hex)) = words.next().zip(words.next()) {
+            if n == name {
+                return Rgb::hex(hex);
+            }
+        }
+        None
+    };
+    known(&name).or_else(|| long.filter_map(|n| known(&n)).next()).unwrap_or(Rgb(0, 0, 0))
 }
 
 fn anchor(h: &El) -> Anchor {
@@ -697,7 +961,7 @@ fn anchor(h: &El) -> Anchor {
             _ => From::Column,
         };
         let part = e.and_then(|e| e.els().find(|k| k.name.starts_with("wp14:pctPos")));
-        let how = if let Some(p) = part.and_then(|p| p.text().trim().parse::<f32>().ok()) {
+        let how = if let Some(p) = part.and_then(|p| number(&p.text())) {
             How::Part(p / 100_000.0)
         } else if let Some(a) = e.and_then(|e| e.get("wp:align")) {
             match a.text().trim() {
@@ -706,7 +970,7 @@ fn anchor(h: &El) -> Anchor {
                 _ => How::Start,
             }
         } else {
-            let n = e.and_then(|e| e.get("wp:posOffset")).and_then(|o| o.text().trim().parse::<f32>().ok());
+            let n = e.and_then(|e| e.get("wp:posOffset")).and_then(|o| number(&o.text()));
             How::Offset(n.unwrap_or(0.0) / EMU)
         };
         Along { from, how }
@@ -724,7 +988,7 @@ fn anchor(h: &El) -> Anchor {
             Some("page") => From::Page,
             _ => From::Margin,
         };
-        let v = e.get(pct)?.text().trim().parse::<f32>().ok()?;
+        let v = number(&e.get(pct)?.text())?;
         (v > 0.0).then_some((from, v / 100_000.0))
     };
     let d = |a: &str| emu(h, a).unwrap_or(0.0);
@@ -748,76 +1012,4 @@ fn anchor(h: &El) -> Anchor {
         order: h.attr("relativeHeight").and_then(|r| r.parse().ok()).unwrap_or(0),
         relative: (size("wp14:sizeRelH", "wp14:pctWidth"), size("wp14:sizeRelV", "wp14:pctHeight")),
     }
-}
-
-fn outline(props: &El) -> Outline {
-    if let Some(path) = props.path(&["a:custGeom", "a:pathLst", "a:path"]) {
-        return custom(path).unwrap_or(Outline::Rect);
-    }
-    let Some(g) = props.get("a:prstGeom") else { return Outline::Rect };
-    let adjust = g
-        .path(&["a:avLst", "a:gd"])
-        .and_then(|d| d.attr("fmla")?.strip_prefix("val ")?.trim().parse::<f32>().ok())
-        .map(|v| v / 100_000.0);
-    let p = |v: &[(f32, f32)]| Outline::Path(v.to_vec(), true);
-    match g.attr("prst").unwrap_or("rect") {
-        "roundRect" | "round2SameRect" | "flowChartAlternateProcess" => Outline::Round(adjust.unwrap_or(0.166_67)),
-        "ellipse" | "flowChartConnector" => Outline::Ellipse,
-        "flowChartTerminator" => Outline::Round(0.5),
-        "line" | "straightConnector1" => Outline::Path(vec![(0.0, 0.0), (1.0, 1.0)], false),
-        "bentConnector3" => Outline::Path(vec![(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (1.0, 1.0)], false),
-        "triangle" | "flowChartExtract" => p(&[(adjust.unwrap_or(0.5), 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "rtTriangle" => p(&[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "diamond" | "flowChartDecision" => p(&[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
-        "parallelogram" | "flowChartInputOutput" => p(&[(0.25, 0.0), (1.0, 0.0), (0.75, 1.0), (0.0, 1.0)]),
-        "trapezoid" => p(&[(0.25, 0.0), (0.75, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "homePlate" => p(&[(0.0, 0.0), (0.75, 0.0), (1.0, 0.5), (0.75, 1.0), (0.0, 1.0)]),
-        "chevron" => p(&[(0.0, 0.0), (0.75, 0.0), (1.0, 0.5), (0.75, 1.0), (0.0, 1.0), (0.25, 0.5)]),
-        "hexagon" => p(&[(0.25, 0.0), (0.75, 0.0), (1.0, 0.5), (0.75, 1.0), (0.25, 1.0), (0.0, 0.5)]),
-        "pentagon" => p(&[(0.5, 0.0), (1.0, 0.38), (0.81, 1.0), (0.19, 1.0), (0.0, 0.38)]),
-        "rightArrow" => p(&[(0.0, 0.25), (0.6, 0.25), (0.6, 0.0), (1.0, 0.5), (0.6, 1.0), (0.6, 0.75), (0.0, 0.75)]),
-        "leftArrow" => p(&[(1.0, 0.25), (0.4, 0.25), (0.4, 0.0), (0.0, 0.5), (0.4, 1.0), (0.4, 0.75), (1.0, 0.75)]),
-        "downArrow" => p(&[(0.25, 0.0), (0.25, 0.6), (0.0, 0.6), (0.5, 1.0), (1.0, 0.6), (0.75, 0.6), (0.75, 0.0)]),
-        "upArrow" => p(&[(0.25, 1.0), (0.25, 0.4), (0.0, 0.4), (0.5, 0.0), (1.0, 0.4), (0.75, 0.4), (0.75, 1.0)]),
-        "star5" => {
-            let point = |i: usize| {
-                let r = if i.is_multiple_of(2) { 0.5 } else { 0.19 };
-                let a = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
-                (0.5 + r * a.cos(), 0.5 + r * a.sin())
-            };
-            p(&(0..10).map(point).collect::<Vec<_>>())
-        }
-        _ => Outline::Rect,
-    }
-}
-
-/// A free shape. Curves are drawn as short straight steps.
-fn custom(path: &El) -> Option<Outline> {
-    let n = |e: &El, a: &str| e.attr(a)?.parse::<f32>().ok();
-    let (w, h) = (n(path, "w").filter(|w| *w > 0.0)?, n(path, "h").filter(|h| *h > 0.0)?);
-    let point = |e: &El| Some((n(e, "x")? / w, n(e, "y")? / h));
-    let (mut out, mut closed) = (Vec::new(), false);
-    for step in path.els() {
-        let pts: Vec<(f32, f32)> = step.els().filter_map(point).collect();
-        match (step.name.as_str(), pts.as_slice()) {
-            ("a:moveTo", [p]) if out.is_empty() => out.push(*p),
-            // Only the first of several outlines is drawn.
-            ("a:moveTo", _) => break,
-            ("a:lnTo", [p]) => out.push(*p),
-            ("a:cubicBezTo", [a, b, c]) => {
-                let s = *out.last()?;
-                for i in 1..=8 {
-                    let t = i as f32 / 8.0;
-                    let u = 1.0 - t;
-                    let at = |s: f32, a: f32, b: f32, c: f32| {
-                        u * u * u * s + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * c
-                    };
-                    out.push((at(s.0, a.0, b.0, c.0), at(s.1, a.1, b.1, c.1)));
-                }
-            }
-            ("a:close", _) => closed = true,
-            _ => {}
-        }
-    }
-    (out.len() > 1).then_some(Outline::Path(out, closed))
 }

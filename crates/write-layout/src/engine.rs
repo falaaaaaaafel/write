@@ -2,8 +2,9 @@
 use crate::{
     fonts::Fonts,
     line::{ParaBox, Rules, break_lines},
+    object::{Art, Drawing, Full},
     past::Past,
-    shape::{Around, NoteRef, PageValues, Shaped, shape},
+    shape::{Around, Kind, NoteRef, Object, PageValues, Shaped, shape},
     table::TableBox,
 };
 use rustc_hash::FxHashMap;
@@ -284,7 +285,9 @@ impl Engine {
             values: at.values,
             ink: at.ink,
         };
-        let shaped = Arc::new(shape(p, &format, &around, &mut self.fonts).expect("Write comes with fonts"));
+        let mut shaped = shape(p, &format, &around, &mut self.fonts).expect("Write comes with fonts");
+        self.fit_shapes(&mut shaped, at.values);
+        let shaped = Arc::new(shaped);
         self.paged |= shaped.paged;
         let key = (p.id, if shaped.paged { at.values.page } else { i32::MIN });
         let entry = ParaEntry {
@@ -301,6 +304,22 @@ impl Engine {
         };
         self.paras.insert(key, entry);
         key
+    }
+
+    /// Gives shapes that stand in the text like a letter the size that their own text asks for.
+    fn fit_shapes(&mut self, shaped: &mut Shaped, values: &PageValues) {
+        let others = std::mem::take(&mut self.paged);
+        for (n, o) in shaped.objects.iter_mut().enumerate() {
+            let Object::Drawing(d) = o else { continue };
+            let Art::Shape(s) = &d.art else { continue };
+            let Some(t) = s.text.as_ref().filter(|t| t.full == Full::Grow) else { continue };
+            let size = self.text_in(t, d.size, values).size;
+            *d = Arc::new(Drawing { size, ..(**d).clone() });
+            let own = shaped.clusters.iter_mut().filter(|c| c.kind == Kind::Object(n as u16));
+            own.for_each(|c| c.width = size.0);
+        }
+        shaped.paged |= self.paged;
+        self.paged |= others;
     }
 
     pub(crate) fn rules(&self, width: f32, at: &Setting) -> Rules {
