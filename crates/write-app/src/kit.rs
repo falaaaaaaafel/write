@@ -1,6 +1,7 @@
 //! The few kinds of controls that the window is made of.
 use crate::{
     act::{Act, Do, Drop, key_name},
+    assets::has_icon,
     home::{Spots, spotted},
     theme::{floating, theme},
 };
@@ -47,6 +48,7 @@ impl Blink {
 }
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
+    debug_assert!(has_icon(name), "there is no icon {name}");
     svg().path(format!("{name}.svg")).size(px(size)).flex_none().text_color(color)
 }
 
@@ -124,8 +126,25 @@ pub fn press(id: impl Into<ElementId>, name: impl Into<SharedString>, act: Act, 
 }
 
 /// A large button: a picture above its name.
-pub fn big(image: &'static str, tone: Hsla, name: &'static str, act: Act) -> Stateful<Div> {
-    face(image, tone, name, act).hover(|s| s.bg(theme().hover))
+pub fn big(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    face(image, tone, name, act, on).child(name).when(on, |d| d.hover(|s| s.bg(theme().hover)))
+}
+
+/// A large button that opens a list.
+pub fn opener(image: &'static str, tone: Hsla, name: &'static str, of: Drop, spots: &Spots, open: bool) -> Div {
+    let t = theme();
+    let label = div().flex().items_center().gap(px(4.)).child(name).child(icon("caret-down", 9., t.quiet));
+    let button = face(image, tone, name, Act::Drop(of), true)
+        .aria_expanded(open)
+        .child(label)
+        .when(open, |d| d.bg(t.chosen))
+        .when(!open, |d| d.hover(|s| s.bg(t.hover)));
+    spotted(button, of, spots)
+}
+
+/// A box to tick in the ribbon.
+pub fn flag(name: &'static str, on: bool, act: Act) -> Stateful<Div> {
+    check(name, Some(on)).tab_index(0).on_click(move |_, w, cx| w.dispatch_action(Box::new(Do(act.clone())), cx))
 }
 
 /// A small button: a picture next to its name.
@@ -308,14 +327,15 @@ pub fn labelled(name: &'static str, control: impl IntoElement) -> Div {
 /// A large button that stays down while what it stands for is on.
 pub fn toggle(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
     let t = theme();
-    face(image, tone, name, act)
+    face(image, tone, name, act, true)
+        .child(name)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |d| d.bg(t.chosen).border_color(t.chosen_edge))
         .when(!on, |d| d.hover(|s| s.bg(t.hover)))
 }
 
-fn face(image: &'static str, tone: Hsla, name: &'static str, act: Act) -> Stateful<Div> {
-    press(name, name, act, true)
+fn face(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    press(name, name, act, on)
         .flex()
         .flex_col()
         .items_center()
@@ -325,9 +345,8 @@ fn face(image: &'static str, tone: Hsla, name: &'static str, act: Act) -> Statef
         .min_w(px(62.))
         .px(px(10.))
         .rounded(px(10.))
-        .active(|s| s.bg(theme().press))
+        .when(on, |d| d.active(|s| s.bg(theme().press)))
         .child(icon(image, 30., tone))
-        .child(name)
 }
 
 /// Commands that belong together, with their name below.

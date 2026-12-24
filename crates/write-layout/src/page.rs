@@ -36,9 +36,8 @@ pub struct Page {
     pub items: Vec<Placed>,
     /// The areas that sections take up on this page.
     pub zones: Vec<(usize, Rect)>,
-    /// Which header and footer it shows, with the part they are in.
-    pub header: Option<(Which, String)>,
-    pub footer: Option<(Which, String)>,
+    /// Which of the headers and footers of its section it shows.
+    pub which: Which,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +132,33 @@ impl Layout {
         }
     }
 
+    /// The part with the header or footer of a page, when it has one.
+    pub fn margin(&self, page: usize, footer: bool) -> Option<&str> {
+        let page = self.pages.get(page)?;
+        let section = &self.sections[page.section];
+        let parts = if footer { &section.footers } else { &section.headers };
+        parts.get(&page.which).map(String::as_str)
+    }
+
+    /// The places of a paragraph in order. What shows several times, such as a header, counts where
+    /// it shows on the page `near`, or else where it shows first.
+    fn places(&self, id: NodeId, near: usize) -> &[(usize, usize)] {
+        let all = self.index.get(&id).map_or(&[][..], |v| v);
+        let mut from = 0;
+        let mut first = None;
+        while from < all.len() {
+            // It shows again from where its lines begin anew.
+            let start = |i: usize| self.text(all[i]).1.start;
+            let to = (from + 1..all.len()).find(|i| start(*i) <= start(i - 1)).unwrap_or(all.len());
+            if (all[from].0..=all[to - 1].0).contains(&near) {
+                return &all[from..to];
+            }
+            first.get_or_insert(from..to);
+            from = to;
+        }
+        first.map_or(&[], |r| &all[r])
+    }
+
     /// The first page that shows the paragraph.
     pub fn page_of(&self, id: NodeId) -> Option<usize> {
         self.index.get(&id).and_then(|v| v.first()).map(|(p, _)| *p)
@@ -150,12 +176,12 @@ impl Layout {
     }
 
     /// The lines of a paragraph in order. One that shows more than once, such as a table heading,
-    /// counts where it shows first.
-    pub fn lines(&self, id: NodeId) -> Vec<LineAt> {
+    /// counts where it is on the page `near`.
+    pub fn lines(&self, id: NodeId, near: usize) -> Vec<LineAt> {
         let mut out: Vec<LineAt> = Vec::new();
-        for place in self.index.get(&id).into_iter().flatten() {
+        for place in self.places(id, near) {
             let (para, lines, x, y) = self.text(*place);
-            for line in lines.clone().filter(|n| out.last().is_none_or(|l| l.line < *n)).collect::<Vec<_>>() {
+            for line in lines.clone() {
                 let l = &para.lines[line];
                 out.push(LineAt { page: place.0, line, x, width: para.width, top: y + l.top, height: l.height });
             }
@@ -164,9 +190,9 @@ impl Layout {
     }
 
     /// Where the caret before character `at` is. `end` keeps it at the end of a wrapped line.
-    pub fn caret(&self, id: NodeId, at: usize, end: bool) -> Option<Caret> {
+    pub fn caret(&self, id: NodeId, at: usize, end: bool, near: usize) -> Option<Caret> {
         let at = at as u32;
-        let places = self.index.get(&id)?;
+        let places = self.places(id, near);
         let mut found = None;
         for place in places {
             let (para, lines, ..) = self.text(*place);

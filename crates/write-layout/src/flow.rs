@@ -5,14 +5,14 @@ use crate::{
     object::{Along, Anchor, Art, From, How, Place, Rect, Side, Wrap},
     page::{Area, Layout, Page, Placed, What},
     past::{Common, Done, Made, Past, Start},
-    section::{Section, Start as Begin, Which, sections},
+    section::{Section, Start as Begin, sections},
     shape::{Force, Kind, NoteRef, Object, PageValues},
     stack::{ParaPart, Part, Stack, frame_space, framed, gap, joined, notes_on},
     table::{TableBox, stronger},
 };
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 use write_doc::{
-    Snapshot,
+    Snapshot, Which,
     format::{Border, Edges, Merge, ParaFormat, Rgb, VAlign},
     model::{Block, GroupKind, NodeId, Para},
     numbering::number,
@@ -52,7 +52,10 @@ pub(crate) struct Draft {
     /// Whether the section starts on this page.
     first: bool,
     number: i32,
+    /// What headers and footers leave for the text, with the first of the holes.
     body: Rect,
+    /// How many of the holes come from the header.
+    given: usize,
     back: Vec<(i64, Placed)>,
     main: Vec<Placed>,
     front: Vec<(i64, Placed)>,
@@ -139,6 +142,8 @@ struct Flow<'a> {
     scene: Arc<Scene>,
     items: Vec<Item>,
     sections: Arc<Vec<Section>>,
+    /// The sections as they are on even pages.
+    even: Arc<Vec<Section>>,
     s: State,
     done: Vec<Done>,
     /// How each page began, except where that is in the middle of a table.
@@ -155,6 +160,9 @@ struct Flow<'a> {
     /// Objects found late on this page that change what comes before them.
     known: Vec<Hole>,
     retries: usize,
+    /// What headers and footers leave for the text, where that is the same on every page: by section,
+    /// for even pages or not, and by kind.
+    rooms: HashMap<(usize, bool, Which), (Rect, Vec<Hole>)>,
     /// The number of pages in the document and in the section, as far as it is known.
     pages: i32,
     section_pages: i32,
@@ -194,6 +202,7 @@ pub fn layout(e: &mut Engine, snap: &Arc<Snapshot>) -> Layout {
     for attempt in 0..3 {
         let known = past.take().and_then(|p| p.common(&scene, &items, &secs).map(|c| (p, c)));
         let mut f = Flow::new(e, scene.clone(), std::mem::take(&mut items), secs.clone(), pages, known);
+        f.see_margins();
         f.run_all();
         let n = f.done.len() as i32;
         if n != pages && f.counts_pages && attempt < 2 {
@@ -239,11 +248,16 @@ impl<'a> Flow<'a> {
         pages: i32,
         past: Option<(Past, Common)>,
     ) -> Self {
+        let even = match scene.formats.mirrored {
+            true => Arc::new(sections.iter().map(Section::mirrored).collect()),
+            false => sections.clone(),
+        };
         let blank = Draft {
             section: 0,
             first: true,
             number: sections[0].number_start.unwrap_or(1),
             body: sections[0].body(),
+            given: 0,
             back: vec![],
             main: vec![],
             front: vec![],
@@ -277,6 +291,7 @@ impl<'a> Flow<'a> {
             scene,
             items,
             sections,
+            even,
             s,
             done: vec![],
             starts: vec![],
@@ -287,6 +302,7 @@ impl<'a> Flow<'a> {
             columns_start: None,
             known: vec![],
             retries: 0,
+            rooms: HashMap::new(),
             pages,
             section_pages: pages,
             counts_pages: false,
@@ -418,7 +434,12 @@ impl<'a> Flow<'a> {
     // --- Pages, columns and sections ----------------------------------------------------------
 
     fn section(&self) -> &Section {
-        &self.sections[self.s.section]
+        self.side(self.s.section, self.s.page.number)
+    }
+
+    /// A section as it is on the page with this number.
+    fn side(&self, section: usize, number: i32) -> &Section {
+        if number % 2 == 0 { &self.even[section] } else { &self.sections[section] }
     }
 
     fn values(&self) -> PageValues {
@@ -458,43 +479,13 @@ impl<'a> Flow<'a> {
     fn start_page(&mut self, number: i32, first: bool, fresh: Fresh) {
         self.s.fresh = fresh;
         let section = self.s.section;
-        let sec = self.sections[section].clone();
-        let mut body = sec.body();
-        let values = PageValues {
-            page: number,
-            format: sec.number_format.clone(),
-            pages: self.pages,
-            section_pages: self.section_pages,
-        };
-        let mut holes = Vec::new();
-        // HD-04: tall headers and footers push the text.
-        if let Some((_, part)) = self.header_part(&sec, first, number, false)
-            && let Some(h) = self.margin_room(&part, &sec, &values)
-        {
-            if !sec.fixed.0 {
-                let low = sec.header + h.height;
-                if low > body.y {
-                    body.h -= low - body.y;
-                    body.y = low;
-                }
-            }
-            self.header_holes(&h, sec.header, &sec, &mut holes);
-        }
-        if let Some((_, part)) = self.header_part(&sec, first, number, true)
-            && let Some(f) = self.margin_room(&part, &sec, &values)
-            && !sec.fixed.1
-        {
-            let top = sec.size.1 - sec.footer - f.height;
-            if top < body.bottom() {
-                body.h = top - body.y;
-            }
-        }
-        body.h = body.h.max(20.0);
+        let (body, holes) = self.margins_leave(section, first, number);
         self.s.page = Draft {
             section,
             first,
             number,
             body,
+            given: holes.len(),
             back: vec![],
             main: vec![],
             front: vec![],
@@ -513,6 +504,77 @@ impl<'a> Flow<'a> {
         self.page_start = Some((self.s.clone(), self.done.len()));
     }
 
+    /// When headers and footers have changed, only they are made anew on pages where they leave the
+    /// text the same place as before. If they do not, all pages are.
+    fn see_margins(&mut self) {
+        let Some((mut past, common)) = self.past.take() else { return };
+        let changed = past.margins(&self.scene, &self.sections);
+        if !changed.is_empty() {
+            for d in &mut past.done {
+                let p = d.draft.clone();
+                let s = &self.sections[p.section];
+                let which = s.which(p.first, p.number, &self.scene.formats);
+                if ![s.headers.get(&which), s.footers.get(&which)].into_iter().flatten().any(|m| changed.contains(m)) {
+                    continue;
+                }
+                let (body, holes) = self.margins_leave(p.section, p.first, p.number);
+                if body != p.body || holes != p.holes[..p.given] {
+                    return;
+                }
+                d.made = None;
+            }
+        }
+        self.past = Some((past, common));
+    }
+
+    /// The area for text on a page, and what in it is taken by objects of the header.
+    fn margins_leave(&mut self, section: usize, first: bool, number: i32) -> (Rect, Vec<Hole>) {
+        let sec = self.side(section, number);
+        let which = sec.which(first, number, &self.scene.formats);
+        let key = (section, number % 2 == 0, which);
+        if let Some(known) = self.rooms.get(&key) {
+            return known.clone();
+        }
+        let sec = sec.clone();
+        let mut body = sec.body();
+        let values = PageValues {
+            page: number,
+            format: sec.number_format.clone(),
+            pages: self.pages,
+            section_pages: self.section_pages,
+        };
+        let mut holes = Vec::new();
+        // The numbers in them are filled in later, and do not count as numbers in the text.
+        let paged = std::mem::take(&mut self.e.paged);
+        // HD-04: tall headers and footers push the text.
+        if let Some(part) = sec.headers.get(&which)
+            && let Some(h) = self.margin_stack(part, &sec, &values)
+        {
+            if !sec.fixed.0 {
+                let low = sec.header + h.height;
+                if low > body.y {
+                    body.h -= low - body.y;
+                    body.y = low;
+                }
+            }
+            self.header_holes(&h, sec.header, &sec, &mut holes);
+        }
+        if let Some(part) = sec.footers.get(&which)
+            && let Some(f) = self.margin_stack(part, &sec, &values)
+            && !sec.fixed.1
+        {
+            let top = sec.size.1 - sec.footer - f.height;
+            if top < body.bottom() {
+                body.h = top - body.y;
+            }
+        }
+        body.h = body.h.max(20.0);
+        if !std::mem::replace(&mut self.e.paged, paged) {
+            self.rooms.insert(key, (body, holes.clone()));
+        }
+        (body, holes)
+    }
+
     fn header_holes(&mut self, h: &Stack, y: f32, sec: &Section, holes: &mut Vec<Hole>) {
         for part in &h.parts {
             let Part::Para(p) = part else { continue };
@@ -528,18 +590,6 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn header_part(&self, sec: &Section, first: bool, number: i32, footer: bool) -> Option<(Which, String)> {
-        let which = if first && sec.first_differs {
-            Which::First
-        } else if self.scene.formats.even_odd && number % 2 == 0 {
-            Which::Even
-        } else {
-            Which::Default
-        };
-        let map = if footer { &sec.footers } else { &sec.headers };
-        map.get(&which).map(|p| (which, p.clone()))
-    }
-
     fn margin_stack(&mut self, part: &str, sec: &Section, values: &PageValues) -> Option<Stack> {
         let snap = self.scene.snap.clone();
         let story = snap.story(part)?;
@@ -553,14 +603,6 @@ impl<'a> Flow<'a> {
             modern: self.scene.formats.mode >= 15,
         };
         Some(self.e.stack(&story.blocks, sec.body().w, &at))
-    }
-
-    /// The space that a header or footer takes. The numbers in it are filled in later.
-    fn margin_room(&mut self, part: &str, sec: &Section, values: &PageValues) -> Option<Stack> {
-        let paged = self.e.paged;
-        let stack = self.margin_stack(part, sec, values);
-        self.e.paged = paged;
-        stack
     }
 
     /// Puts what is left of footnotes from the page before at the bottom of this one.
@@ -1129,7 +1171,7 @@ impl<'a> Flow<'a> {
     /// has to be started again because one of them changes the text above.
     fn anchors(&mut self, p: &Arc<ParaBox>, y: f32) -> bool {
         let col = self.column();
-        let sec = self.sections[self.s.section].clone();
+        let sec = self.section().clone();
         for (n, (at, d)) in p.shaped.anchors.iter().enumerate() {
             let Place::Anchor(a) = &d.place else { continue };
             let owner = (p.para.id, n);
@@ -1241,7 +1283,7 @@ impl<'a> Flow<'a> {
         let (cx, cw) = self.column();
         let at = self.setting(item, &values);
         let t = self.e.table(g, cw, &at, true);
-        let sec = self.sections[self.s.section].clone();
+        let sec = self.section().clone();
         let f = t.format.float.clone().expect("checked by the caller");
         let (w, h) = (t.width(), t.height());
         if h > self.s.page.body.h * 0.95 {
@@ -1312,7 +1354,7 @@ impl<'a> Flow<'a> {
         if frame.width.is_none() {
             stack = self.e.stack(&blocks, width + 0.1, &at);
         }
-        let sec = self.sections[self.s.section].clone();
+        let sec = self.section().clone();
         let height = match frame.height {
             Some((h, true)) => h,
             Some((h, false)) => stack.height.max(h),
@@ -1595,7 +1637,7 @@ impl<'a> Flow<'a> {
 
     /// Floating objects inside cells, headers and text boxes. Text there does not go around them.
     fn stack_anchors(&mut self, p: &ParaPart, x: f32, dy: f32, area: Area, out: &mut Vec<Placed>) {
-        let sec = self.sections[self.s.section].clone();
+        let sec = self.section().clone();
         for (at, d) in p.para.shaped.anchors.clone() {
             let Place::Anchor(a) = &d.place else { continue };
             let mut size = d.size;
@@ -1718,21 +1760,20 @@ impl<'a> Flow<'a> {
     fn finish_page(&mut self, d: &Draft, counts: (i32, i32)) -> Page {
         // Text in shapes asks for these by itself.
         (self.pages, self.section_pages) = counts;
-        let sec = self.sections[d.section].clone();
+        let sec = self.side(d.section, d.number).clone();
+        let which = sec.which(d.first, d.number, &self.scene.formats);
         self.s.section = d.section;
         self.s.page.number = d.number;
         let values = self.values();
         let body = sec.body();
         // Behind the text of the page come the headers, and before that what is in them.
         let mut below: Vec<Placed> = Vec::new();
-        let header = self.header_part(&sec, d.first, d.number, false);
-        let footer = self.header_part(&sec, d.first, d.number, true);
-        if let Some((_, part)) = &header
+        if let Some(part) = sec.headers.get(&which)
             && let Some(h) = self.margin_stack(part, &sec, &values)
         {
             self.stack_items(&h, 0..h.atoms.len(), body.x, sec.header, Area::Header, &mut below);
         }
-        if let Some((_, part)) = &footer
+        if let Some(part) = sec.footers.get(&which)
             && let Some(f) = self.margin_stack(part, &sec, &values)
         {
             let y = sec.size.1 - sec.footer - f.height;
@@ -1769,8 +1810,7 @@ impl<'a> Flow<'a> {
             body: d.body,
             items,
             zones: d.zones.clone(),
-            header,
-            footer,
+            which,
         }
     }
 

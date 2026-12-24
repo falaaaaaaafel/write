@@ -3,7 +3,7 @@ use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::PathBuf;
 use write_doc::{
-    CharChange, ParaChange,
+    CharChange, PageChange, ParaChange,
     format::{Align, LineHeight},
     lists::ListKind,
 };
@@ -27,6 +27,10 @@ pub enum Drop {
     Levels,
     Spacing,
     Styles,
+    PageNumber,
+    Margins,
+    Orientation,
+    Size,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +102,25 @@ pub enum Act {
     /// Lets the numbers of a list begin again, or go on from the list before.
     RestartNumbers,
     ContinueNumbers,
+
+    /// Goes on on a new page, or puts an empty one where the caret is.
+    PageBreak,
+    BlankPage,
+    /// Changes the pages of the sections that are selected.
+    Pages(Vec<PageChange>),
+    /// To write in the header of the page, or in its footer.
+    Margin(bool),
+    /// To the next page that shows another header, or to one before.
+    MarginBeside(bool),
+    LeaveMargin,
+    /// Puts page numbers at the top or bottom of the pages, or where the caret is. With the flag that is
+    /// how many pages there are.
+    Numbers(bool, Align),
+    NumberHere(bool),
+    RemoveNumbers,
+    /// Dialogs: for the pages, opened at one of its tabs, and for how pages are numbered.
+    PageSetup(usize),
+    PageNumbers,
 
     Find,
     Replace,
@@ -185,6 +208,8 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("menu", Menu, DESK),
         ("enter", Enter, TEXT),
         ("shift-enter", LineBreak, TEXT),
+        ("ctrl-enter", PageBreak, DESK),
+        ("alt-shift-p", NumberHere(false), DESK),
         ("tab", Tab(false), DESK),
         ("shift-tab", Tab(true), DESK),
         ("ctrl-tab", Type("\t"), DESK),

@@ -26,7 +26,9 @@ Track changes dan komentar, mail merge, grafik, SmartArt, rumus, makro, AI, dan 
 masuk gelombang sesudahnya.
 
 Tombol yang belum berfungsi tidak ditampilkan. Jadi ribbon gelombang 1 hanya punya tab File, Home,
-Insert, Layout, dan View, dan lebih lengang daripada maketnya.
+Insert, Layout, dan View, dan lebih lengang daripada maketnya. Seperti di Word, tab tambahan muncul
+sendiri selama diperlukan: Header & Footer saat kursor ada di header atau footer, lalu tab untuk
+gambar dan tabel saat salah satunya terpilih.
 
 ## Tahap
 

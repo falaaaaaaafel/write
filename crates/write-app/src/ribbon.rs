@@ -16,6 +16,9 @@ impl Shell {
         let content = match self.tab {
             Tab::File => self.file_tab(),
             Tab::Home => self.home_tab(w, cx),
+            Tab::Insert => self.insert_tab(cx),
+            Tab::Layout => self.layout_tab(cx),
+            Tab::Margin => self.margin_tab(cx),
             Tab::View => self.view_tab(cx),
         };
         div()
@@ -68,10 +71,10 @@ impl Shell {
                 div()
                     .flex()
                     .gap(px(2.0))
-                    .child(big("file-plus-duo", t.blue, "New", Act::New))
-                    .child(big("folder-open-duo", t.amber, "Open", Act::Open))
-                    .child(big("floppy-disk-duo", t.green, "Save", Act::Save(After::Stay)))
-                    .child(big("floppy-disk-back-duo", t.green, "Save As", Act::SaveAs(After::Stay))),
+                    .child(big("file-plus-duo", t.blue, "New", Act::New, true))
+                    .child(big("folder-open-duo", t.amber, "Open", Act::Open, true))
+                    .child(big("floppy-disk-duo", t.green, "Save", Act::Save(After::Stay), true))
+                    .child(big("floppy-disk-back-duo", t.green, "Save As", Act::SaveAs(After::Stay), true)),
             ))
             .when(!none, |d| d.child(group("Recent", true, div().flex().gap(px(6.0)).children(cards))))
             .into_any_element()
@@ -95,8 +98,8 @@ impl Shell {
                 "Zoom",
                 false,
                 row(div())
-                    .child(big("magnifying-glass-minus-duo", t.green, "Zoom Out", Act::ZoomOut))
-                    .child(big("magnifying-glass-plus-duo", t.green, "Zoom In", Act::ZoomIn))
+                    .child(big("magnifying-glass-minus-duo", t.green, "Zoom Out", Act::ZoomOut, true))
+                    .child(big("magnifying-glass-plus-duo", t.green, "Zoom In", Act::ZoomIn, true))
                     .child(toggle("file-duo", t.green, "100%", Act::Zoom(Zoom::Free(1.0)), whole)),
             ))
             .child(group(

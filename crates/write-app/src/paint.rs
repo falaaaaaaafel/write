@@ -43,6 +43,9 @@ pub struct View<'a> {
     pub selected: &'a IdMap<Range<u32>>,
     /// Characters that are looked for, by paragraph.
     pub found: &'a IdMap<Vec<Range<u32>>>,
+    /// Draws only what is in the headers and footers, as that is what is being written, or only what is
+    /// not.
+    pub margins: Option<bool>,
 }
 
 impl View<'_> {
@@ -129,8 +132,12 @@ impl Painter {
         // Coloured areas so far, to choose between black and white for text without a colour.
         let mut fills: Vec<(Rect, Rgb)> = Vec::new();
         for item in &v.layout.pages[v.page].items {
+            let margin = matches!(item.area, Area::Header | Area::Footer);
+            if v.margins.is_some_and(|only| only != margin) {
+                continue;
+            }
             // Headers and footers step back while the text is being written.
-            let fade = if matches!(item.area, Area::Header | Area::Footer) { 0.62 } else { 1.0 };
+            let fade = if margin && v.margins.is_none() { 0.62 } else { 1.0 };
             match &item.what {
                 What::Fill { rect, color: c } => {
                     if v.shows(*rect) {

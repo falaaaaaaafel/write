@@ -240,14 +240,16 @@ impl Shell {
             true => small(image, t.blue, name, act, some).into_any_element(),
             false => bare(image, t.blue, name, act, some).into_any_element(),
         };
-        let clipboard =
-            div().flex().items_center().gap(px(4.0)).child(big("clipboard-duo", t.blue, "Paste", Act::Paste)).child(
-                column().gap(px(4.0)).child(clip("scissors-duo", "Cut", Act::Cut)).child(clip(
-                    "copy-duo",
-                    "Copy",
-                    Act::Copy,
-                )),
-            );
+        let clipboard = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(big("clipboard-duo", t.blue, "Paste", Act::Paste, true))
+            .child(column().gap(px(4.0)).child(clip("scissors-duo", "Cut", Act::Cut)).child(clip(
+                "copy-duo",
+                "Copy",
+                Act::Copy,
+            )));
 
         let row = || div().flex().items_center().gap(px(2.0));
         let on = |t: Toggle| look.has(t);
@@ -399,8 +401,8 @@ impl Shell {
         let t = theme();
         let open = self.menu.as_ref().is_some_and(|m| m.of == Some(Drop::Styles));
         if cards == 0 {
-            let button =
-                big("paint-brush-duo", t.violet, "Styles", Act::Drop(Drop::Styles)).when(open, |d| d.bg(t.chosen));
+            let button = big("paint-brush-duo", t.violet, "Styles", Act::Drop(Drop::Styles), true)
+                .when(open, |d| d.bg(t.chosen));
             return spotted(button, Drop::Styles, &self.home.spots).into_any_element();
         }
         let all = s.styles();
@@ -555,6 +557,7 @@ impl Shell {
                 };
                 lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
             }
+            Drop::PageNumber | Drop::Margins | Drop::Orientation | Drop::Size => self.page_items(of, s),
             Drop::Spacing => {
                 let now = look.para(|p| p.line);
                 let rows = [1.0, 1.15, 1.5, 2.0, 2.5, 3.0].map(|n: f32| {

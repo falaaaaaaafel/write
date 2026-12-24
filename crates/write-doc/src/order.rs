@@ -1,4 +1,8 @@
 //! The order the standard prescribes for property elements. Word rejects some files that ignore it.
+use crate::{
+    model::key_of,
+    xml::{El, Node},
+};
 
 pub const RPR: &[&str] = &[
     "ins",
@@ -156,6 +160,122 @@ pub const TCPR: &[&str] = &[
     "cellDel",
     "cellMerge",
     "tcPrChange",
+];
+
+pub const SECTPR: &[&str] = &[
+    "headerReference",
+    "footerReference",
+    "footnotePr",
+    "endnotePr",
+    "type",
+    "pgSz",
+    "pgMar",
+    "paperSrc",
+    "pgBorders",
+    "lnNumType",
+    "pgNumType",
+    "cols",
+    "formProt",
+    "vAlign",
+    "noEndnote",
+    "titlePg",
+    "textDirection",
+    "bidi",
+    "rtlGutter",
+    "docGrid",
+    "printerSettings",
+    "sectPrChange",
+];
+
+/// The settings up to the last one that Write sets itself. All others come after these.
+pub const SETTINGS: &[&str] = &[
+    "writeProtection",
+    "view",
+    "zoom",
+    "removePersonalInformation",
+    "removeDateAndTime",
+    "doNotDisplayPageBoundaries",
+    "displayBackgroundShape",
+    "printPostScriptOverText",
+    "printFractionalCharacterWidth",
+    "printFormsData",
+    "embedTrueTypeFonts",
+    "embedSystemFonts",
+    "saveSubsetFonts",
+    "saveFormsData",
+    "mirrorMargins",
+    "alignBordersAndEdges",
+    "bordersDoNotSurroundHeader",
+    "bordersDoNotSurroundFooter",
+    "gutterAtTop",
+    "hideSpellingErrors",
+    "hideGrammaticalErrors",
+    "activeWritingStyle",
+    "proofState",
+    "formsDesign",
+    "attachedTemplate",
+    "linkStyles",
+    "stylePaneFormatFilter",
+    "stylePaneSortMethod",
+    "documentType",
+    "mailMerge",
+    "revisionView",
+    "trackRevisions",
+    "doNotTrackMoves",
+    "doNotTrackFormatting",
+    "documentProtection",
+    "autoFormatOverride",
+    "styleLockTheme",
+    "styleLockQFSet",
+    "defaultTabStop",
+    "autoHyphenation",
+    "consecutiveHyphenLimit",
+    "hyphenationZone",
+    "doNotHyphenateCaps",
+    "showEnvelope",
+    "summaryLength",
+    "clickAndTypeStyle",
+    "defaultTableStyle",
+    "evenAndOddHeaders",
+];
+
+/// The place of a name in an order. Names that the order does not have come last.
+pub fn rank(order: &[&str], key: &str) -> usize {
+    order.iter().position(|o| *o == key).unwrap_or(order.len())
+}
+
+/// Puts an element among its siblings in the prescribed order, after those of the same name.
+pub fn place(parent: &mut El, kid: El, order: &[&str]) {
+    let mine = rank(order, &key_of(&kid.name));
+    let later = |k: &Node| matches!(k, Node::El(k) if rank(order, &key_of(&k.name)) > mine);
+    let at = parent.kids.iter().position(later).unwrap_or(parent.kids.len());
+    parent.kids.insert(at, Node::El(kid));
+}
+
+/// The parts of a style.
+pub const STYLE: &[&str] = &[
+    "name",
+    "aliases",
+    "basedOn",
+    "next",
+    "link",
+    "autoRedefine",
+    "hidden",
+    "uiPriority",
+    "semiHidden",
+    "unhideWhenUsed",
+    "qFormat",
+    "locked",
+    "personal",
+    "personalCompose",
+    "personalReply",
+    "rsid",
+    "pPr",
+    "rPr",
+    "tblPr",
+    "trPr",
+    "tcPr",
+    "tblStylePr",
 ];
 
 /// Joins property elements in the prescribed order, unknown ones just before any change record.

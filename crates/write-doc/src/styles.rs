@@ -4,7 +4,7 @@ use crate::{
     document::Snapshot,
     edit::props_of,
     format::*,
-    model::{Props, key_of},
+    model::Props,
     order, template,
     xml::{El, Node, parse_fragment},
 };
@@ -28,40 +28,11 @@ pub struct StyleDraft {
     source: El,
 }
 
-/// The order that the standard prescribes for the parts of a style.
-const ORDER: [&str; 23] = [
-    "name",
-    "aliases",
-    "basedOn",
-    "next",
-    "link",
-    "autoRedefine",
-    "hidden",
-    "uiPriority",
-    "semiHidden",
-    "unhideWhenUsed",
-    "qFormat",
-    "locked",
-    "personal",
-    "personalCompose",
-    "personalReply",
-    "rsid",
-    "pPr",
-    "rPr",
-    "tblPr",
-    "trPr",
-    "tcPr",
-    "tblStylePr",
-    "",
-];
-
 fn put(e: &mut El, part: Option<El>, name: &str) {
     e.kids.retain(|k| !matches!(k, Node::El(k) if k.name == name));
-    let Some(part) = part else { return };
-    let rank = |n: &str| ORDER.iter().position(|o| *o == key_of(n)).unwrap_or(ORDER.len());
-    let mine = rank(name);
-    let at = e.kids.iter().position(|k| matches!(k, Node::El(k) if rank(&k.name) > mine));
-    e.kids.insert(at.unwrap_or(e.kids.len()), Node::El(part));
+    if let Some(part) = part {
+        order::place(e, part, order::STYLE);
+    }
 }
 
 impl StyleDraft {
@@ -94,6 +65,16 @@ impl StyleDraft {
     /// The styles that every document can use and this one does not have yet, with their place in the
     /// order of styles.
     pub fn missing(f: &Formats) -> Vec<(StyleDraft, u32)> {
+        Self::usual_ones(f, |e| e.get("w:qFormat").is_some() && e.attr("w:default").is_none())
+    }
+
+    /// A style by name that every document can use, when this one does not have it yet.
+    pub fn usual(f: &Formats, name: &str) -> Option<StyleDraft> {
+        let named = |e: &El| e.get("w:name").and_then(El::val) == Some(name);
+        Self::usual_ones(f, named).pop().map(|s| s.0)
+    }
+
+    fn usual_ones(f: &Formats, wanted: impl Fn(&El) -> bool) -> Vec<(StyleDraft, u32)> {
         let all = template::styles();
         // The same style may go by another id here.
         let here = |id: &Option<Arc<str>>| {
@@ -104,7 +85,7 @@ impl StyleDraft {
             }
             f.named(e.get("w:name")?.val()?).map(|s| s.id.clone())
         };
-        let new = all.iter().filter(|e| e.get("w:qFormat").is_some() && e.attr("w:default").is_none());
+        let new = all.iter().filter(|e| wanted(e));
         new.filter_map(|e| {
             let order = e.get("w:uiPriority").and_then(|p| p.val()?.parse().ok()).unwrap_or(0);
             let mut d = Self::read(e.clone(), false).filter(|d| f.named(&d.name).is_none())?;

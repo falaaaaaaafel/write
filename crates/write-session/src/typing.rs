@@ -61,6 +61,7 @@ impl Session {
         if self.snapshot().para(self.selection.head.para).is_none() {
             self.go_home();
         }
+        self.come_back();
     }
 
     /// What is done next is a step of its own for undo.

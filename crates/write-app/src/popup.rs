@@ -302,7 +302,7 @@ impl Menu {
                         .into_any_element()
                 }
                 Item::Row(p) => choice(p, focus())
-                    .h(px(32.0))
+                    .min_h(px(32.0))
                     .flex_none()
                     .pl(px(8.0))
                     .pr(px(14.0))

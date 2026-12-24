@@ -1,6 +1,7 @@
 //! Page setup: the size of the paper, its margins and columns, and which headers it shows.
 use crate::object::Rect;
 use std::{collections::HashMap, sync::Arc};
+pub use write_doc::Which;
 use write_doc::{
     Snapshot,
     format::{Border, Edges, Formats, VAlign},
@@ -15,13 +16,6 @@ pub enum Start {
     NextColumn,
     EvenPage,
     OddPage,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Which {
-    Default,
-    First,
-    Even,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +58,22 @@ impl Section {
     pub(crate) fn alike(&self, other: &Section) -> bool {
         let blocks = self.blocks.clone();
         *self == Section { blocks, ..other.clone() }
+    }
+    /// The same on a page where left and right change places.
+    pub(crate) fn mirrored(&self) -> Section {
+        let m = self.margins;
+        let margins = Edges { left: m.right - self.gutter, right: m.left + self.gutter, ..m };
+        Section { margins, ..self.clone() }
+    }
+    /// Which header and footer a page has. `first` says whether it begins the section.
+    pub(crate) fn which(&self, first: bool, number: i32, formats: &Formats) -> Which {
+        if first && self.first_differs {
+            Which::First
+        } else if formats.even_odd && number % 2 == 0 {
+            Which::Even
+        } else {
+            Which::Default
+        }
     }
     /// The area between the margins, before headers push it.
     pub fn body(&self) -> Rect {
@@ -161,11 +171,7 @@ fn read(
     let mut footers = before.map_or_else(HashMap::new, |b| b.footers.clone());
     let mut own = Vec::new();
     for r in e.els().filter(|r| matches!(r.name.as_str(), "w:headerReference" | "w:footerReference")) {
-        let which = match r.attr("w:type") {
-            Some("first") => Which::First,
-            Some("even") => Which::Even,
-            _ => Which::Default,
-        };
+        let which = Which::of(r.attr("w:type"));
         let Some(rel) = r.attr("r:id").and_then(|i| snap.rel(&snap.body().part, i)) else { continue };
         let footer = r.name == "w:footerReference";
         own.push((footer, which));

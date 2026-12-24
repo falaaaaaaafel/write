@@ -213,7 +213,7 @@ fn alignment_and_tabs() {
             "<w:p><w:pPr><w:tabs>{tab}</w:tabs></w:pPr><w:r><w:t>a</w:t><w:tab/><w:t>12.5</w:t></w:r></w:p>"
         )));
         let id = l_para(&l);
-        let caret = |n| l.caret(id, n, false).unwrap().x;
+        let caret = |n| l.caret(id, n, false, 0).unwrap().x;
         (caret(2), caret(4), caret(6))
     };
     near(tab("<w:tab w:val=\"left\" w:pos=\"2880\"/>").0, 72.0 + 144.0);
@@ -378,6 +378,44 @@ fn hd04_headers_push_the_text_and_count_pages() {
     }
 }
 
+/// Inner margin 100, outer 50 and 20 more for the binding, on four pages.
+fn facing() -> Layout {
+    let header = format!("<w:hdr>{}</w:hdr>", p("", "Top"));
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"10000\" w:h=\"10000\"/><w:pgMar w:top=\"1440\" w:right=\"1000\" w:bottom=\"1440\" w:left=\"2000\" w:header=\"720\" w:footer=\"720\" w:gutter=\"400\"/></w:sectPr>";
+    let text: String = (0..4).map(|n| p("<w:pageBreakBefore/>", &format!("page {n}"))).collect();
+    let mut d = open_with(&[("header1.xml", "header", header)], &(text + sect));
+    let id = d.snapshot().body().blocks.last().unwrap().id();
+    d.edit(None, |e| e.change_page(id, &[write_doc::PageChange::Mirrored(true)]).map(|()| None)).unwrap();
+    lay(&d)
+}
+
+#[test]
+fn margins_change_sides_on_even_pages() {
+    let l = facing();
+    let lefts: Vec<f32> = lines(&l).iter().map(|l| l.left).collect();
+    assert_eq!(l.pages.len(), 4);
+    for (got, want) in lefts.iter().zip([120.0, 120.0, 50.0, 50.0, 120.0, 120.0, 50.0, 50.0]) {
+        near(*got, want);
+    }
+}
+
+#[test]
+fn what_shows_on_many_pages_has_a_place_on_each() {
+    let l = facing();
+    let header = l.pages[0].items.iter().find_map(|i| match &i.what {
+        What::Text { para, .. } if i.area == Area::Header => Some(para.para.id),
+        _ => None,
+    });
+    let id = header.unwrap();
+    for page in 0..4 {
+        let c = l.caret(id, 0, false, page).unwrap();
+        assert_eq!((c.page, l.lines(id, page)[0].page, l.lines(id, page).len()), (page, page, 1));
+        near(c.x, if page % 2 == 0 { 120.0 } else { 50.0 });
+    }
+    // Where it does not show, the first place counts.
+    assert_eq!(l.caret(id, 0, false, 9).unwrap().page, 0);
+}
+
 #[test]
 fn fn_notes_stand_at_the_bottom_of_their_page() {
     let note = |id: &str, text: &str| format!("<w:footnote w:id=\"{id}\">{}</w:footnote>", p("", text));
@@ -424,7 +462,7 @@ fn clicks_find_the_place_the_caret_is_drawn_at() {
     let mut seen = 0;
     for para in d.snapshot().body().paras() {
         for at in 0..=para.text.chars().count() {
-            let Some(c) = l.caret(para.id, at, false) else { panic!("no caret at {at} of {}", para.text) };
+            let Some(c) = l.caret(para.id, at, false, 0) else { panic!("no caret at {at} of {}", para.text) };
             let (id, hit, _) = l.hit(c.page, c.x, c.top + c.height / 2.0, &[Area::Body]).unwrap();
             assert_eq!((id, hit), (para.id, at), "{}", para.text);
             seen += 1;
@@ -442,7 +480,7 @@ fn covers_what_is_selected() {
     assert_eq!(all.len(), body(&l).len());
     let part = l.cover(id, 4..9);
     assert_eq!(part.len(), 1);
-    let (a, z) = (l.caret(id, 4, false).unwrap(), l.caret(id, 9, true).unwrap());
+    let (a, z) = (l.caret(id, 4, false, 0).unwrap(), l.caret(id, 9, true, 0).unwrap());
     near(part[0].1.x, a.x);
     near(part[0].1.right(), z.x);
 }
@@ -486,6 +524,43 @@ fn pages_after_a_change_are_taken_over_when_they_begin_as_before() {
 }
 
 #[test]
+fn a_header_changes_without_its_pages() {
+    let part = |n: &str, tag: &str, text: &str| {
+        let field = "<w:fldSimple w:instr=\"PAGE\"><w:r><w:t>1</w:t></w:r></w:fldSimple>";
+        (format!("{n}.xml"), format!("<w:{tag}><w:p><w:r><w:t>{text}</w:t></w:r>{field}</w:p></w:{tag}>"))
+    };
+    let (one, two) = (part("h1", "hdr", "one"), part("h2", "hdr", "two"));
+    let sect = |id: &str| {
+        format!(
+            "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"{id}\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
+        )
+    };
+    let text = p("", LONG).repeat(60);
+    let body = format!("{text}<w:p><w:pPr>{}</w:pPr></w:p>{text}{}", sect("rIdT0"), sect("rIdT1"));
+    let mut d = open_with(&[(&one.0, "header", one.1), (&two.0, "header", two.1)], &body);
+    let mut e = engine();
+    let before = e.layout(d.snapshot());
+    let first = before.pages.iter().filter(|p| p.section == 0).count();
+    assert!(first >= 2 && before.pages.len() >= first + 2, "{first} of {}", before.pages.len());
+    let id = d.snapshot().story("word/h2.xml").unwrap().paras()[0].id;
+    let write = |d: &mut Document, text: &str| {
+        d.edit(None, |e| e.insert_text(Pos { para: id, at: 0 }, text, None).map(|_| None)).unwrap();
+    };
+    write(&mut d, "more ");
+    let after = e.layout(d.snapshot());
+    // The body is not even looked at, and pages with the other header are the same ones.
+    let same =
+        |a: &Layout, b: &Layout| a.pages.iter().zip(&b.pages).filter(|(a, b)| std::sync::Arc::ptr_eq(a, b)).count();
+    assert_eq!(same(&before, &after), first);
+    assert_eq!(lines(&after), lines(&lay(&d)));
+    // One that takes more room pushes the text.
+    write(&mut d, &LONG.repeat(6));
+    let tall = e.layout(d.snapshot());
+    assert!(tall.pages.last().unwrap().body.y > after.pages.last().unwrap().body.y);
+    assert_eq!(lines(&tall), lines(&lay(&d)));
+}
+
+#[test]
 fn dr_shapes_of_strict_files_are_shapes_too() {
     let pale = "<a:schemeClr val=\"accent1\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>";
     let usual = float("<wp:wrapNone/>", 100, 100, 150, 60).replace("<a:srgbClr val=\"FF0000\"/>", pale);
@@ -513,11 +588,11 @@ fn paragraphs_without_room_still_have_a_caret() {
     let d = open(&format!("{one}<w:p><w:pPr>{end}</w:pPr></w:p>{two}{table}{three}{end}"));
     let l = lay(&d);
     let paras = d.snapshot().body().paras();
-    let y = |n: usize| l.caret(paras[n].id, 0, false).unwrap_or_else(|| panic!("no caret in {n}")).top;
+    let y = |n: usize| l.caret(paras[n].id, 0, false, 0).unwrap_or_else(|| panic!("no caret in {n}")).top;
     // 0 one, 1 the end of the section, 2 two, 3 in the inner table, 4 after it, 5 three
     assert!((y(1) - y(2)).abs() < 2.0, "it takes no room: {} {}", y(1), y(2));
     assert!(y(4) > y(3) && y(4) <= y(5), "{:?}", [y(2), y(3), y(4), y(5)]);
-    let c = l.caret(paras[2].id, 0, false).unwrap();
+    let c = l.caret(paras[2].id, 0, false, 0).unwrap();
     let (id, ..) = l.hit(c.page, c.x, c.top + 5.0, &[Area::Body]).unwrap();
     assert_eq!(id, paras[2].id, "and a click there goes to what does show");
 }

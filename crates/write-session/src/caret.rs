@@ -1,5 +1,5 @@
 //! The caret: where it can stand, and where it goes.
-use crate::Session;
+use crate::{Error, Session};
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use write_doc::{Pos, Selection, model::*};
@@ -187,7 +187,7 @@ impl Session {
 
     pub fn caret(&self) -> Option<Caret> {
         let Pos { para, at } = self.selection.head;
-        self.layout.caret(para, at, self.at_end)
+        self.layout.caret(para, at, self.at_end, self.near)
     }
 
     /// What is selected in each paragraph. One character more than there are stands for its end.
@@ -276,11 +276,11 @@ impl Session {
             let at = if motion == Motion::Left { from } else { to };
             return self.stand(at, at, false);
         }
-        let goal = self.goal;
+        let (goal, near) = (self.goal, self.near);
         let Some((to, at_end)) = self.target(motion) else { return };
         self.stand(if extend { self.selection.anchor } else { to }, to, at_end);
         if matches!(motion, Motion::Up | Motion::Down) {
-            self.goal = goal.or_else(|| self.layout.caret(here.para, here.at, false).map(|c| c.x));
+            self.goal = goal.or_else(|| self.layout.caret(here.para, here.at, false, near).map(|c| c.x));
         }
     }
 
@@ -293,6 +293,9 @@ impl Session {
         self.at_end = at_end;
         self.goal = None;
         self.pending = None;
+        if let Some(c) = self.caret() {
+            self.near = c.page;
+        }
     }
 
     /// Where a motion leads from the caret, and whether it is at the end of a wrapped line there.
@@ -352,8 +355,8 @@ impl Session {
     /// The line above or below. Between paragraphs of plain text that is the next one, wherever it
     /// went. In a table it is what lies there on the page.
     fn vertical(&self, a: &Around, at: usize, down: bool) -> Option<(Pos, bool)> {
-        let goal = self.goal.or_else(|| self.layout.caret(a.para.id, at, self.at_end).map(|c| c.x))?;
-        let lines = self.layout.lines(a.para.id);
+        let goal = self.goal.or_else(|| self.layout.caret(a.para.id, at, self.at_end, self.near).map(|c| c.x))?;
+        let lines = self.layout.lines(a.para.id, self.near);
         let n = a.shown.line_of(at as u32, self.at_end);
         let i = lines.iter().position(|l| l.line == n)?;
         let here = lines[i];
@@ -363,7 +366,7 @@ impl Session {
         }
         let land = |id: NodeId| {
             let n = self.around(id)?;
-            let lines = self.layout.lines(id);
+            let lines = self.layout.lines(id, self.near);
             let l = if down { lines.first() } else { lines.last() }?;
             self.on_line(&n, l, &here, goal)
         };
@@ -374,7 +377,7 @@ impl Session {
         Block::Group(table).each_para(&mut |p| inside.push(p.clone()));
         let mut best: Option<(LineAt, NodeId)> = None;
         for p in &inside {
-            for l in self.layout.lines(p.id) {
+            for l in self.layout.lines(p.id, self.near) {
                 let past = match (mine.is_some(), down) {
                     (false, _) => true,
                     (_, true) => (l.page, l.top) >= (here.page, here.top + here.height - 1.0),
@@ -444,9 +447,13 @@ impl Session {
         }
     }
 
-    /// Where in the text a point on a page is.
+    /// Where in the text a point on a page is, or in the header or footer that is being written.
     fn under(&self, page: usize, x: f32, y: f32) -> Option<(Pos, bool)> {
-        let (id, at, end) = self.layout.hit(page, x, y, &[Area::Body, Area::Note])?;
+        let (page, areas): (usize, &[Area]) = match self.margin() {
+            Some(m) => (m.page, if m.footer { &[Area::Footer] } else { &[Area::Header] }),
+            None => (page, &[Area::Body, Area::Note]),
+        };
+        let (id, at, end) = self.layout.hit(page, x, y, areas)?;
         let a = self.around(id)?;
         let line = a.shown.line_of(at as u32, end);
         Some(settle(&a, line, at, end))
@@ -478,8 +485,10 @@ impl Session {
     /// The word that the caret is in the middle of.
     pub(crate) fn word_around(&self) -> Option<Range<usize>> {
         let head = self.selection.head;
-        let words = self.around(head.para)?.pieces(Unit::Word);
-        words.into_iter().find(|(r, space)| !space && r.start < head.at && head.at < r.end).map(|w| w.0)
+        let a = self.around(head.para)?;
+        // What does not show, such as the end of a bookmark, may stand between the word and the caret.
+        let at = a.stops.snap(head.at);
+        a.pieces(Unit::Word).into_iter().find(|(r, space)| !space && r.start < at && at < r.end).map(|w| w.0)
     }
 
     /// Whether two paragraphs that follow each other are in the same cell, or both in the text.
@@ -495,18 +504,49 @@ impl Session {
         find(a) == find(b)
     }
 
-    /// A press of the mouse at a point on a page. With `extend` the selection grows to there.
-    pub fn press(&mut self, page: usize, x: f32, y: f32, unit: Unit, extend: bool) {
+    /// A press of the mouse at a point on a page. With `extend` the selection grows to there. Two
+    /// quick ones lead into a header or footer, and back into the text.
+    pub fn press(&mut self, page: usize, x: f32, y: f32, unit: Unit, extend: bool) -> Result<(), Error> {
         self.doc.break_typing();
-        let Some((pos, end)) = self.under(page, x, y) else { return };
+        self.grab = None;
+        let twice = unit == Unit::Word;
+        let mut unit = unit;
+        match (self.margin(), self.margin_at(page, y)) {
+            _ if extend => {}
+            (None, Some(footer)) if twice => {
+                self.enter_margin(page, footer)?;
+                unit = Unit::Char;
+            }
+            (Some(m), Some(footer)) if (m.page, m.footer) != (page, footer) => {
+                self.enter_margin(page, footer)?;
+                unit = Unit::Char;
+            }
+            (Some(_), None) if twice => {
+                self.leave_margin()?;
+                unit = Unit::Char;
+            }
+            // The text waits until the header is done with.
+            (Some(_), None) => return Ok(()),
+            _ => {}
+        }
+        let Some((pos, end)) = self.under(page, x, y) else { return Ok(()) };
+        self.near = page;
         if extend {
             let anchor = self.selection.anchor;
             self.grab = Some((unit, (anchor, anchor)));
-            return self.drag(page, x, y);
+            self.drag(page, x, y);
+            return Ok(());
         }
         let (a, z) = self.unit(pos, end, unit);
         self.grab = Some((unit, (a, z)));
         self.stand(a, z, end && unit == Unit::Char);
+        Ok(())
+    }
+
+    /// Whether a point is above the text of a page, below it, or neither.
+    pub fn margin_at(&self, page: usize, y: f32) -> Option<bool> {
+        let body = self.layout.pages.get(page)?.body;
+        (y < body.y || y > body.bottom()).then_some(y > body.bottom())
     }
 
     /// The mouse moved on with its button held down.

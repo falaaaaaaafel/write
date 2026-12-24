@@ -13,6 +13,10 @@ use write_doc::Paper;
 /// Enter was pressed in a box: what it is part of is filled in.
 pub struct Confirmed;
 
+/// Another number was chosen with the arrows, or left behind in the box. A box in the ribbon has no OK
+/// to wait for.
+pub struct Moved;
+
 /// What the numbers in a box count.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Measure {
@@ -103,6 +107,7 @@ pub struct Amount {
 }
 
 impl EventEmitter<Confirmed> for Amount {}
+impl EventEmitter<Moved> for Amount {}
 
 impl Focusable for Amount {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
@@ -137,6 +142,18 @@ impl Amount {
         self.measure = measure;
         self.was = value.map_or(String::new(), |v| measure.write(v));
         self.show(&self.was.clone(), cx);
+    }
+
+    /// Shows what the selected text has, when that is another value than before.
+    pub fn follow(&mut self, value: Option<f32>, cx: &mut Context<Self>) {
+        if value.map_or(String::new(), |v| self.measure.write(v)) != self.was {
+            self.set(self.measure, value, cx);
+        }
+    }
+
+    /// Forgets what was typed.
+    pub fn revert(&self, cx: &mut Context<Self>) {
+        self.show(&self.was, cx);
     }
 
     pub fn measure(&self) -> Measure {
@@ -182,12 +199,16 @@ impl Amount {
         let now = self.measure.read(self.text(cx)).unwrap_or(0.0);
         let to = self.measure.next(now, up).clamp(self.range.0, self.range.1);
         self.show(&self.measure.write(to), cx);
+        cx.emit(Moved);
     }
 
     /// Writes what was typed in the usual way.
     fn tidy(&mut self, cx: &mut Context<Self>) {
         if let Some(v) = self.value(cx).filter(|_| self.text(cx) != self.was) {
             self.show(&self.measure.write(v), cx);
+        }
+        if self.text(cx) != self.was {
+            cx.emit(Moved);
         }
     }
 }

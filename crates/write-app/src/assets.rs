@@ -23,6 +23,14 @@ icons! {
     "list-numbers-duo" "tree-structure-duo" "text-indent-duo" "text-outdent-duo" "text-align-left-duo"
     "text-align-center-duo" "text-align-right-duo" "text-align-justify-duo" "arrows-down-up-duo"
     "magnifying-glass-duo" "swap-duo" "arrow-line-up-duo" "arrow-line-down-duo" "paint-brush-duo"
+    "page-header-duo" "page-footer-duo" "page-number-duo" "page-margins-duo" "page-turn-duo" "page-size-duo"
+    "page-break-duo" "x-circle-duo" "arrow-circle-left-duo" "arrow-circle-right-duo" "sliders-horizontal-duo"
+    "hash-duo" "trash-duo"
+}
+
+/// Whether there is an icon with this name.
+pub fn has_icon(name: &str) -> bool {
+    ICONS.iter().any(|(n, _)| n.strip_suffix(".svg") == Some(name))
 }
 
 pub struct Assets;

@@ -13,6 +13,8 @@ mod home;
 mod input;
 mod kit;
 mod nav;
+mod page_form;
+mod pages;
 pub mod paint;
 mod para_form;
 pub mod pictures;

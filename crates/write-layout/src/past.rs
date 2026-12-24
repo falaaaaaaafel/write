@@ -72,15 +72,6 @@ impl Past {
             if !a.alike(b) {
                 return None;
             }
-            for part in b.headers.values().chain(b.footers.values()) {
-                let same = match (was.snap.story(part), is.snap.story(part)) {
-                    (Some(a), Some(b)) => a.same(b),
-                    (a, b) => a.is_none() && b.is_none(),
-                };
-                if !same {
-                    return None;
-                }
-            }
         }
 
         // Mostly nothing at all is different here, which saves looking at every paragraph.
@@ -114,6 +105,16 @@ impl Past {
                 || (end(b) >= common.tail && end(b) as isize == end(a) as isize + common.shift)
         };
         self.sections.iter().zip(sections).all(fits).then_some(common)
+    }
+
+    /// The headers and footers that have changed.
+    pub fn margins(&self, scene: &Scene, sections: &[Section]) -> HashSet<String> {
+        let parts = sections.iter().flat_map(|s| s.headers.values().chain(s.footers.values()));
+        let differs = |part: &&String| match (self.scene.snap.story(part), scene.snap.story(part)) {
+            (Some(a), Some(b)) => !a.same(b),
+            (a, b) => a.is_some() || b.is_some(),
+        };
+        parts.collect::<HashSet<_>>().into_iter().filter(differs).cloned().collect()
     }
 
     /// The last page start that nothing changed before.

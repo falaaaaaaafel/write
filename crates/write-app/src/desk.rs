@@ -2,20 +2,25 @@
 use crate::{
     act::Act,
     clipboard::{self, Taken},
-    kit::{Blink, scroll_bar},
-    paint::{Painter, View},
+    kit::{Blink, icon, press, scroll_bar},
+    pages::margin_name,
+    paint::{Painter, View, stroke},
     pictures::Pictures,
     spread::{LEAST, MOST, Spread, Zoom},
     theme::{paper, theme},
 };
 use gpui::{
-    App, Bounds, Context, Corners, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable, Hitbox,
-    HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent,
-    Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window, canvas, div, fill,
-    point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Corners, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
+    Hitbox, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PinchEvent, Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
-use write_doc::{ParaChange, Pos, format::Align, model::IdMap};
+use write_doc::{
+    ParaChange, Pos,
+    format::{Align, LineStyle},
+    model::IdMap,
+};
 use write_layout::{Layout, object::Rect};
 use write_session::{Error, Motion, Query, Session, Unit};
 
@@ -196,10 +201,7 @@ impl Desk {
 
     /// Shows a page from its top and puts the caret there.
     pub fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        let body = self.session.borrow().layout().pages.get(page).map(|p| p.body);
-        if let Some(b) = body {
-            self.show(false, cx, |s| s.press(page, b.x, b.y, Unit::Char, false));
-        }
+        self.tell(cx, |s| s.go_to_page(page));
         self.go = Some(page);
         self.refresh(cx);
     }
@@ -316,6 +318,13 @@ impl Desk {
         self.show(true, cx, f).map_err(|e| cx.emit(Event::Problem(e.to_string().into()))).ok()
     }
 
+    /// The same, but what is seen stays in its place.
+    fn tell(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> Result<(), Error>) {
+        if let Err(e) = self.show(false, cx, f) {
+            cx.emit(Event::Problem(e.to_string().into()));
+        }
+    }
+
     /// Scrolls no further than needed to show the caret.
     fn follow(&mut self) {
         let Some((_, r)) = self.caret_at() else { return };
@@ -375,6 +384,9 @@ impl Desk {
 
     /// Moves the caret by a screen, and what is seen with it.
     fn go_screen(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.session.borrow().margin().is_some() {
+            return self.scroll_by(0.0, self.room.1 * if down { 0.9 } else { -0.9 }, cx);
+        }
         let Some((_, from)) = self.caret_at() else { return };
         let x = self.column.unwrap_or(from.x);
         let mut to = from.y + from.h / 2.0 + self.room.1 * if down { 0.9 } else { -0.9 };
@@ -385,7 +397,7 @@ impl Desk {
                 break;
             }
             let Some((page, px, py)) = self.on_page(x, to) else { return };
-            self.show(false, cx, |s| s.press(page, px, py, Unit::Char, extend));
+            self.tell(cx, |s| s.press(page, px, py, Unit::Char, extend));
             if (far(self) > 0.0) == down && far(self) != 0.0 {
                 break;
             }
@@ -439,6 +451,28 @@ impl Desk {
             Act::MatchStyle(name) => drop(self.edit(cx, |s| s.match_named(name))),
             Act::RestartNumbers => drop(self.edit(cx, |s| s.restart_numbers(1))),
             Act::ContinueNumbers => drop(self.edit(cx, Session::continue_numbers)),
+            Act::PageBreak => drop(self.edit(cx, Session::page_break)),
+            Act::BlankPage => drop(self.edit(cx, Session::blank_page)),
+            Act::Pages(changes) => drop(self.edit(cx, |s| s.change_pages(false, changes))),
+            Act::Margin(footer) => {
+                let page = self.current();
+                self.edit(cx, |s| s.enter_margin(page, *footer));
+            }
+            Act::MarginBeside(next) => {
+                let to = self.session.borrow().margin_beside(*next);
+                if let Some((page, footer)) = to {
+                    self.edit(cx, |s| s.enter_margin(page, footer));
+                }
+            }
+            Act::LeaveMargin | Act::Escape => {
+                if self.session.borrow().margin().is_none() {
+                    return false;
+                }
+                self.edit(cx, Session::leave_margin);
+            }
+            Act::Numbers(footer, align) => drop(self.edit(cx, |s| s.number_pages(*footer, *align))),
+            Act::NumberHere(total) => drop(self.edit(cx, |s| s.number_here(*total))),
+            Act::RemoveNumbers => drop(self.edit(cx, Session::remove_numbers)),
             Act::Copy => {
                 if let Some(clip) = self.session.borrow().copy() {
                     clipboard::put(clip, cx);
@@ -502,11 +536,11 @@ impl Desk {
                     (false, _) => Unit::Para,
                 };
                 self.held = Some(e.position);
-                self.show(false, cx, |s| s.press(page, x, y, unit, e.modifiers.shift));
+                self.tell(cx, |s| s.press(page, x, y, unit, e.modifiers.shift));
             }
             MouseButton::Right => {
                 if !self.session.borrow().over_selection(page, x, y) {
-                    self.show(false, cx, |s| s.press(page, x, y, Unit::Char, false));
+                    self.tell(cx, |s| s.press(page, x, y, Unit::Char, false));
                 }
                 cx.emit(Event::Menu(e.position));
             }
@@ -514,7 +548,7 @@ impl Desk {
             MouseButton::Middle => {
                 if let Some(text) = cx.read_from_primary().and_then(|i| i.text()) {
                     self.edit(cx, |s| {
-                        s.press(page, x, y, Unit::Char, false);
+                        s.press(page, x, y, Unit::Char, false)?;
                         s.paste_text(&text)
                     });
                 }
@@ -538,8 +572,11 @@ impl Desk {
                 }));
             }
         } else if over {
-            let beside = self.under(e.position).is_some_and(|(page, x, _)| self.beside(page, x));
-            let cursor = if beside { CursorStyle::Arrow } else { CursorStyle::IBeam };
+            let writable = |s: &Session, page, y| s.margin().is_none() || s.margin_at(page, y).is_some();
+            let text = self
+                .under(e.position)
+                .is_some_and(|(page, x, y)| !self.beside(page, x) && writable(&self.session.borrow(), page, y));
+            let cursor = if text { CursorStyle::IBeam } else { CursorStyle::Arrow };
             if self.cursor != cursor {
                 self.cursor = cursor;
                 cx.notify();
@@ -588,6 +625,59 @@ impl Desk {
 
     // --- Drawing --------------------------------------------------------------------------------
 
+    /// Tells what the header and the footer of the page are, next to them, while one is being written.
+    fn chips(&self) -> Vec<AnyElement> {
+        let t = theme();
+        let session = self.session.borrow();
+        let Some(now) = session.margin() else { return vec![] };
+        let (Some(page), Some(r)) = (session.layout().pages.get(now.page), self.spread.pages.get(now.page)) else {
+            return vec![];
+        };
+        let (k, several) = (self.spread.factor(), session.layout().sections.len() > 1);
+        const HIGH: f32 = 24.0;
+        let chip = |footer: bool| {
+            let m = session.margin_of(now.page, footer)?;
+            let on = footer == now.footer;
+            let name = margin_name(&m);
+            let edge = if footer { page.body.bottom() } else { page.body.y };
+            let y = r.y + edge * k - self.scroll.1 + if footer { -HIGH } else { 0.0 };
+            let more = several.then(|| {
+                let same = if m.shared { "  ·  Same as Previous" } else { "" };
+                format!("Section {}{same}", m.section + 1)
+            });
+            // The one that is being written is only a sign, and the other one leads there.
+            let chip = if on {
+                div().id(name).aria_label(name).debug_selector(|| name.into())
+            } else {
+                press(name, name, Act::Margin(footer), true)
+            };
+            let chip = chip
+                .absolute()
+                .left(px(r.x - self.scroll.0 + 6.0))
+                .top(px(y))
+                .h(px(HIGH))
+                .px(px(9.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .map(|d| if footer { d.rounded_t(px(8.0)) } else { d.rounded_b(px(8.0)) })
+                .text_size(px(12.0))
+                .bg(if on { t.rose } else { t.surface })
+                .text_color(if on { t.on_accent } else { t.rose })
+                .when(!on, |d| d.border_color(t.rose.opacity(0.55)).hover(|s| s.bg(t.hover)))
+                .cursor_default()
+                .child(icon(
+                    if footer { "page-footer-duo" } else { "page-header-duo" },
+                    14.0,
+                    if on { t.on_accent } else { t.rose },
+                ))
+                .child(name)
+                .children(more.map(|m| div().opacity(0.85).child(m)));
+            Some(chip.into_any_element())
+        };
+        [false, true].into_iter().filter_map(chip).collect()
+    }
+
     fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.seek();
         let none = IdMap::default();
@@ -595,7 +685,7 @@ impl Desk {
         let session = self.session.borrow();
         let layout: &Arc<Layout> = session.layout();
         let mut painter = self.painter.borrow_mut();
-        let selected = session.selected();
+        let (selected, nothing, margin) = (session.selected(), IdMap::default(), session.margin());
         let round = Corners::all(px(5.0));
         let place = |n: usize| {
             let r = self.spread.pages[n];
@@ -613,9 +703,24 @@ impl Desk {
             let (origin, sheet) = place(n);
             window.paint_quad(fill(sheet, theme().surface).corner_radii(round));
             let clip = sheet.intersect(&b);
-            let v = View { layout, page: n, origin, scale: self.spread.factor(), clip, selected: &selected, found };
+            // The same header is on other pages too, but only this one has the selection.
+            let selected = if margin.is_none_or(|m| m.page == n) { &selected } else { &nothing };
+            let scale = self.spread.factor();
+            let v = View { layout, page: n, origin, scale, clip, selected, found, margins: None };
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| {
-                painter.page(&v, w, cx);
+                if margin.is_some() {
+                    // The text lies under a veil while a header is being written.
+                    painter.page(&View { margins: Some(false), ..v }, w, cx);
+                    w.paint_quad(fill(sheet, theme().surface.opacity(0.62)).corner_radii(round));
+                    painter.page(&View { margins: Some(true), ..v }, w, cx);
+                    let (body, long) = (layout.pages[n].body, layout.pages[n].size.0);
+                    for y in [body.y, body.bottom()] {
+                        let ink = theme().rose.opacity(0.55);
+                        stroke(v.at(0.0, y), v.at(long, y), px(1.0), LineStyle::Dashed, ink, w);
+                    }
+                } else {
+                    painter.page(&v, w, cx);
+                }
                 // A line under what an input method is still putting together.
                 for (_, r) in composed.iter().filter(|(page, _)| *page == n) {
                     let line = v.rect(Rect::new(r.x, r.bottom() - 1.0, r.w, 0.8));
@@ -710,6 +815,7 @@ impl Render for Desk {
                 )
                 .size_full(),
             )
+            .children(self.chips())
             .child(bar)
     }
 }

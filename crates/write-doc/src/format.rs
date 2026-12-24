@@ -323,6 +323,8 @@ pub struct Formats {
     pub mode: u32,
     pub default_tab: f32,
     pub even_odd: bool,
+    /// Left and right margins change places on even pages.
+    pub mirrored: bool,
     pub auto_hyphenate: bool,
 }
 
@@ -516,6 +518,7 @@ impl Formats {
                 .filter(|t| *t > 0.0)
                 .unwrap_or(36.0),
             even_odd: on(snap.settings.get("evenAndOddHeaders").as_ref()).unwrap_or(false),
+            mirrored: on(snap.settings.get("mirrorMargins").as_ref()).unwrap_or(false),
             auto_hyphenate: on(snap.settings.get("autoHyphenation").as_ref()).unwrap_or(false),
         }
     }

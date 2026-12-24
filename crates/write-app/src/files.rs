@@ -85,7 +85,7 @@ pub(crate) struct Keeping {
 }
 
 impl Shell {
-    fn session<T>(&self, cx: &App, f: impl FnOnce(&mut Session) -> T) -> Option<T> {
+    pub(crate) fn session<T>(&self, cx: &App, f: impl FnOnce(&mut Session) -> T) -> Option<T> {
         self.desk.as_ref().map(|(d, _)| f(&mut d.read(cx).session().borrow_mut()))
     }
 
@@ -140,6 +140,7 @@ impl Shell {
                     cx.subscribe_in(&desk, w, Self::on_desk),
                 ];
                 (self.desk, self.safe) = (Some((desk, nav)), false);
+                self.follow_caret(cx);
                 self.guard(cx);
                 if let Some(lost) = from {
                     // There must be a new copy before the old one goes.
@@ -381,6 +382,7 @@ impl Shell {
     /// The desk has something new to show.
     fn on_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        self.follow_caret(cx);
         let Some((now, modified)) = self.session(cx, |s| (s.snapshot().clone(), s.modified())) else { return };
         if !modified {
             if let (Some(safety), Some(_)) = (&self.keeping.safety, self.keeping.kept.take()) {

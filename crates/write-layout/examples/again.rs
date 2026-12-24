@@ -51,7 +51,13 @@ fn main() {
             (seed >> 8) as usize % n.max(1)
         };
         for step in 0..10 {
-            let paras: Vec<_> = d.snapshot().body().paras().iter().map(|p| (p.id, p.len())).collect();
+            // One change in three is in a header or footer, where there are any.
+            let part =
+                |s: &&std::sync::Arc<write_doc::model::Story>| s.part.contains("header") || s.part.contains("footer");
+            let margins = d.snapshot().stories.iter().filter(part).flat_map(|s| s.paras());
+            let margins: Vec<_> = margins.map(|p| (p.id, p.len())).collect();
+            let text = || d.snapshot().body().paras().iter().map(|p| (p.id, p.len())).collect::<Vec<_>>();
+            let paras = if !margins.is_empty() && random(3) == 0 { margins } else { text() };
             if paras.is_empty() {
                 break;
             }

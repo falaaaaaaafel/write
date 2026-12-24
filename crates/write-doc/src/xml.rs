@@ -41,6 +41,14 @@ pub fn namespace(prefix: &str) -> Option<&'static str> {
     PREFIXES.iter().find(|(p, _)| *p == prefix).map(|(_, uri)| *uri)
 }
 
+/// The first tag of a part that goes with one that begins like `head`: strict files have names of
+/// their own.
+pub(crate) fn root_like(name: &str, head: &str) -> String {
+    let strict = head.contains("http://purl.oclc.org/ooxml/");
+    let uri = |p: &str| PREFIXES.iter().filter(|(n, _)| *n == p).nth(usize::from(strict)).expect("both have two").1;
+    format!("<{name} xmlns:w=\"{}\" xmlns:r=\"{}\">", uri("w"), uri("r"))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     El(El),

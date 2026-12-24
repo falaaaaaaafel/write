@@ -3,12 +3,14 @@ use crate::{
     act::{Act, After, Do},
     amount::Measure,
     desk::{Desk, Event},
-    dialog::{Closed, Dialog},
+    dialog::{Closed, Dialog, StartForm},
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
     home::{Home, style_name},
     kit::{Hushed, bare, icon, press, strong, zoom_slider},
     nav::{self, Nav},
+    page_form::{NumberForm, PageForm},
+    pages::Boxes,
     popup::{Item, Menu, Question, Turn},
     spread::{LEAST, MOST},
     theme::{raised, theme},
@@ -26,13 +28,28 @@ use write_session::recent::Recent;
 pub(crate) enum Tab {
     File,
     Home,
+    Insert,
+    Layout,
     View,
+    /// Headers and footers. It is there while one is being written.
+    Margin,
 }
+
+const TABS: [(Tab, &str); 6] = [
+    (Tab::File, "File"),
+    (Tab::Home, "Home"),
+    (Tab::Insert, "Insert"),
+    (Tab::Layout, "Layout"),
+    (Tab::View, "View"),
+    (Tab::Margin, "Header & Footer"),
+];
 
 pub struct Shell {
     pub(crate) focus: FocusHandle,
     pub(crate) tab: Tab,
-    tabs: [FocusHandle; 3],
+    tabs: [FocusHandle; TABS.len()],
+    /// The tab to go back to when the caret leaves a header.
+    before: Option<Tab>,
     pub(crate) show_nav: bool,
     pub(crate) desk: Option<(Entity<Desk>, Entity<Nav>)>,
     /// The name of the file that is being opened.
@@ -43,6 +60,7 @@ pub struct Shell {
     pub(crate) menu: Option<Menu>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     pub(crate) home: Home,
+    pub(crate) boxes: Boxes,
     pub(crate) finder: Option<Entity<Finder>>,
     /// The save that is under way, and the one that waits for it.
     pub(crate) saving: Option<Task<()>>,
@@ -83,10 +101,12 @@ impl Shell {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         Shell {
             home: Home::new(w, cx),
+            boxes: Boxes::new(w, cx),
             finder: None,
             focus: cx.focus_handle(),
             tab: Tab::Home,
-            tabs: [(); 3].map(|()| cx.focus_handle()),
+            tabs: [(); TABS.len()].map(|()| cx.focus_handle()),
+            before: None,
             show_nav: true,
             desk: None,
             opening: None,
@@ -163,6 +183,10 @@ impl Shell {
         let menu = self.menu.take();
         let open = menu.as_ref().and_then(|m| m.of);
         self.remember(act);
+        if *act == Act::Escape {
+            self.forget_boxes(cx);
+        }
+        let finding = self.finder.as_ref().is_some_and(|f| f.read(cx).shown());
         if let Some(f) = self.finder.clone() {
             let done = f.update(cx, |f, cx| {
                 match act {
@@ -206,6 +230,9 @@ impl Shell {
             Act::ToggleNav => self.show_nav = !self.show_nav,
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
             Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
+            Act::PageSetup(_) | Act::PageNumbers => self.ask(act, w, cx),
+            // It has closed something else.
+            Act::Escape if menu.is_some() || asked || finding => {}
             _ => {
                 if let Some((d, _)) = &self.desk {
                     d.update(cx, |d, cx| d.run(act, cx));
@@ -223,8 +250,20 @@ impl Shell {
     fn ask(&mut self, act: &Act, w: &mut Window, cx: &mut Context<Self>) {
         let Some((desk, _)) = self.desk.clone() else { return };
         let measure = Measure::with(paper());
+        let session = desk.read(cx).session().clone();
         let dialog = cx.new(|cx| match act {
-            Act::NumberValue => Dialog::numbers(desk, w, cx),
+            Act::NumberValue => {
+                let form = cx.new(|cx| StartForm::new(w, cx));
+                Dialog::of("Set Numbering Value", form, 0, desk, w, cx)
+            }
+            Act::PageSetup(tab) => {
+                let form = cx.new(|cx| PageForm::new(&session.borrow(), measure, w, cx));
+                Dialog::of("Page Setup", form, *tab, desk, w, cx)
+            }
+            Act::PageNumbers => {
+                let form = cx.new(|cx| NumberForm::new(&session.borrow(), w, cx));
+                Dialog::of("Page Number Format", form, 0, desk, w, cx)
+            }
             Act::NewStyle | Act::ModifyStyle(_) => {
                 let (draft, title) = {
                     let s = desk.read(cx).session().borrow();
@@ -291,6 +330,29 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether a tab is there now.
+    fn offers(&self, tab: Tab) -> bool {
+        tab != Tab::Margin || self.before.is_some()
+    }
+
+    /// Turns to the tab for headers when the caret comes into one, and back when it goes.
+    pub(crate) fn follow_caret(&mut self, cx: &App) {
+        let within = self.session(cx, |s| s.margin().is_some()).unwrap_or(false);
+        match (within, self.before) {
+            (true, None) => {
+                self.before = Some(self.tab);
+                self.tab = Tab::Margin;
+            }
+            (false, Some(back)) => {
+                self.before = None;
+                if self.tab == Tab::Margin {
+                    self.tab = back;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn title_bar(&self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         let own = matches!(w.window_decorations(), Decorations::Client { .. });
@@ -301,6 +363,7 @@ impl Shell {
                 .role(Role::Tab)
                 .aria_label(name)
                 .aria_selected(on)
+                .debug_selector(|| format!("{name} tab"))
                 .track_focus(&self.tabs[tab as usize].clone().tab_stop(true))
                 .px(px(12.0))
                 .py(px(7.0))
@@ -389,15 +452,12 @@ impl Shell {
                     .role(Role::TabList)
                     .flex()
                     .gap(px(2.0))
-                    .child(tab(Tab::File, "File", cx))
-                    .child(tab(Tab::Home, "Home", cx))
-                    .child(tab(Tab::View, "View", cx)),
+                    .children(TABS.iter().filter(|(t, _)| self.offers(*t)).map(|(t, name)| tab(*t, name, cx))),
             )
             .child(
                 div()
-                    .absolute()
-                    .left_1_4()
-                    .right_1_4()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .justify_center()
                     .items_baseline()
@@ -405,7 +465,6 @@ impl Shell {
                     .child(strong(div()).min_w_0().truncate().child(name))
                     .children(state.map(|s| div().flex_none().text_size(px(12.0)).text_color(t.faint).child(s))),
             )
-            .child(div().flex_1())
             .when(own, |d| {
                 let max = if w.is_maximized() { ("Restore", "copy-simple") } else { ("Maximize", "square") };
                 d.child(
@@ -539,7 +598,8 @@ impl Focusable for Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_look(window, cx);
-        cx.set_global(Hushed(self.menu.is_some()));
+        self.show_numbers(cx);
+        cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some()));
         let t = theme();
         let fill = |v: gpui::StyleRefinement| v.size_full();
         let (desk, nav) = self.desk.clone().unzip();
@@ -603,6 +663,7 @@ impl Render for Shell {
             .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::run))
+            .capture_any_mouse_down(cx.listener(|me, _, w, cx| me.settle_boxes(w, cx)))
             .size_full()
             .flex()
             .flex_col()

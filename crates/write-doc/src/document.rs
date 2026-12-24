@@ -2,6 +2,7 @@
 use crate::{
     Error, Result,
     model::*,
+    order,
     package::{Package, Rel, part_bytes},
     store::{self, Ids},
     template::Paper,
@@ -393,6 +394,36 @@ impl Document {
         Ok(out)
     }
 
+    /// Adds a header, a footer or another part with text of its own. Returns the link to it from the
+    /// body and its first block. Like a picture, it stays when its use is undone.
+    pub(crate) fn add_story(&mut self, kind: &str, root: &str, body: &str) -> Result<(String, NodeId)> {
+        let frame = &self.stories[0].file.frame;
+        let folder = frame.part.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
+        let head = crate::xml::root_like(root, &frame.head);
+        let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{head}{body}</{root}>");
+        let kind_of = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
+        let part = self.package.add_part(&format!("{folder}{kind}"), "xml", &kind_of, xml.into_bytes())?;
+        let rel = self.package.add_rel(&self.stories[0].file.frame.part, kind, &part, false)?;
+        let new = read_story(&self.package, &self.store, &part, None, self.stories.len(), &mut self.ids)?;
+        let first = *new.file.roots.first().ok_or_else(|| Error::Edit("this part would be empty".into()))?;
+        self.stories.push(new);
+        self.rels = Arc::new(all_links(&self.package, &self.stories));
+        // The store tells what is in it when this step ends.
+        let mut now = (*self.snapshot).clone();
+        now.stories.push(Arc::new(Story { part, blocks: vec![] }));
+        now.rels = self.rels.clone();
+        self.snapshot = Arc::new(now);
+        Ok((rel, first))
+    }
+
+    /// The last block of the story that this node is in.
+    pub(crate) fn last_block(&mut self, near: NodeId) -> Result<NodeId> {
+        let (tree, _) = self.node(near)?;
+        let last = tree.children(TreeParentId::Root).and_then(|all| all.last().copied());
+        let last = last.ok_or_else(|| Error::Edit("the document is empty".into()))?;
+        Ok(self.name_beside(near, last))
+    }
+
     /// The store node behind an id.
     pub(crate) fn node(&self, id: NodeId) -> Result<(LoroTree, TreeID)> {
         let (story, at) =
@@ -653,13 +684,17 @@ impl SheetStore {
             self.file.origin.iter().filter_map(|(k, _)| Some((k.clone(), now.remove(k)?))).collect();
         let mut new: Vec<_> = now.into_iter().collect();
         new.sort_by_key(|(k, _)| (k.len(), k.clone()));
+        let settings = self.file.frame.part.ends_with("settings.xml");
         for (k, x) in new {
+            let rank = |k: &str| order::rank(order::SETTINGS, k);
             let at = if k.starts_with("abstractNum:") {
-                entries.iter().position(|(k, _)| k.starts_with("num:")).unwrap_or(entries.len())
+                entries.iter().position(|(k, _)| k.starts_with("num:"))
+            } else if settings {
+                entries.iter().position(|(o, _)| rank(o) > rank(&k))
             } else {
-                entries.len()
+                None
             };
-            entries.insert(at, (k, x));
+            entries.insert(at.unwrap_or(entries.len()), (k, x));
         }
         Sheet { entries }
     }

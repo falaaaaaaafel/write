@@ -1,7 +1,10 @@
 //! Writing in an open document: the caret, the keyboard, the clipboard and the file.
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
-use write_doc::{CharChange, Document, ParaChange, Pos, format::*, lists::ListKind, model::*, theme::Paint};
+use write_doc::{
+    CharChange, Document, PageChange, ParaChange, Pos, format::*, lists::ListKind, model::*, theme::Paint,
+};
+use write_layout::{Engine, Layout, What};
 use write_session::{Error, Look, Motion, Motion::*, Query, Safety, Session, Unit, with_extension};
 
 mod util;
@@ -17,10 +20,27 @@ fn extend(s: &mut Session, all: &[Motion]) -> String {
     see(s)
 }
 
+/// Everything that is on the pages, by where it is.
+fn places(l: &Layout) -> Vec<String> {
+    let item = |i: &write_layout::Placed| match &i.what {
+        What::Text { para, lines, x, y } => {
+            let line = |l: &write_layout::line::Line| format!("{} {} {}", l.from, l.top, l.height);
+            let all: Vec<_> = para.lines[lines.clone()].iter().map(line).collect();
+            format!("{:?} {:?} {x} {y} {all:?} {}", i.area, para.para.id, para.shaped.clusters.len())
+        }
+        what => format!("{:?} {what:?}", i.area),
+    };
+    let page = |p: &std::sync::Arc<write_layout::Page>| {
+        let items: Vec<_> = p.items.iter().map(item).collect();
+        format!("{:?} {} {} {:?} {:?} {items:#?}", p.size, p.section, p.label, p.which, p.body)
+    };
+    l.pages.iter().map(page).collect()
+}
+
 /// Where a character of a paragraph is on the page.
 fn spot(s: &Session, para: usize, at: usize) -> (usize, f32, f32) {
     let id = s.snapshot().body().paras()[para].id;
-    let c = s.layout().caret(id, at, false).unwrap();
+    let c = s.layout().caret(id, at, false, 0).unwrap();
     (c.page, c.x, c.top + c.height / 2.0)
 }
 
@@ -81,9 +101,9 @@ fn lines_keep_the_column_and_both_ends_of_a_wrapped_line() {
     assert!(s.caret().unwrap().top > end.top);
     // Down through a short paragraph and on, at the same distance from the margin.
     let start = spot(&s, 0, 10);
-    s.press(start.0, start.1, start.2, Unit::Char, false);
+    s.press(start.0, start.1, start.2, Unit::Char, false).unwrap();
     let x = s.caret().unwrap().x;
-    let lines = s.layout().lines(s.snapshot().body().paras()[0].id).len();
+    let lines = s.layout().lines(s.snapshot().body().paras()[0].id, 0).len();
     for _ in 0..lines + 1 {
         s.go(Down, false);
     }
@@ -121,7 +141,7 @@ fn up_and_down_in_a_table_follow_the_column() {
     assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶a2¶b2¶|after");
     assert_eq!(go(&mut s, &[Up, Up]), "before¶|a1¶b1¶b1 too¶a2¶b2¶after");
     let b = spot(&s, 2, 0);
-    s.press(b.0, b.1, b.2, Unit::Char, false);
+    s.press(b.0, b.1, b.2, Unit::Char, false).unwrap();
     assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶|b1 too¶a2¶b2¶after");
     assert_eq!(go(&mut s, &[Down]), "before¶a1¶b1¶b1 too¶a2¶|b2¶after");
     assert_eq!(go(&mut s, &[Up]), "before¶a1¶b1¶|b1 too¶a2¶b2¶after");
@@ -164,11 +184,11 @@ fn shift_selects_and_an_arrow_lets_go() {
 fn the_mouse_takes_letters_words_sentences_and_paragraphs() {
     let mut s = open(&(p("One two. Three four.") + &p("five six")));
     let (a, b) = (spot(&s, 0, 5), spot(&s, 0, 11));
-    s.press(a.0, a.1, a.2, Unit::Char, false);
+    s.press(a.0, a.1, a.2, Unit::Char, false).unwrap();
     assert_eq!(see(&s), "One t|wo. Three four.¶five six");
     s.drag(b.0, b.1, b.2);
     assert_eq!(see(&s), "One t<wo. Th|ree four.¶five six");
-    s.press(a.0, a.1, a.2, Unit::Word, false);
+    s.press(a.0, a.1, a.2, Unit::Word, false).unwrap();
     assert_eq!(see(&s), "One <two|. Three four.¶five six");
     s.drag(b.0, b.1, b.2);
     assert_eq!(see(&s), "One <two. Three| four.¶five six");
@@ -176,14 +196,14 @@ fn the_mouse_takes_letters_words_sentences_and_paragraphs() {
     let zero = spot(&s, 0, 1);
     s.drag(zero.0, zero.1, zero.2);
     assert_eq!(see(&s), "|One two>. Three four.¶five six");
-    s.press(b.0, b.1, b.2, Unit::Sentence, false);
+    s.press(b.0, b.1, b.2, Unit::Sentence, false).unwrap();
     assert_eq!(see(&s), "One two. <Three four.|¶five six");
-    s.press(a.0, a.1, a.2, Unit::Para, false);
+    s.press(a.0, a.1, a.2, Unit::Para, false).unwrap();
     assert_eq!(see(&s), "<One two. Three four.¶|five six");
     assert!(s.over_selection(b.0, b.1, b.2));
     let c = spot(&s, 1, 3);
     assert!(!s.over_selection(c.0, c.1, c.2));
-    s.press(c.0, c.1, c.2, Unit::Char, true);
+    s.press(c.0, c.1, c.2, Unit::Char, true).unwrap();
     assert_eq!(see(&s), "<One two. Three four.¶fiv|e six");
 }
 
@@ -230,14 +250,14 @@ fn typing_over_three_clicks_keeps_the_paragraph() {
         "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>Title</w:t></w:r></w:p>";
     let mut s = open(&(heading.to_string() + &p("text")));
     let a = spot(&s, 0, 2);
-    s.press(a.0, a.1, a.2, Unit::Para, false);
+    s.press(a.0, a.1, a.2, Unit::Para, false).unwrap();
     s.input("N").unwrap();
     s.input("ew").unwrap();
     assert_eq!(see(&s), "New|¶text");
     let p = s.snapshot().body().paras()[0].clone();
     assert!(p.props.has("pStyle") && p.runs[0].props.has("i"));
     // Deleting takes all of it.
-    s.press(a.0, a.1, a.2, Unit::Para, false);
+    s.press(a.0, a.1, a.2, Unit::Para, false).unwrap();
     s.erase(Right).unwrap();
     assert_eq!(see(&s), "|text");
 }
@@ -299,11 +319,30 @@ fn erasing_stops_at_the_edge_of_a_table() {
     for (para, motion) in [(0, Right), (1, Left), (2, Left), (3, Right), (6, Left)] {
         let id = s.snapshot().body().paras()[para].id;
         let at = if motion == Left { 0 } else { 99 };
-        let c = s.layout().caret(id, at, false).unwrap();
-        s.press(c.page, c.x, c.top + 2.0, Unit::Char, false);
+        let c = s.layout().caret(id, at, false, 0).unwrap();
+        s.press(c.page, c.x, c.top + 2.0, Unit::Char, false).unwrap();
         s.erase(motion).unwrap();
         assert_eq!(see(&s).replace('|', ""), before.replace('|', ""));
     }
+}
+
+#[test]
+fn a_caret_next_to_a_word_is_not_in_it() {
+    // Between them ends a bookmark, which does not show.
+    let mut s = open(
+        "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"b\"/><w:r><w:t>.</w:t></w:r><w:bookmarkEnd w:id=\"1\"/><w:r><w:t>word</w:t></w:r></w:p>",
+    );
+    let para = s.snapshot().body().paras()[0].id;
+    let at = Pos { para, at: 3 };
+    s.select(at, at);
+    s.format(&CharChange::Bold(true)).unwrap();
+    assert!(!saved(&s).contains("<b/>"));
+    s.input("x").unwrap();
+    assert!(
+        saved(&s).contains("<b/></rPr><t>x</t>") || saved(&s).contains("<b/><bCs/></rPr><t>x</t>"),
+        "{}",
+        saved(&s)
+    );
 }
 
 #[test]
@@ -476,6 +515,13 @@ enum Op {
     Match,
     Clear,
     Replace(String, String),
+    Pages(bool, PageChange),
+    Margin(usize, bool),
+    Leave,
+    PageBreak(bool),
+    Numbers(bool, Align),
+    Number(bool),
+    NoNumbers,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -508,6 +554,17 @@ fn op() -> impl Strategy<Value = Op> {
         Just(ParaChange::Tabs(vec![Tab { at: 100.0, align: TabAlign::Right, leader: Some('.') }])),
         Just(ParaChange::Clear),
     ];
+    let pages = prop_oneof![
+        on().prop_map(PageChange::Landscape),
+        (0u8..60).prop_map(|n| PageChange::HeaderFrom(f32::from(n) * 2.0)),
+        (0u8..60).prop_map(|n| PageChange::Gutter(f32::from(n))),
+        on().prop_map(PageChange::FirstDiffers),
+        on().prop_map(PageChange::EvenDiffers),
+        on().prop_map(PageChange::Mirrored),
+        (300u16..900).prop_map(|n| PageChange::Size(f32::from(n), f32::from(1100 - n))),
+        (on(), 0i32..9).prop_map(|(b, n)| PageChange::Numbers("upperRoman".into(), b.then_some(n))),
+    ];
+    let side = prop::sample::select(vec![Align::Left, Align::Center, Align::Right]);
     let list = prop_oneof![
         Just(None),
         (0..8usize).prop_map(|n| Some(ListKind::bullet(n))),
@@ -515,6 +572,13 @@ fn op() -> impl Strategy<Value = Op> {
         (0..3usize).prop_map(|n| Some(ListKind::Outline(n))),
     ];
     prop_oneof![
+        2 => (on(), pages).prop_map(|(b, c)| Op::Pages(b, c)),
+        2 => (0..4usize, on()).prop_map(|(p, f)| Op::Margin(p, f)),
+        2 => Just(Op::Leave),
+        2 => on().prop_map(Op::PageBreak),
+        1 => (on(), side).prop_map(|(f, a)| Op::Numbers(f, a)),
+        1 => on().prop_map(Op::Number),
+        1 => Just(Op::NoNumbers),
         4 => letters.prop_map(Op::Letters),
         3 => paras.prop_map(Op::Paras),
         3 => list.prop_map(Op::List),
@@ -595,7 +659,7 @@ proptest! {
                 Op::Text(t) => s.paste_text(&t).unwrap(),
                 Op::Undo => s.undo().unwrap(),
                 Op::Redo => s.redo().unwrap(),
-                Op::Click(x, y, u, e) => s.press(0, x, y, u, e),
+                Op::Click(x, y, u, e) => s.press(0, x, y, u, e).unwrap(),
                 Op::Letters(c) => {
                     s.format(&c).unwrap();
                     prop_assert!(took(&s.look(), &c), "{} is not to be seen: {}", what, see(&s));
@@ -630,6 +694,29 @@ proptest! {
                     }
                 }
                 Op::Clear => s.clear().unwrap(),
+                Op::Pages(whole, c) => match s.change_pages(whole, &[c]) {
+                    Err(Error::Edit(_)) | Ok(()) => {}
+                    Err(e) => panic!("{e}"),
+                },
+                Op::Margin(page, footer) => {
+                    let page = page.min(s.layout().pages.len() - 1);
+                    s.enter_margin(page, footer).unwrap();
+                    prop_assert_eq!(s.margin().map(|m| (m.page, m.footer)), Some((page, footer)));
+                }
+                Op::Leave => {
+                    s.leave_margin().unwrap();
+                    prop_assert_eq!(s.margin(), None);
+                }
+                Op::PageBreak(blank) => if blank { s.blank_page() } else { s.page_break() }.unwrap(),
+                Op::Numbers(footer, align) => {
+                    s.number_pages(footer, align).unwrap();
+                    prop_assert!(s.has_numbers());
+                }
+                Op::Number(total) => s.number_here(total).unwrap(),
+                Op::NoNumbers => {
+                    s.remove_numbers().unwrap();
+                    prop_assert!(!s.has_numbers());
+                }
                 Op::Replace(text, with) => {
                     s.replace_all(&Query { text, case: true, whole: false }, &with).unwrap();
                 }
@@ -638,6 +725,8 @@ proptest! {
             let count: usize = s.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum();
             prop_assert_eq!(s.words(), count);
         }
+        // What was laid out change by change is the same as when it is done at once.
+        prop_assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
         let again = Document::open(&s.draft().save().unwrap()).unwrap();
         // The text, and all that is said about how it looks.
         let say = |d: &write_doc::Snapshot| {
@@ -648,7 +737,11 @@ proptest! {
                 let runs: Vec<_> = p.runs.iter().map(|r| f.run(&format.style, None, &r.props)).collect();
                 (p.plain(), labels.get(&p.id).map(|l| l.text.clone()), format!("{format:?}{runs:?}"))
             };
-            d.body().paras().iter().map(para).collect::<Vec<_>>()
+            // The body first, and the others in the order of their names.
+            let mut rest: Vec<_> = d.stories[1..].iter().collect();
+            rest.sort_by(|a, b| a.part.cmp(&b.part));
+            let all = [&d.stories[0]].into_iter().chain(rest);
+            all.map(|s| s.paras().iter().map(para).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect::<Vec<_>>()
         };
         prop_assert_eq!(say(again.snapshot()), say(s.snapshot()));
         while s.can_undo() {

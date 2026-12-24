@@ -8,20 +8,39 @@ use crate::{
     theme::{floating, theme},
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
+use std::rc::Rc;
 use write_doc::StyleDraft;
+use write_session::{Error, Session};
 
 /// The form is done with, whether something came of it or not.
 pub struct Closed;
+
+/// What a dialog does to the document in the end.
+pub type Deed = Box<dyn FnOnce(&mut Session) -> Result<(), Error>>;
+
+/// Something to fill in, for a dialog to show.
+pub trait Form {
+    fn tabs(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn turn_to(&self, _tab: usize, _cx: &mut App) {}
+    fn view(&self) -> AnyView;
+    /// How large it is. A dialog keeps its size while its tabs change.
+    fn size(&self) -> (f32, Option<f32>);
+    /// What the user asks for, or what is wrong with it.
+    fn deed(&self, cx: &App) -> Result<Deed, SharedString>;
+}
 
 /// What a dialog shows below its title, one at a time.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Style,
     Para(Part),
-    Start,
+    /// A tab of another form.
+    Of(usize),
 }
 
 const PARA: [(&str, Page); 3] = [
@@ -36,10 +55,10 @@ pub struct Dialog {
     focus: FocusHandle,
     title: SharedString,
     page: Page,
-    /// Some dialogs are about a paragraph, some about a style, which has both, and some about a number.
+    /// A dialog is about a paragraph, about a style, which has both, or about something else.
     para: Option<Entity<ParaForm>>,
     style: Option<Entity<StyleForm>>,
-    start: Option<Entity<Amount>>,
+    form: Option<Rc<dyn Form>>,
     wrong: Option<SharedString>,
     watch: Vec<Subscription>,
 }
@@ -62,7 +81,7 @@ impl Dialog {
             page,
             para: None,
             style: None,
-            start: None,
+            form: None,
             wrong: None,
             watch: vec![],
         }
@@ -101,13 +120,24 @@ impl Dialog {
         out
     }
 
-    /// For the number that a list begins with here.
-    pub fn numbers(desk: Entity<Desk>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut out = Self::new("Set Numbering Value".into(), Page::Start, desk, Measure::Count, cx);
-        let start = cx.new(|cx| Amount::new("Start at", Measure::Count, (0.0, 32767.0), Some(1.0), w, cx));
-        w.focus(&start.focus_handle(cx), cx);
-        out.watch.push(cx.subscribe_in(&start, w, |d, _, _: &Confirmed, w, cx| d.done(w, cx)));
-        out.start = Some(start);
+    /// For anything that has a form of its own, opened at one of its tabs.
+    pub fn of<F>(
+        title: &'static str,
+        form: Entity<F>,
+        tab: usize,
+        desk: Entity<Desk>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self
+    where
+        F: Focusable + EventEmitter<Confirmed>,
+        Entity<F>: Form,
+    {
+        let mut out = Self::new(title.into(), Page::Of(tab), desk, Measure::Count, cx);
+        form.turn_to(tab, cx);
+        w.focus(&form.focus_handle(cx), cx);
+        out.watch.push(cx.subscribe_in(&form, w, |d, _, _: &Confirmed, w, cx| d.done(w, cx)));
+        out.form = Some(Rc::new(form));
         out
     }
 
@@ -161,23 +191,63 @@ impl Dialog {
 
     fn apply(&self, cx: &mut Context<Self>) -> Result<(), SharedString> {
         let paras = self.para.as_ref().map_or(Ok(vec![]), |p| p.read(cx).changes(cx))?;
-        let start = self.start.as_ref().map(|a| a.read(cx).changed(cx)).transpose()?;
-        let start = start.map(|n| n.unwrap_or(1.0) as i32);
+        let deed = self.form.as_ref().map(|f| f.deed(cx)).transpose()?;
         let draft = self.style.as_ref().map(|s| s.read(cx).draft(cx));
         let done = self.desk.update(cx, |d, cx| {
-            d.show(true, cx, |s| match (draft, start) {
+            d.show(true, cx, |s| match (draft, deed) {
                 (Some(mut draft), _) => {
                     let formats = s.layout().formats.clone();
                     paras.iter().for_each(|c| draft.change_para(&formats, c));
                     // A new style is there to be used.
                     s.keep_style(&draft, draft.id.is_none())
                 }
-                (None, Some(n)) => s.restart_numbers(n),
+                (None, Some(deed)) => deed(s),
                 (None, None) if paras.is_empty() => Ok(()),
                 (None, None) => s.format_paras(&paras),
             })
         });
         done.map_err(|e| e.to_string().into())
+    }
+}
+
+/// The number that a list begins with here.
+pub struct StartForm {
+    start: Entity<Amount>,
+    _watch: Subscription,
+}
+
+impl EventEmitter<Confirmed> for StartForm {}
+
+impl StartForm {
+    pub fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let start = cx.new(|cx| Amount::new("Start at", Measure::Count, (0.0, 32767.0), Some(1.0), w, cx));
+        let watch = cx.subscribe(&start, |_, _, _: &Confirmed, cx| cx.emit(Confirmed));
+        StartForm { start, _watch: watch }
+    }
+}
+
+impl Focusable for StartForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.start.focus_handle(cx)
+    }
+}
+
+impl Render for StartForm {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().child(labelled("Start at", self.start.clone()))
+    }
+}
+
+impl Form for Entity<StartForm> {
+    fn view(&self) -> AnyView {
+        self.clone().into()
+    }
+    fn size(&self) -> (f32, Option<f32>) {
+        (320.0, None)
+    }
+    fn deed(&self, cx: &App) -> Result<Deed, SharedString> {
+        let n = self.read(cx).start.read(cx).changed(cx)?.unwrap_or(1.0) as i32;
+        Ok(Box::new(move |s| s.restart_numbers(n)))
     }
 }
 
@@ -189,6 +259,9 @@ impl Render for Dialog {
             pages.extend(self.style.is_some().then_some(("Style", Page::Style)));
             pages.extend(PARA);
         }
+        let form = self.form.as_ref();
+        pages.extend(form.iter().flat_map(|f| f.tabs()).enumerate().map(|(i, name)| (*name, Page::Of(i))));
+        let (wide, high) = form.map_or((580.0, Some(400.0)), |f| f.size());
         let tabs = pages.into_iter().map(|(name, page)| {
             let on = self.page == page;
             div()
@@ -209,8 +282,10 @@ impl Render for Dialog {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |d, _, _, cx| {
                     d.page = page;
-                    if let (Page::Para(part), Some(p)) = (page, &d.para) {
-                        p.update(cx, |p, cx| p.turn_to(part, cx));
+                    match (page, &d.para, d.form.clone()) {
+                        (Page::Para(part), Some(p), _) => p.update(cx, |p, cx| p.turn_to(part, cx)),
+                        (Page::Of(tab), _, Some(f)) => f.turn_to(tab, cx),
+                        _ => {}
                     }
                     cx.notify();
                 }))
@@ -219,9 +294,8 @@ impl Render for Dialog {
         let body = match self.page {
             Page::Style => div().children(self.style.clone()),
             Page::Para(_) => div().children(self.para.clone()),
-            Page::Start => div().flex().children(self.start.clone().map(|a| labelled("Start at", a))),
+            Page::Of(_) => div().children(form.map(|f| f.view())),
         };
-        let small = self.page == Page::Start;
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()
             .id("dialog")
@@ -229,7 +303,7 @@ impl Render for Dialog {
             .aria_label(self.title.clone())
             .track_focus(&self.focus)
             .occlude()
-            .w(px(if small { 320.0 } else { 580.0 }))
+            .w(px(wide))
             .py(px(20.0))
             .rounded(px(18.0))
             .bg(t.surface)
@@ -244,7 +318,7 @@ impl Render for Dialog {
                     .id("page")
                     .px(px(22.0))
                     .py(px(2.0))
-                    .when(!small, |d| d.h(px(400.0)))
+                    .when_some(high, |d, high| d.h(px(high).min(most)))
                     .max_h(most)
                     .overflow_y_scroll()
                     .child(body),

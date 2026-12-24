@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use write_doc::{CharChange, Editor, ParaChange, StyleDraft, format::*, lists::ListKind, model::*};
+use write_doc::{CharChange, Editor, ParaChange, Selection, StyleDraft, format::*, lists::ListKind, model::*};
 
 /// A style to choose from.
 #[derive(Clone, Debug)]
@@ -62,11 +62,20 @@ fn common(p: &Para) -> HashSet<(String, String)> {
 
 impl Session {
     /// Changes the document around the selection, which stays as it is.
-    fn dress(&mut self, f: impl FnOnce(&mut Editor) -> write_doc::Result<()>) -> Result<(), Error> {
+    pub(crate) fn dress(&mut self, f: impl FnOnce(&mut Editor) -> write_doc::Result<()>) -> Result<(), Error> {
+        self.dress_near(|e, _| f(e))
+    }
+
+    /// Like [`Self::dress`], for changes that can take the place of the selection away. `f` moves it then.
+    pub(crate) fn dress_near(
+        &mut self,
+        f: impl FnOnce(&mut Editor, &mut Selection) -> write_doc::Result<()>,
+    ) -> Result<(), Error> {
         self.end_composing();
         self.settle_typing();
         let (keep, at_end) = (self.selection, self.at_end);
-        let after = self.doc.edit(Some(keep), |e| f(e).map(|()| Some(keep))).map_err(Error::Edit)?;
+        let mut after = keep;
+        let after = self.doc.edit(Some(keep), |e| f(e, &mut after).map(|()| Some(after))).map_err(Error::Edit)?;
         self.show(after);
         self.at_end = at_end;
         Ok(())

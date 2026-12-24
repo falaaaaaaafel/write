@@ -52,6 +52,9 @@ pub struct Session {
     pub(crate) choices: RefCell<Option<crate::format::Choices>>,
 
     pub(crate) selection: Selection,
+    /// The page where the caret is. A header shows on many, and is written in on one of them.
+    pub(crate) near: usize,
+    pub(crate) away: Option<crate::pages::Away>,
     /// The caret is at the end of a wrapped line and not at the start of the next.
     pub(crate) at_end: bool,
     /// How far from the left the caret wants to be while it goes up and down.
@@ -131,6 +134,8 @@ impl Session {
             hits: RefCell::new(None),
             choices: RefCell::new(None),
             selection: nowhere,
+            near: 0,
+            away: None,
             at_end: false,
             goal: None,
             grab: None,

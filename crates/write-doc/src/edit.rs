@@ -163,6 +163,18 @@ impl Document {
         !self.history.undone.is_empty()
     }
 
+    /// How many steps can be undone.
+    pub fn steps(&self) -> usize {
+        self.history.done.len()
+    }
+
+    /// Takes back the last step as if it had never been: it cannot be done again.
+    pub fn withdraw(&mut self) -> Result<Option<Selection>> {
+        let selection = self.undo()?;
+        self.history.undone.pop();
+        Ok(selection)
+    }
+
     /// Takes back the last step and returns the selection from before it.
     pub fn undo(&mut self) -> Result<Option<Selection>> {
         let Some(mut step) = self.history.done.pop() else { return Ok(None) };
@@ -537,6 +549,18 @@ impl Editor<'_> {
     /// Replaces the XML of a block that is kept whole, a table's column grid, or the final page setup.
     pub fn set_shell(&mut self, id: NodeId, xml: &str) -> Result<()> {
         Ok(self.meta(id)?.insert("s", xml)?)
+    }
+
+    /// The XML of a block that is kept whole, such as the final page setup.
+    pub(crate) fn raw(&self, id: NodeId) -> Result<Option<String>> {
+        let xml = self.meta(id)?.get("s").and_then(|v| v.into_value().ok()).and_then(|v| v.into_string().ok());
+        Ok(xml.map(|s| s.to_string()))
+    }
+    pub(crate) fn last_block(&mut self, near: NodeId) -> Result<NodeId> {
+        self.doc.last_block(near)
+    }
+    pub(crate) fn add_story(&mut self, kind: &str, root: &str, body: &str) -> Result<(String, NodeId)> {
+        self.doc.add_story(kind, root, body)
     }
 
     pub fn remove(&mut self, id: NodeId) -> Result<()> {
