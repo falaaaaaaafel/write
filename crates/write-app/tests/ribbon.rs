@@ -197,6 +197,12 @@ const LETTERS: &[Case] = &[
     ("Font Colors > Dark Blue", "<color val=\"002060\"/>"),
     ("Font Colors > Purple", "<color val=\"7030A0\"/>"),
     ("Font Colors > Red; Font Colors > Automatic", "!<color"),
+    ("Change Case > UPPERCASE", "<t>TIDE</t>"),
+    ("Change Case > lowercase", "<t>tide</t>"),
+    ("Change Case > tOGGLE cASE", "<t>tIDE</t>"),
+    ("Change Case > UPPERCASE; Change Case > Sentence case.", "<t>Tide</t>"),
+    ("Change Case > UPPERCASE; Change Case > Capitalize Each Word", "<t>Tide</t>"),
+    ("Font Settings", "?Preview of the letters"),
 ];
 
 /// The colours of the theme, worked out apart from Write: each with the same hue, and as much lighter or
@@ -264,6 +270,9 @@ const PALETTE: &[(&str, &str)] = &[
     ("Accent 6, Darker 50%", "352060"),
 ];
 
+/// The lists of colours, and what stands before the colour in the file.
+const COLOURED: [(&str, &str); 2] = [("Font Colors", "<color val=\""), ("Shading Colors", " fill=\"")];
+
 /// Whether two colours are as good as the same.
 fn alike(a: &str, b: &str) -> bool {
     let parts = |hex: &str| [0, 2, 4].map(|i| hex.get(i..i + 2).and_then(|h| i32::from_str_radix(h, 16).ok()));
@@ -271,19 +280,21 @@ fn alike(a: &str, b: &str) -> bool {
 }
 
 fn colours(h: &mut Hands) {
-    for (name, want) in PALETTE {
-        h.app.keys("ctrl-a");
-        h.press(leak(format!("Font Colors > {name}")));
-        let xml = h.part("document.xml");
-        let at = xml.find("<color val=\"").unwrap_or_else(|| panic!("{name}: {xml}")) + 12;
-        assert!(alike(&xml[at..at + 6], want), "{name}: {want}, but {}", &xml[at..at + 6]);
+    for (list, before) in COLOURED {
+        for (name, want) in PALETTE {
+            h.app.keys("ctrl-a");
+            h.press(leak(format!("{list} > {name}")));
+            let xml = h.part("document.xml");
+            let at = xml.find(before).unwrap_or_else(|| panic!("{list}, {name}: {xml}")) + before.len();
+            assert!(alike(&xml[at..at + 6], want), "{list}, {name}: {want}, but {}", &xml[at..at + 6]);
+            h.app.keys("ctrl-z");
+        }
+        h.press(list);
+        h.press("Color code = 1b2a52");
+        assert!(h.has(leak(format!("{before}1B2A52\""))), "{list}");
         h.app.keys("ctrl-z");
+        h.done.get_mut(list).unwrap().insert("Color code".into());
     }
-    h.press("Font Colors");
-    h.press("Color code = 1b2a52");
-    assert!(h.has("<color val=\"1B2A52\"/>"));
-    h.app.keys("ctrl-z");
-    h.done.get_mut("Font Colors").unwrap().insert("Color code".into());
 }
 
 const PARAGRAPHS: &[Case] = &[
@@ -313,9 +324,33 @@ const PARAGRAPHS: &[Case] = &[
     ),
     ("Line and Paragraph Spacing > Line Spacing Options…", "?Done"),
     ("Line Spacing", "?Line Spacing Options…"),
+    ("Paragraph Settings", "?Preview of the paragraph between two others"),
+    ("Shading; Shading Colors > No Color", "!<shd"),
+    ("Shading Colors > Dark Red", "fill=\"C00000\""),
+    ("Shading Colors > Red", "fill=\"FF0000\""),
+    ("Shading Colors > Orange", "fill=\"FFC000\""),
+    ("Shading Colors > Yellow", "fill=\"FFFF00\""),
+    ("Shading Colors > Light Green", "fill=\"92D050\""),
+    ("Shading Colors > Green", "fill=\"00B050\""),
+    ("Shading Colors > Light Blue", "fill=\"00B0F0\""),
+    ("Shading Colors > Blue", "fill=\"0070C0\""),
+    ("Shading Colors > Dark Blue", "fill=\"002060\""),
+    ("Shading Colors > Purple", "fill=\"7030A0\""),
+    ("Shading Colors > Purple; keys ctrl-z; Shading", "<shd fill=\"7030A0\""),
+    ("Borders", "<pBdr><bottom "),
+    ("Kinds of Borders > Bottom Border", "<pBdr><bottom "),
+    ("Kinds of Borders > Bottom Border; Kinds of Borders > Bottom Border", "!<pBdr>"),
+    ("Kinds of Borders > Top Border", "<pBdr><top "),
+    ("Kinds of Borders > Left Border", "<pBdr><left "),
+    ("Kinds of Borders > Right Border", "<pBdr><right "),
+    ("Kinds of Borders > All Borders", "<right "),
+    ("Kinds of Borders > Outside Borders", "<right "),
+    ("Kinds of Borders > Top Border; Kinds of Borders > No Border", "!<pBdr>"),
+    ("Kinds of Borders > Horizontal Line", " o:hr=\"t\""),
+    ("Kinds of Borders > Borders and Shading…", "?Preview of the borders"),
+    ("keys end; keys enter; keys e b b; Sort…", "?Preview of the order"),
     ("Heading 1", "<pStyle val=\"Heading1\"/>"),
     ("Heading 2", "<pStyle val=\"Heading2\"/>"),
-    ("Heading 3", "<pStyle val=\"Heading3\"/>"),
     ("No Spacing", "<pStyle val=\"NoSpacing\"/>"),
     ("Heading 1; Normal", "!<pStyle"),
 ];
@@ -387,6 +422,9 @@ fn commands(h: &mut Hands) {
     h.press("Undo");
     h.press("Undo");
     assert_eq!(h.app.text(), "Tide");
+    // Where the look goes is tested with the mouse.
+    h.press("Format Painter");
+    h.app.keys("escape");
     for (button, there) in [("Find", false), ("Replace", true)] {
         h.press(button);
         assert!(h.app.shows("Close Find"), "{button}");
@@ -857,6 +895,9 @@ fn table_design(cx: &mut TestAppContext) {
         assert_eq!(lined(&xml, |l| l[2] == "1B2A52"), *want, "{name}: {xml}");
         h.app.keys("ctrl-z");
     }
+    h.press("Borders > Borders and Shading…");
+    assert!(h.app.shows("Preview of the borders"));
+    h.app.keys("escape");
     h.press("Borders > No Border");
     let xml = h.part("document.xml");
     assert_eq!(lined(&xml, |l| matches!(&*l[0], "nil" | "none")), EDGES[4].1, "{xml}");
@@ -894,6 +935,7 @@ const ROW: &str = "ctrl-home shift-end shift-right";
 const CELLS: &[Case] = &[
     ("Repeat Header Rows", "<tblHeader/>"),
     ("Repeat Header Rows; Repeat Header Rows", "!<tblHeader/>"),
+    ("Sort…", "?Preview of the order"),
     ("Center Table", "<jc val=\"center\"/>"),
     ("Align Table Right", "<jc val=\"right\"/>"),
     ("Align Table Right; Align Table Left", "!<jc val=\"right\"/>"),

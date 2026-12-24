@@ -14,6 +14,10 @@ pub(crate) enum Step {
 /// After this many characters, a new word begins a new step for undo.
 const STRETCH: usize = 30;
 
+/// A line as wide as the text, as Word writes it.
+const RULE: &str = "<w:pict><v:rect style=\"width:0;height:1.5pt\" o:hralign=\"center\" o:hrstd=\"t\" o:hr=\"t\" \
+                    fillcolor=\"#a0a0a0\" stroked=\"f\"/></w:pict>";
+
 impl Session {
     /// Runs one change of the document and shows its result. `f` gets the caret and returns where it
     /// goes. What is selected is deleted first.
@@ -185,6 +189,18 @@ impl Session {
         })
     }
 
+    /// Draws a line from one side of the text to the other, in a paragraph of its own.
+    pub fn horizontal_line(&mut self) -> Result<(), Error> {
+        self.let_go();
+        self.change(|e, mut at| {
+            if !e.para(at.para)?.plain_in(0..at.at).is_empty() {
+                at = e.split(at)?;
+            }
+            let after = e.insert_object(at, ObjKind::InRun, RULE)?;
+            e.split(after)
+        })
+    }
+
     /// The style that follows this paragraph's, when that is another. Empty stands for the usual one.
     fn next_style(&self, id: NodeId) -> Option<String> {
         let snap = self.snapshot();
@@ -305,6 +321,43 @@ impl Session {
             return self.paste_cells(&range, clip);
         }
         self.change(|e, at| e.paste(at, clip))
+    }
+
+    /// Takes the selected text to another place, or a copy of it. There it is selected.
+    pub fn move_selection(&mut self, to: Pos, copy: bool) -> Result<(), Error> {
+        let selection = self.selection;
+        let snap = self.snapshot().clone();
+        let Some(Reach::Text(from, end)) = snap.reach(selection) else { return Ok(()) };
+        let before = |a: Pos, b: Pos| snap.ordered(Selection { anchor: a, head: b }).is_some_and(|(x, _)| x == a);
+        let (is_after, is_before) = (before(end, to), before(to, from));
+        // Text goes nowhere inside of itself, and a copy can stand right beside it.
+        if !(is_after || is_before) || (!copy && (to == from || to == end)) {
+            return Ok(());
+        }
+        let Some(clip) = self.copy() else { return Ok(()) };
+        self.dress_near(|e, new| {
+            if !copy && is_before {
+                e.delete_chosen(selection)?;
+            }
+            let mut anchor = to;
+            let mut head = e.paste(to, &clip)?;
+            if !copy && !is_before {
+                let gone = e.delete_chosen(selection)?;
+                // What comes after the place where the text was, in the same paragraph, came closer.
+                for p in [&mut anchor, &mut head].into_iter().filter(|p| p.para == end.para) {
+                    *p = Pos { para: gone.para, at: gone.at + p.at.saturating_sub(end.at) };
+                }
+            }
+            *new = Selection { anchor, head };
+            Ok(())
+        })
+    }
+
+    /// The same to a point on a page.
+    pub fn drop_selection(&mut self, page: usize, x: f32, y: f32, copy: bool) -> Result<(), Error> {
+        let Some((to, _)) = self.under(page, x, y) else { return Ok(()) };
+        self.near = page;
+        self.move_selection(to, copy)
     }
 
     /// Pastes plain text. Each line becomes a paragraph.

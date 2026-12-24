@@ -111,6 +111,8 @@ pub struct CharFormat {
     /// Horizontal stretch, 1.0 is normal.
     pub scale: f32,
     pub kerning: bool,
+    /// The size from which on it is meant to be there.
+    pub kern_from: Option<f32>,
     pub ligatures: bool,
     pub hidden: bool,
     /// Treat as right-to-left or complex script whatever the characters are.
@@ -869,6 +871,11 @@ impl Formats {
         self.finish(self.over(self.char_base(para, cell), direct(run)))
     }
 
+    /// All that is said about letters: by hand, by their style, and by that of the paragraph.
+    pub(crate) fn letters(&self, para: &str, cell: Option<&CellText>, run: &Props) -> BTreeMap<String, El> {
+        self.over(self.char_base(para, cell), direct(run))
+    }
+
     /// Formatting of the paragraph mark, which sets the height of an empty paragraph.
     pub fn mark(&self, para: &str, cell: Option<&CellText>, p: &Props) -> CharFormat {
         self.finish(self.over(self.char_base(para, cell), read(p.el("rPr").as_ref())))
@@ -928,6 +935,7 @@ impl Formats {
             Some(v) => Some((LineStyle::Single, v == "thick")),
         };
         let size = half("sz").filter(|s| *s > 0.0).unwrap_or(10.0);
+        let kern_from = half("kern").filter(|k| *k > 0.0);
         CharFormat {
             hansi: font("w:hAnsiTheme", "w:hAnsi").unwrap_or_else(|| ascii.clone()),
             east: font("w:eastAsiaTheme", "w:eastAsia").unwrap_or_else(|| ascii.clone()),
@@ -964,7 +972,8 @@ impl Formats {
                 .clamp(1.0, 600.0)
                 / 100.0,
             // KE-01 and KE-02: only from the given size up.
-            kerning: half("kern").is_some_and(|k| k > 0.0 && size >= k),
+            kerning: kern_from.is_some_and(|k| size >= k),
+            kern_from,
             ligatures: m.get("w14_ligatures").and_then(|e| e.attr("w14:val")).is_some_and(|v| v != "none"),
             hidden: flag("vanish"),
             rtl: flag("rtl") || flag("cs"),

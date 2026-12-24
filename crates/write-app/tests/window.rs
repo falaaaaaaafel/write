@@ -185,6 +185,8 @@ fn the_mouse_places_the_caret_and_selects(cx: &mut TestAppContext) {
     app.click(start - point(px(40.0), px(0.0)), MouseButton::Left, 3, none);
     assert!(app.chosen().starts_with("First") && app.chosen().ends_with("paragraph"));
 
+    // From selected text the mouse would take that along.
+    app.click(start, MouseButton::Left, 1, none);
     app.cx.simulate_mouse_down(second, MouseButton::Left, none);
     app.cx.simulate_mouse_move(end, MouseButton::Left, none);
     assert_eq!(app.chosen(), "Second part here.\nNext paragraph");

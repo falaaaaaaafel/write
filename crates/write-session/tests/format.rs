@@ -6,15 +6,6 @@ use write_session::{Error, Look, Motion::*, Session, StyleChoice, Toggle};
 
 const P: &str = "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t xml:space=\"preserve\">one two </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>three</w:t></w:r></w:p>";
 
-/// What a paragraph with this text looks like in the file.
-fn line(ppr: &str, runs: &[(&str, &str)]) -> String {
-    let run = |(rpr, t): &(&str, &str)| {
-        format!("<r>{}<t>{t}</t></r>", if rpr.is_empty() { String::new() } else { format!("<rPr>{rpr}</rPr>") })
-    };
-    let ppr = if ppr.is_empty() { String::new() } else { format!("<pPr>{ppr}</pPr>") };
-    format!("<p>{ppr}{}</p>", runs.iter().map(run).collect::<String>())
-}
-
 fn choice(s: &Session, name: &str) -> StyleChoice {
     s.styles().iter().find(|c| c.draft.name == name).cloned().unwrap_or_else(|| panic!("no style {name}"))
 }
@@ -36,8 +27,11 @@ fn buttons_turn_things_on_unless_all_of_it_has_them() {
         (Toggle::Italic, "<i/><iCs/>"),
         (Toggle::Underline, "<u val=\"single\"/>"),
         (Toggle::Strike, "<strike/>"),
+        (Toggle::DoubleStrike, "<dstrike/>"),
         (Toggle::Sub, "<vertAlign val=\"subscript\"/>"),
         (Toggle::Super, "<vertAlign val=\"superscript\"/>"),
+        (Toggle::SmallCaps, "<smallCaps/>"),
+        (Toggle::AllCaps, "<caps/>"),
     ] {
         let mut s = open(&p("one two"));
         select(&mut s, (0, 4), (0, 7));
@@ -56,6 +50,26 @@ fn buttons_turn_things_on_unless_all_of_it_has_them() {
         (0..3).for_each(|_| s.undo().unwrap());
         assert_eq!((saved(&s), s.can_undo()), (line("", &[("", "one two")]), false));
     }
+}
+
+#[test]
+fn letters_that_are_hidden_come_back() {
+    let mut s = open(&p("one two"));
+    let width = |s: &Session| s.layout().shown(s.selection().head.para).map(|b| b.lines[0].pieces[0].width);
+    let whole = width(&s).unwrap();
+    select(&mut s, (0, 4), (0, 7));
+    s.toggle(Toggle::Hidden).unwrap();
+    assert_eq!(saved(&s), line("", &[("", "one "), ("<vanish/>", "two")]));
+    assert!(width(&s).unwrap() < whole * 0.6);
+    // Nobody can see them to select them, but they are in all of the text.
+    s.select_all();
+    assert_eq!(s.look().letter(|f| f.hidden), None);
+    s.toggle(Toggle::Hidden).unwrap();
+    // Even when there is nothing else.
+    s.select_all();
+    assert!(s.look().has(Toggle::Hidden));
+    s.toggle(Toggle::Hidden).unwrap();
+    assert_eq!((saved(&s), width(&s)), (line("", &[("", "one two")]), Some(whole)));
 }
 
 #[test]

@@ -67,7 +67,7 @@ fn around<'a>(all: impl Iterator<Item = &'a CellAt>) -> Option<Rect> {
 }
 
 /// What all of these are, when they are the same.
-fn same<T: PartialEq>(all: impl IntoIterator<Item = T>) -> Option<T> {
+pub(crate) fn same<T: PartialEq>(all: impl IntoIterator<Item = T>) -> Option<T> {
     let mut all = all.into_iter();
     let first = all.next()?;
     all.all(|v| v == first).then_some(first)
@@ -312,6 +312,12 @@ impl Session {
             *selection = e.change_table(range, change, &laid)?.unwrap_or(*selection);
             Ok(())
         })
+    }
+
+    /// Several changes in one step to how the cells look.
+    pub(crate) fn dress_cells(&mut self, range: &CellRange, changes: &[TableChange]) -> Result<(), Error> {
+        let laid = self.laid(range);
+        self.dress(|e| e.dress_table(range, changes, &laid))
     }
 
     /// Puts a new table where the caret is, as wide as the text there.

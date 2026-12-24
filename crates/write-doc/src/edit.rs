@@ -627,6 +627,30 @@ impl Editor<'_> {
         Ok(tree.mov(at, TreeParentId::Node(to))?)
     }
 
+    /// Puts blocks that one node holds in this order, in the places that they have together.
+    pub fn arrange(&mut self, order: &[NodeId]) -> Result<()> {
+        let Some(first) = order.first() else { return Ok(()) };
+        let (tree, node) = self.doc.node(*first)?;
+        let parent = tree.parent(node).unwrap_or(TreeParentId::Root);
+        let nodes = order.iter().map(|id| Ok(self.doc.node(*id)?.1)).collect::<Result<Vec<_>>>()?;
+        let mut now = tree.children(parent).unwrap_or_default();
+        if !nodes.iter().all(|n| now.contains(n)) {
+            return Err(Error::Edit("they are not beside each other".into()));
+        }
+        let mine: HashSet<_> = nodes.iter().copied().collect();
+        let mut next = nodes.into_iter();
+        let want: Vec<_> = now.iter().map(|n| if mine.contains(n) { next.next().unwrap_or(*n) } else { *n }).collect();
+        for (i, node) in want.into_iter().enumerate() {
+            if now[i] != node {
+                let from = now.iter().position(|n| *n == node).unwrap_or(i);
+                let node = now.remove(from);
+                now.insert(i, node);
+                tree.mov_to(node, parent, i)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Inserts blocks given as XML next to `beside`, and returns the new nodes.
     pub fn insert_xml(&mut self, beside: NodeId, after: bool, xml: &str) -> Result<Vec<NodeId>> {
         let source: Arc<str> = format!("<x>{xml}</x>").into();

@@ -38,6 +38,12 @@ pub enum Error {
     Named(String),
     #[error("A style needs a name.")]
     NoName,
+    #[error("Cells that were merged over several rows are in the way of sorting. Split them first.")]
+    Merged,
+    #[error(
+        "There is nothing to sort here. Select paragraphs without a table among them, or put the caret in a list or a table."
+    )]
+    NothingToSort,
     #[error("{0}")]
     Edit(write_doc::Error),
     #[error("The PDF could not be made. {0}")]
@@ -206,6 +212,11 @@ impl Session {
             let at = self.snap(Pos { para, at: 0 });
             self.stand(at, at, false);
         }
+    }
+
+    /// Lays out something that is not in the document, with the same fonts.
+    pub(crate) fn aside(&mut self, page: &Arc<Snapshot>) -> Layout {
+        self.engine.aside(page)
     }
 
     /// Lays out the document as it is now.

@@ -13,7 +13,7 @@ macro_rules! icons {
 }
 
 icons! {
-    "align-center-horizontal-simple" "align-left-simple" "align-right-simple" "anchor-simple" "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
+    "align-center-horizontal-simple" "align-left-simple" "align-right-simple" "anchor-simple" "arrow-down-right" "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
     "arrow-u-up-left" "arrow-u-up-right" "arrows-clockwise" "arrows-down-up" "arrows-in-line-horizontal"
     "arrows-in-line-horizontal-fill" "arrows-merge" "arrows-out-line-horizontal" "arrows-out-line-horizontal-fill" "arrows-horizontal"
     "arrows-horizontal-fill" "arrows-vertical" "border-all" "border-all-fill" "border-bottom" "border-inside"
@@ -28,11 +28,11 @@ icons! {
     "magnifying-glass-minus" "magnifying-glass-minus-fill" "magnifying-glass-plus"
     "magnifying-glass-plus-fill" "minus" "numpad" "page-break" "page-break-fill" "page-footer"
     "page-footer-fill" "page-header" "page-header-fill" "page-margins" "page-margins-fill" "page-number"
-    "page-number-fill" "page-size" "page-size-fill" "page-turn" "page-turn-fill" "paint-bucket-fill" "paint-brush"
-    "paint-brush-fill" "palette" "paragraph" "pencil-simple" "picture-in-picture" "picture-in-picture-fill"
+    "page-number-fill" "page-size" "page-size-fill" "page-turn" "page-turn-fill" "paint-bucket" "paint-bucket-fill" "paint-brush"
+    "paint-brush-fill" "palette" "paint-roller" "paragraph" "pencil-simple" "picture-in-picture" "picture-in-picture-fill"
     "plus" "plus-circle" "push-pin-simple" "rectangle" "rectangle-fill" "repeat" "rows" "rows-plus-bottom" "rows-plus-top" "scissors" "selection-all" "send-backward" "sidebar-simple"
-    "sidebar-simple-fill" "sliders-horizontal" "sliders-horizontal-fill" "split-vertical" "square" "square-split-horizontal" "squares-four"
-    "squares-four-fill" "stack" "stack-fill" "subtitles" "swap" "table" "table-fill" "text-a-underline" "text-align-center" "text-align-justify" "text-align-left"
+    "sidebar-simple-fill" "sliders-horizontal" "sliders-horizontal-fill" "sort-ascending" "sort-ascending-fill" "sort-descending" "split-vertical" "square" "square-split-horizontal" "squares-four"
+    "squares-four-fill" "stack" "stack-fill" "subtitles" "swap" "table" "table-fill" "text-a-underline" "text-aa" "text-align-center" "text-align-justify" "text-align-left"
     "text-align-right" "text-b" "text-indent" "text-italic" "text-outdent" "text-strikethrough"
     "text-subscript" "text-superscript" "text-underline" "trash" "trash-fill" "tree-structure" "warning-circle" "wrap-text"
     "wrap-text-fill" "x" "x-circle" "x-circle-fill"

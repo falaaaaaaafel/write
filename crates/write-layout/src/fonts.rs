@@ -242,6 +242,7 @@ fn family(mut name: &str) -> (&str, bool, bool) {
 }
 
 /// All fonts on this computer and those that come with Write.
+#[derive(Default)]
 pub struct Fonts {
     db: Database,
     /// Those that came with Write.

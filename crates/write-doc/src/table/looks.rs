@@ -5,11 +5,10 @@ use super::{
     meet,
 };
 use crate::{
-    format::{Align, LineStyle, Merge, RowHeight, StyleMarks},
+    format::{Align, Merge, RowHeight, StyleMarks},
+    lines::{Edge, Line, SIDES, ground, set_side},
     model::Props,
-    order,
-    theme::Paint,
-    xml::{El, Node},
+    xml::El,
 };
 use std::ops::Range;
 
@@ -22,85 +21,6 @@ pub enum AutoFit {
     Window,
     /// Nothing but the widths that were set.
     Fixed,
-}
-
-/// Which lines of the selected cells.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edge {
-    All,
-    Outside,
-    Inside,
-    InsideH,
-    InsideV,
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-/// A line around cells. Its width is in points, and without a colour it is that of the text.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Line {
-    pub style: LineStyle,
-    pub width: f32,
-    pub color: Option<Paint>,
-}
-
-const SIDES: [&str; 6] = ["w:top", "w:left", "w:bottom", "w:right", "w:insideH", "w:insideV"];
-/// Files that start from the beginning of lines have other names for the same sides.
-const SAME: [(&str, &str); 2] = [("w:left", "w:start"), ("w:right", "w:end")];
-
-fn other(side: &str) -> Option<&'static str> {
-    SAME.iter().find(|s| s.0 == side).map(|s| s.1)
-}
-
-impl Edge {
-    fn has(self, side: &str) -> bool {
-        let inside = side.starts_with("w:inside");
-        match self {
-            Edge::All => true,
-            Edge::Outside => !inside,
-            Edge::Inside => inside,
-            Edge::InsideH => side == "w:insideH",
-            Edge::InsideV => side == "w:insideV",
-            Edge::Top => side == "w:top",
-            Edge::Bottom => side == "w:bottom",
-            Edge::Left => side == "w:left",
-            Edge::Right => side == "w:right",
-        }
-    }
-}
-
-impl Line {
-    fn element(&self, name: &str) -> El {
-        let style = match self.style {
-            LineStyle::Single => "single",
-            LineStyle::Double => "double",
-            LineStyle::Dotted => "dotted",
-            LineStyle::Dashed => "dashed",
-            LineStyle::DotDash => "dotDash",
-            LineStyle::Wave => "wave",
-        };
-        let e = match &self.color {
-            Some(c) => c.element(name, "w:color"),
-            None => El::new(name).with("w:color", "auto"),
-        };
-        e.with("w:val", style).with("w:sz", format!("{:.0}", self.width * 8.0)).with("w:space", "0")
-    }
-}
-
-/// Sets one side in the list of lines under `key`, or takes away what it says about that side.
-fn set_side(props: &mut Props, key: &str, side: &str, to: Option<El>) {
-    let mut all = props.el(key).unwrap_or_else(|| El::new(&format!("w:{key}")));
-    let names = [Some(side), other(side)];
-    let old = names.into_iter().flatten().find(|n| all.get(n).is_some());
-    let name = old.unwrap_or(side).to_string();
-    all.kids.retain(|k| !matches!(k, Node::El(k) if names.contains(&Some(k.name.as_str()))));
-    if let Some(mut line) = to {
-        line.name = name;
-        order::place(&mut all, line, order::SIDES);
-    }
-    *props = props.with(key, (!all.kids.is_empty()).then(|| all.to_string()).as_deref());
 }
 
 impl Plan {
@@ -180,12 +100,9 @@ impl Plan {
             }
             TableChange::Shade(color) => {
                 let shade = match color {
-                    Some(c) => Some(c.fill("w:shd").with("w:val", "clear").with("w:color", "auto").to_string()),
                     // Without a word about it, the colour of the style shows.
-                    None if marks.shades => {
-                        Some("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>".to_string())
-                    }
-                    None => None,
+                    None if !marks.shades => None,
+                    _ => Some(ground(*color).to_string()),
                 };
                 for c in self.rows[rows].iter_mut().flat_map(|r| &mut r.cells) {
                     if meet(&c.columns, &columns) {
@@ -237,8 +154,9 @@ impl Plan {
 
     fn lines(&mut self, range: &CellRange, edge: Edge, line: Option<&Line>, by_cell: bool) {
         let (rows, columns) = (range.rows.clone(), range.columns.clone());
-        let said =
-            |none: &str, side: &str| Some(line.map_or_else(|| El::new(side).with("w:val", none), |l| l.element(side)));
+        let said = |none: &str, side: &str| {
+            Some(line.map_or_else(|| El::new(side).with("w:val", none), |l| l.element(side, 0.0)))
+        };
         let whole = rows == (0..self.rows.len()) && columns == (0..self.widths.len());
         if whole {
             for side in SIDES.into_iter().filter(|s| edge.has(s)) {

@@ -2,15 +2,15 @@
 use crate::{
     act::{Act, Do, Drop},
     assets::known_as,
+    borders::{EDGES, Pen, alike, border_items, frames, turn},
     combo::{Chosen, Combo, Face, Leaving},
     desk::Desk,
     field::{Field, Typed},
-    kit::{bare, big, group, icon, mark, press, shelf, small, split, unfolder},
+    kit::{bare, big, group, group_with, icon, mark, press, shelf, small, split, unfolder},
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
     ribbon::room,
-    table_tab::Pen,
     theme::{color, theme},
     window::Shell,
 };
@@ -20,7 +20,7 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use write_doc::{
-    CharChange, ParaChange, SIZE_RANGE, SIZES,
+    CharChange, Edge, ParaChange, SIZE_RANGE, SIZES,
     format::{Align, Baseline, CharFormat, HIGHLIGHTS, LineHeight, LineStyle, Rgb, StyleKind},
     lists::{BULLETS, ListKind, NUMBERS, OUTLINES},
     numbering::number,
@@ -28,7 +28,7 @@ use write_doc::{
     theme::Paint,
 };
 use write_layout::fonts::{SIGNS, symbol};
-use write_session::{Session, StyleChoice, Toggle};
+use write_session::{Case, Session, StyleChoice, Toggle};
 
 /// Where the buttons with a list are in the window.
 pub(crate) type Spots = Rc<RefCell<HashMap<Drop, Bounds<Pixels>>>>;
@@ -44,7 +44,9 @@ pub(crate) struct Home {
     pub highlight: Option<&'static str>,
     pub bullet: ListKind,
     pub number: ListKind,
-    /// What the list of borders puts on cells.
+    pub ground: Option<Paint>,
+    pub edge: Edge,
+    /// What the lines look like that the lists of borders draw.
     pub pen: Pen,
 }
 
@@ -64,7 +66,7 @@ const UNDERLINES: [(&str, &str); 8] = [
 const CARD: f32 = 80.0;
 
 /// The ten colours that Word offers below those of the theme.
-const STANDARD: [(&str, Rgb); 10] = [
+pub(crate) const STANDARD: [(&str, Rgb); 10] = [
     ("Dark Red", Rgb(0xC0, 0x00, 0x00)),
     ("Red", Rgb(0xFF, 0x00, 0x00)),
     ("Orange", Rgb(0xFF, 0xC0, 0x00)),
@@ -78,6 +80,16 @@ const STANDARD: [(&str, Rgb); 10] = [
 ];
 
 pub(crate) const RED: Rgb = STANDARD[1].1;
+const GRAY: Rgb = Rgb(0xD9, 0xD9, 0xD9);
+
+/// The ways to write letters, each in its own.
+const CASES: [(&str, Case); 5] = [
+    ("Sentence case.", Case::Sentence),
+    ("lowercase", Case::Lower),
+    ("UPPERCASE", Case::Upper),
+    ("Capitalize Each Word", Case::Words),
+    ("tOGGLE cASE", Case::Swap),
+];
 
 /// A size as people write it.
 pub(crate) fn size_name(size: f32) -> String {
@@ -184,6 +196,21 @@ pub(crate) fn swatch(c: Option<Rgb>) -> Div {
     div().rounded(px(5.0)).border_1().border_color(t.shade.opacity(0.18)).bg(c.map_or(t.surface, color))
 }
 
+/// What the tab has room for in this window. Each has less than the one before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Fits {
+    /// Names next to all of the small pictures.
+    All,
+    /// Only next to those for finding.
+    Editing,
+    /// The large button to paste is all that has a name.
+    Paste,
+    Pictures,
+}
+
+/// How wide the tab is in each way without its cards for styles, and how many of those there have to be.
+const WAYS: [(Fits, f32, usize); 3] = [(Fits::All, 1145.0, 5), (Fits::Editing, 1021.0, 3), (Fits::Paste, 948.0, 2)];
+
 impl Home {
     pub fn new(w: &mut Window, cx: &mut Context<Shell>) -> Home {
         let sizes = SIZES.iter().map(|s| size_name(*s).into()).collect();
@@ -215,6 +242,8 @@ impl Home {
             highlight: Some("yellow"),
             bullet: ListKind::bullet(0),
             number: ListKind::number(0),
+            ground: Some(Paint::plain(GRAY)),
+            edge: Edge::Bottom,
             pen: Pen::default(),
         }
     }
@@ -234,11 +263,15 @@ impl Shell {
         let s = session.borrow();
         let look = s.look();
 
-        // Wide windows show more of the styles, and names next to small pictures.
+        // Wide windows show names next to small pictures, and more of the styles.
         let room = room(w);
-        let cards = |rest: f32| ((room - rest) / (CARD + 6.0)).floor().max(0.0) as usize;
-        let (full, narrow) = (cards(985.0), cards(939.0));
-        let (names, cards) = if full >= 2 { (true, full) } else { (false, if narrow >= 2 { narrow } else { 0 }) };
+        let (fits, cards) = WAYS
+            .iter()
+            .find_map(|(fits, rest, least)| {
+                let cards = ((room - rest) / (CARD + 6.0)).floor().max(0.0) as usize;
+                (cards >= *least).then_some((*fits, cards))
+            })
+            .unwrap_or((if room >= 997.0 { Fits::Paste } else { Fits::Pictures }, 0));
 
         let column = || div().flex().flex_col().justify_center();
         let undo = column()
@@ -246,14 +279,31 @@ impl Shell {
             .child(bare("arrow-u-up-left", t.text, "Undo", Act::Undo, s.can_undo()))
             .child(bare("arrow-u-up-right", t.text, "Redo", Act::Redo, s.can_redo()));
         let some = s.any_selected();
-        let clip = |image, name, act| match names {
-            true => small(image, t.blue, name, act, some).into_any_element(),
-            false => bare(image, t.blue, name, act, some).into_any_element(),
+        let clip = |image, name, act, on| match fits {
+            Fits::All => small(image, t.blue, name, act, on).h(px(24.0)),
+            Fits::Pictures => bare(image, t.blue, name, act, on),
+            _ => bare(image, t.blue, name, act, on).h(px(24.0)),
         };
-        let clipboard =
-            div().flex().items_center().gap(px(4.0)).child(big("clipboard", t.blue, "Paste", Act::Paste, true)).child(
-                column().gap(px(4.0)).child(clip("scissors", "Cut", Act::Cut)).child(clip("copy", "Copy", Act::Copy)),
-            );
+        let painting = desk.read(cx).painting();
+        let painter = clip("paint-roller", "Format Painter", Act::PaintLook(false), true)
+            .aria_toggled(painting.into())
+            .when(painting, |d| d.bg(t.chosen))
+            // Pressed twice, it goes on.
+            .on_click(|e, w, cx| {
+                if e.click_count() == 2 {
+                    w.dispatch_action(Box::new(Do(Act::PaintLook(true))), cx);
+                }
+            });
+        let (cut, copy) = (clip("scissors", "Cut", Act::Cut, some), clip("copy", "Copy", Act::Copy, some));
+        let clipboard = if fits == Fits::Pictures {
+            let paste = clip("clipboard", "Paste", Act::Paste, true);
+            let side = |a, b| column().gap(px(4.0)).child(a).child(b);
+            div().flex().gap(px(2.0)).child(side(paste, cut)).child(side(copy, painter))
+        } else {
+            let paste = big("clipboard", t.blue, "Paste", Act::Paste, true);
+            let rest = column().items_start().child(cut).child(copy).child(painter);
+            div().flex().items_center().gap(px(4.0)).child(paste).child(rest)
+        };
 
         let row = || div().flex().items_center().gap(px(2.0));
         let on = |t: Toggle| look.has(t);
@@ -290,7 +340,7 @@ impl Shell {
                     .child(div().w(px(62.0)).child(self.home.size.clone()))
                     .child(step("Increase Font Size", true))
                     .child(step("Decrease Font Size", false))
-                    .child(mark("eraser", t.text, "Clear All Formatting", Act::ClearAll, false)),
+                    .child(self.case_button()),
             )
             .child(
                 row()
@@ -319,7 +369,8 @@ impl Shell {
                             Act::Letters(CharChange::Color(self.home.color)),
                             Some(shown),
                         ),
-                    )),
+                    ))
+                    .child(mark("eraser", t.text, "Clear All Formatting", Act::ClearAll, false)),
             );
 
         let list = look.list();
@@ -348,7 +399,8 @@ impl Shell {
                         mark("tree-structure", t.green, "Multilevel List", kind(levels, &ListKind::Outline(1)), levels),
                     ))
                     .child(mark("text-outdent", t.green, "Decrease Indent", deeper(false), false))
-                    .child(mark("text-indent", t.green, "Increase Indent", deeper(true), false)),
+                    .child(mark("text-indent", t.green, "Increase Indent", deeper(true), false))
+                    .child(mark("sort-ascending", t.green, "Sort…", Act::Sort, false)),
             )
             .child(
                 row()
@@ -359,10 +411,21 @@ impl Shell {
                     .child(split(
                         Drop::Spacing,
                         mark("arrows-down-up", t.text, "Line Spacing", Act::Drop(Drop::Spacing), false),
-                    )),
+                    ))
+                    .child(split(
+                        Drop::Ground,
+                        ink(
+                            "paint-bucket",
+                            t.amber,
+                            "Shading",
+                            Act::Ground(self.home.ground),
+                            self.home.ground.map(|p| p.rgb),
+                        ),
+                    ))
+                    .child(split(Drop::Lines, self.border_button(&s))),
             );
         let styles = self.gallery(&s, cards);
-        let edit = |image, name, act| match room >= 990.0 {
+        let edit = |image, name, act| match matches!(fits, Fits::All | Fits::Editing) {
             true => small(image, t.violet, name, act, true).h(px(24.0)).gap(px(7.0)).pl(px(6.0)).pr(px(9.0)),
             false => bare(image, t.violet, name, act, true).h(px(24.0)),
         };
@@ -376,8 +439,8 @@ impl Shell {
         shelf()
             .child(group("Undo", undo))
             .child(group("Clipboard", clipboard))
-            .child(group("Font", font))
-            .child(group("Paragraph", paragraph))
+            .child(group_with("Font", ("Font Settings", Act::Font), font))
+            .child(group_with("Paragraph", ("Paragraph Settings", Act::Paragraph), paragraph))
             .child(match cards {
                 0 => group("Styles", styles),
                 // As wide as there is room for, whatever the names in it are.
@@ -385,6 +448,36 @@ impl Shell {
             })
             .child(group("Editing", editing))
             .into_any_element()
+    }
+
+    /// Opens the list of ways to write letters.
+    fn case_button(&self) -> Div {
+        let (t, open) = (theme(), self.menu.as_ref().is_some_and(|m| m.of == Some(Drop::Case)));
+        let button = press("Change Case", "Change Case", Act::Drop(Drop::Case), true)
+            .aria_expanded(open)
+            .h(px(30.0))
+            .pl(px(6.0))
+            .pr(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .rounded_full()
+            .when(open, |d| d.bg(t.chosen))
+            .hover(|s| s.bg(t.hover))
+            .active(|s| s.bg(t.press))
+            .child(icon("text-aa", 18.0, t.text))
+            .child(icon("caret-down", 10.0, t.quiet));
+        spotted(button, Drop::Case, &self.home.spots)
+    }
+
+    /// Draws the line that was chosen last, or takes it away.
+    fn border_button(&self, s: &Session) -> gpui::Stateful<Div> {
+        let (frames, pen) = (frames(s), &self.home.pen);
+        // One paragraph has nothing inside of it.
+        let edge = if frames(self.home.edge).has(self.home.edge) { self.home.edge } else { Edge::Bottom };
+        let image = EDGES.iter().copied().flatten().find(|e| e.0 == edge).map_or("border-bottom", |e| e.1);
+        let on = alike(frames(edge).line(edge), &pen.stroke());
+        mark(image, theme().blue, "Borders", turn(edge, on, pen), on)
     }
 
     /// The styles that are offered first. Those next to the one there is now are in sight.
@@ -461,6 +554,15 @@ impl Shell {
             ]
         };
         match of {
+            Drop::Case => {
+                let row = |(name, to): (&'static str, Case)| {
+                    let face: Picture = Rc::new(move || div().child(name).into_any_element());
+                    Item::Row(Pick { more: None, name: name.into(), act: Act::Case(to), on: false, face })
+                };
+                CASES.into_iter().map(row).collect()
+            }
+            Drop::Lines => border_items(s, &self.home.pen),
+            Drop::Ground => self.colors(of, "No Color", s.frame(s.framed()).shade, s, cx),
             Drop::Underline => {
                 let now = look.letter(|f| (f.underline, f.underline_words)).filter(|u| u.0.is_some());
                 let rows = UNDERLINES.iter().map(|(name, value)| {
@@ -690,6 +792,9 @@ impl Shell {
             Act::Letters(CharChange::Highlight(c)) => self.home.highlight = *c,
             Act::SetList(Some(k @ ListKind::Bullet { .. })) => self.home.bullet = k.clone(),
             Act::SetList(Some(k @ ListKind::Number { .. })) => self.home.number = k.clone(),
+            Act::Ground(c) => self.home.ground = *c,
+            // Without a line, all of them is what “No Border” takes away.
+            Act::Lines(edge, line) if line.is_some() || *edge != Edge::All => self.home.edge = *edge,
             Act::PenStyle(style) => self.home.pen.style = *style,
             Act::PenWidth(width) => self.home.pen.width = *width,
             Act::PenColor(color) => self.home.pen.color = *color,
@@ -703,6 +808,7 @@ fn painted(of: Drop, paint: Option<Paint>) -> Act {
     match of {
         Drop::Shading => Act::Table(TableChange::Shade(paint)),
         Drop::PenColor => Act::PenColor(paint),
+        Drop::Ground => Act::Ground(paint),
         _ => Act::Letters(CharChange::Color(paint)),
     }
 }
@@ -773,7 +879,7 @@ pub(crate) fn spotted(d: impl IntoElement, of: Drop, spots: &Spots) -> Div {
     div().relative().child(d).child(canvas(seen, |_, _, _, _| ()).absolute().inset_0())
 }
 
-fn kind_of(value: &str) -> (LineStyle, bool) {
+pub(crate) fn kind_of(value: &str) -> (LineStyle, bool) {
     match value {
         "double" => (LineStyle::Double, false),
         "thick" => (LineStyle::Single, true),

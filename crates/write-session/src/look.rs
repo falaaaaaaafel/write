@@ -1,7 +1,7 @@
 //! How the selected text looks, for buttons and boxes to show.
 use crate::Session;
 use std::{collections::HashSet, ops::Range, sync::Arc};
-use write_doc::{CharChange, Snapshot, format::*, lists::ListKind, model::*, typing_props};
+use write_doc::{Capitals, CharChange, Snapshot, format::*, lists::ListKind, model::*, typing_props};
 
 /// Formatting that is on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,8 +10,12 @@ pub enum Toggle {
     Italic,
     Underline,
     Strike,
+    DoubleStrike,
     Sub,
     Super,
+    SmallCaps,
+    AllCaps,
+    Hidden,
 }
 
 impl Toggle {
@@ -21,19 +25,29 @@ impl Toggle {
             Toggle::Italic => f.italic,
             Toggle::Underline => f.underline.is_some(),
             Toggle::Strike => f.strike,
+            Toggle::DoubleStrike => f.double_strike,
             Toggle::Sub => f.baseline == Baseline::Sub,
             Toggle::Super => f.baseline == Baseline::Super,
+            // Capitals of any kind win over small ones.
+            Toggle::SmallCaps => f.small_caps && !f.caps,
+            Toggle::AllCaps => f.caps,
+            Toggle::Hidden => f.hidden,
         }
     }
     pub fn change(self, on: bool) -> CharChange {
         let base = |b| CharChange::Baseline(if on { b } else { Baseline::Normal });
+        let case = |c| CharChange::Case(if on { c } else { Capitals::AsTyped });
         match self {
             Toggle::Bold => CharChange::Bold(on),
             Toggle::Italic => CharChange::Italic(on),
             Toggle::Underline => CharChange::Underline(on.then_some("single")),
             Toggle::Strike => CharChange::Strike(on),
+            Toggle::DoubleStrike => CharChange::DoubleStrike(on),
             Toggle::Sub => base(Baseline::Sub),
             Toggle::Super => base(Baseline::Super),
+            Toggle::SmallCaps => case(Capitals::Small),
+            Toggle::AllCaps => case(Capitals::All),
+            Toggle::Hidden => CharChange::Hidden(on),
         }
     }
 }

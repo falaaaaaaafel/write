@@ -4,19 +4,19 @@ use crate::{
     combo::{Combo, Leaving},
     desk::Desk,
     field::{Field, Typed},
-    home::{dressed, font_choices, hex, read_size, size_name, style_name, swatch, typeface},
-    kit::{card, framed, icon, line},
+    home::{dressed, font_choices, read_size, size_name, style_name, typeface},
+    inks::{Inks, Row},
+    kit::{card, framed, line, mark_box},
     theme::theme,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role, SharedString,
-    Subscription, Toggled, Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use std::sync::Arc;
 use write_doc::{
     CharChange, SIZES, StyleDraft,
-    format::{Align, CharFormat, ParaFormat, Rgb, StyleKind},
-    theme::Paint,
+    format::{Align, CharFormat, ParaFormat, StyleKind},
 };
 use write_session::{Look, Toggle};
 
@@ -37,7 +37,7 @@ pub struct StyleForm {
     next: Entity<Combo>,
     font: Entity<Combo>,
     size: Entity<Combo>,
-    hex: Entity<Field>,
+    ink: Entity<Inks>,
     _watch: Vec<Subscription>,
 }
 
@@ -85,7 +85,6 @@ impl StyleForm {
             f.set(&style_name(&draft.name), cx);
             f
         });
-        let hex_box = cx.new(|cx| Field::new("Color code", "Automatic", w, cx));
         let mut choice = |name, options: Vec<SharedString>, free, value: SharedString| {
             cx.new(|cx| {
                 let mut c = Combo::new(name, options, free, Leaving::Keeps, w, cx);
@@ -101,6 +100,7 @@ impl StyleForm {
         let size = choice("Font Size", sizes, true, size_name(look.size).into());
         let (fonts, face) = font_choices(&desk, cx);
         font.update(cx, |c, _| c.offer(fonts, Some(face)));
+        let ink = cx.new(|cx| Inks::new(Row::LETTERS, Some(look.color), &desk, w, cx));
 
         let mut watch = vec![
             cx.subscribe(&name, |_, _, e: &Typed, cx| {
@@ -108,10 +108,8 @@ impl StyleForm {
                     cx.emit(Confirmed);
                 }
             }),
-            cx.subscribe(&hex_box, |_, _, e: &Typed, cx| match e {
-                Typed::Enter(_) => cx.emit(Confirmed),
-                _ => cx.notify(),
-            }),
+            cx.subscribe(&ink, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
+            cx.observe(&ink, |_, _, cx| cx.notify()),
             cx.observe(&based_on, |f, c, cx| {
                 let name = c.read(cx).value(cx);
                 let id = f.bases.iter().find(|b| b.0 == name).and_then(|b| b.1.clone());
@@ -127,8 +125,7 @@ impl StyleForm {
         for c in [&based_on, &next, &font, &size] {
             watch.push(cx.subscribe(c, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
         }
-        let mut out =
-            StyleForm { desk, draft, name, bases, nexts, based_on, next, font, size, hex: hex_box, _watch: watch };
+        let mut out = StyleForm { desk, draft, name, bases, nexts, based_on, next, font, size, ink, _watch: watch };
         out.show(w, cx);
         out
     }
@@ -176,9 +173,7 @@ impl StyleForm {
         if let Some(size) = read_size(&self.size.read(cx).value(cx)).filter(|s| (s - look.size).abs() > 0.01) {
             self.change(&mut d, &CharChange::Size(size), cx);
         }
-        let code = self.hex.read(cx).text().trim();
-        let paint = Rgb::hex(code).map(Paint::plain);
-        if (paint.is_some() || code.is_empty()) && paint.map(|p| p.rgb) != look.color {
+        if let Ok(Some(paint)) = self.ink.read(cx).changed(cx) {
             self.change(&mut d, &CharChange::Color(paint), cx);
         }
         d
@@ -201,78 +196,19 @@ impl StyleForm {
         let look = self.look(&self.draft, cx).1;
         self.font.update(cx, |c, cx| c.set(look.ascii.to_string().into(), w, cx));
         self.size.update(cx, |c, cx| c.set(size_name(look.size).into(), w, cx));
-        self.hex.update(cx, |f, cx| f.set(&look.color.map_or(String::new(), hex), cx));
+        self.ink.update(cx, |i, cx| i.set(Some(look.color), cx));
         cx.notify();
     }
 }
 
 impl Render for StyleForm {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
         let (para, letters) = self.look(&self.with_letters(cx), cx);
-        let (palette, face) = {
-            let s = self.desk.read(cx).session().borrow();
-            (s.snapshot().theme.palette(), typeface(&s, &letters.ascii))
-        };
+        let face = typeface(&self.desk.read(cx).session().borrow(), &letters.ascii);
         let toggles = TOGGLES.map(|(image, name, what)| {
             let on = what.of(&letters);
-            div()
-                .id(name)
-                .role(Role::Button)
-                .aria_label(name)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .debug_selector(|| name.to_string())
-                .tab_index(0)
-                .size(px(30.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .when(on, |d| d.bg(t.chosen))
-                .when(!on, |d| d.hover(|s| s.bg(t.hover)))
-                .focus_visible(|s| s.border_color(t.accent))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .on_click(cx.listener(move |f, _, w, cx| f.press(&what.change(!on), w, cx)))
-                .child(icon(image, 18.0, if on { t.accent } else { t.text }))
+            mark_box(image, name, on).on_click(cx.listener(move |f, _, w, cx| f.press(&what.change(!on), w, cx)))
         });
-        let ink = |i: usize, paint: Option<(String, Paint)>, cx: &mut Context<Self>| {
-            let (name, paint) = paint.map_or(("Automatic".into(), None), |(n, p)| (SharedString::from(n), Some(p)));
-            let (label, on) = (name.clone(), letters.color == paint.map(|p| p.rgb));
-            div()
-                .id(("ink", i))
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .debug_selector(|| label.to_string())
-                .tab_index(0)
-                .size(px(26.0))
-                .flex_none()
-                .p(px(2.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if on { t.accent } else { gpui::transparent_black() })
-                .hover(|s| s.border_color(t.chosen_edge))
-                .focus_visible(|s| s.border_color(t.accent))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .on_click(cx.listener(move |f, _, w, cx| f.press(&CharChange::Color(paint), w, cx)))
-                .child(match paint {
-                    Some(p) => swatch(Some(p.rgb)).size_full(),
-                    None => swatch(None)
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("palette", 14.0, t.text)),
-                })
-        };
-        let inks: Vec<_> = std::iter::once(None)
-            .chain(palette.iter().map(|c| Some(c[0].clone())))
-            .enumerate()
-            .map(|(i, p)| ink(i, p, cx))
-            .collect();
         let size = (letters.size * 4.0 / 3.0).clamp(10.0, 26.0);
         let sample = dressed(&letters, face, size)
             .whitespace_normal()
@@ -304,11 +240,7 @@ impl Render for StyleForm {
             )
             .into_any_element(),
             line("Emphasis", end().gap(px(2.0)).children(toggles)).into_any_element(),
-            line(
-                "Color",
-                end().gap(px(2.0)).children(inks).child(div().w(px(96.0)).ml(px(6.0)).child(field(&self.hex, w, cx))),
-            )
-            .into_any_element(),
+            line("Color", self.ink.clone()).into_any_element(),
         ];
         div().flex().flex_col().gap(px(12.0)).child(card(None, names)).child(card(Some("Letters"), letters)).child(
             div()
@@ -318,7 +250,7 @@ impl Render for StyleForm {
                 .h(px(188.0))
                 .p(px(16.0))
                 .rounded(px(16.0))
-                .bg(t.surface)
+                .bg(theme().surface)
                 .overflow_hidden()
                 .child(sample),
         )

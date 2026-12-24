@@ -103,6 +103,13 @@ impl Combo {
         }
     }
 
+    /// Shows another value, whatever the user is doing in it.
+    pub fn put(&mut self, value: SharedString, cx: &mut Context<Self>) {
+        self.value = value;
+        self.revert(cx);
+        cx.notify();
+    }
+
     fn revert(&mut self, cx: &mut Context<Self>) {
         let value = self.value.clone();
         self.field.update(cx, |f, cx| f.set(&value, cx));

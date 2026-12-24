@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use write_doc::{CharChange, Editor, ParaChange, Selection, StyleDraft, format::*, lists::ListKind, model::*};
+use write_doc::{CharChange, Editor, Like, ParaChange, Selection, StyleDraft, format::*, lists::ListKind, model::*};
 
 /// A style to choose from.
 #[derive(Clone, Debug)]
@@ -86,6 +86,11 @@ impl Session {
     /// Changes how the selected letters look. With only a caret, that is the word around it, or else
     /// what is typed next.
     pub fn format(&mut self, change: &CharChange) -> Result<(), Error> {
+        self.format_all(std::slice::from_ref(change))
+    }
+
+    /// Like [`Self::format`], for several changes in one step.
+    pub fn format_all(&mut self, changes: &[CharChange]) -> Result<(), Error> {
         let mut parts = self.parts();
         if !self.any_selected() {
             let Some(p) = parts.first_mut() else { return Ok(()) };
@@ -97,12 +102,13 @@ impl Session {
             } else {
                 let now = self.typing();
                 let formats = &self.layout().formats;
-                self.pending = Some(formats.change_run(&p.style, p.cell.as_deref(), &now, change));
+                let step = |now: Props, c: &CharChange| formats.change_run(&p.style, p.cell.as_deref(), &now, c);
+                self.pending = Some(changes.iter().fold(now, step));
                 self.settle_typing();
                 return Ok(());
             }
         }
-        self.format_parts(&parts, std::slice::from_ref(change))
+        self.format_parts(&parts, changes)
     }
 
     fn format_parts(&mut self, parts: &[Part], changes: &[CharChange]) -> Result<(), Error> {
@@ -123,6 +129,58 @@ impl Session {
     pub fn toggle(&mut self, t: Toggle) -> Result<(), Error> {
         let on = !self.look().has(t);
         self.format(&t.change(on))
+    }
+
+    // --- The look of other text -----------------------------------------------------------------
+
+    /// How the start of the selection looks, to give to other text. The paragraph counts when its end is
+    /// selected or nothing is.
+    pub fn copy_look(&self) -> Option<Like> {
+        let parts = self.parts();
+        let first = parts.first()?;
+        let whole = !self.any_selected() || first.mark || covers(first);
+        Some(Like {
+            style: first.style.clone(),
+            cell: first.cell.clone(),
+            letters: self.first_letters(),
+            para: whole.then(|| first.para.props.clone()),
+        })
+    }
+
+    /// Gives the selection the look of other text. With only a caret, that is for the word around it, and
+    /// for the paragraph when the look has one.
+    pub fn paste_look(&mut self, like: &Like) -> Result<(), Error> {
+        let mut parts = self.parts();
+        let lone = !self.any_selected();
+        if lone {
+            let word = self.word_at_caret();
+            parts
+                .iter_mut()
+                .for_each(|p| (p.range, p.mark) = (word.clone().unwrap_or(p.range.clone()), p.para.is_empty()));
+        }
+        let several = parts.len() > 1;
+        let formats = self.layout().formats.clone();
+        self.dress(|e| {
+            let mut known: HashMap<((Arc<str>, usize), Props), Props> = HashMap::new();
+            for p in &parts {
+                let para = like.para.as_ref().filter(|_| lone || several || p.mark || covers(p));
+                let new = para.map_or(p.para.props.clone(), |l| formats.para_like(&p.para.props, l));
+                if new != p.para.props {
+                    e.set_props(p.para.id, &new)?;
+                }
+                let style = formats.style_of(&new);
+                let place = (style.clone(), p.place().1);
+                let mut look = |r: &Props| {
+                    let make = || formats.run_like(&style, p.cell.as_deref(), r, like);
+                    known.entry((place.clone(), r.clone())).or_insert_with(make).clone()
+                };
+                e.restyle(p.para.id, p.range.clone(), |r| look(&r.props))?;
+                if p.mark || para.is_some() {
+                    e.restyle_mark(p.para.id, look)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     // --- Paragraphs -----------------------------------------------------------------------------
@@ -384,7 +442,7 @@ impl Session {
         StyleDraft::new(&format!("Style {name}"), based.filter(|b| !b.is_empty()), &para, &self.first_letters())
     }
 
-    fn first_letters(&self) -> Props {
+    pub(crate) fn first_letters(&self) -> Props {
         if !self.any_selected() {
             return self.typing();
         }
@@ -421,7 +479,7 @@ impl Session {
 }
 
 /// Whether all the letters of a paragraph are selected.
-fn covers(p: &Part) -> bool {
+pub(crate) fn covers(p: &Part) -> bool {
     let shown = || p.para.spans().filter(|(_, r)| shows(r));
     let (first, last) = (shown().next().map(|(at, _)| at), shown().last().map(|(at, r)| at + r.len));
     first.is_none_or(|a| p.range.start <= a) && last.is_none_or(|z| p.range.end >= z)

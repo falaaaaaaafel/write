@@ -201,7 +201,7 @@ fn letters_stay_in_their_window(cx: &mut TestAppContext) {
     second.run_until_parked();
     app.cx.update(|w, _| w.activate_window());
     app.cx.run_until_parked();
-    app.keys("alt-h");
+    assert!(app.shows("Key 1"));
     other.update(&mut second, |_, _, cx| cx.notify()).unwrap();
     second.run_until_parked();
     app.keys("1");
@@ -237,8 +237,16 @@ fn every_control_has_its_letters(cx: &mut TestAppContext) {
         let there = app.cx.update(|w, cx| Controls::of(w, cx).unwrap().ribbon.clone());
         assert!(!there.is_empty());
         for c in there {
-            let lists =
-                ["Text Highlight Color", "Font Color", "Bullets", "Numbering", "Multilevel List", "Line Spacing"];
+            let lists = [
+                "Text Highlight Color",
+                "Font Color",
+                "Bullets",
+                "Numbering",
+                "Multilevel List",
+                "Line Spacing",
+                "Shading",
+                "Borders",
+            ];
             let style = matches!(&c.does, Does::Act(Act::Style(_)));
             let has = letters(tab).iter().any(|(n, _)| *n == c.name.as_ref());
             // These belong to boxes, which have letters.

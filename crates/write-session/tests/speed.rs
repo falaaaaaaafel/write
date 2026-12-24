@@ -70,11 +70,7 @@ fn long_document() {
 #[test]
 #[ignore = "shows times"]
 fn large_tables() {
-    use write_doc::{
-        Paper,
-        format::LineStyle,
-        table::{Edge, Line, TableChange},
-    };
+    use write_doc::{Edge, Line, Paper, format::LineStyle, table::TableChange};
     use write_session::Unit;
     for (rows, columns) in [(999, 8), (999, 63)] {
         let mut s = Session::blank(Paper::A4, fonts());

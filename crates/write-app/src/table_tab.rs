@@ -2,11 +2,12 @@
 use crate::{
     act::{Act, Drop},
     amount::{Amount, Confirmed, Measure},
+    borders::{EDGES, STYLES, WIDTHS, draw_line, pen_row},
     dialog::{Deed, Form},
     home::drawn_line,
-    kit::{bare, card, flag, group, icon, line, mark, mark_of, press, press_told, shelf, small, unfolder},
+    kit::{bare, big, card, flag, group, icon, line, mark, mark_of, press, press_told, shelf, small, unfolder},
     pages::{column, row_of},
-    paint::{ink, stroke},
+    paint::ink,
     popup::{Item, Pick},
     ribbon::room,
     theme::{color, theme},
@@ -18,72 +19,11 @@ use gpui::{
 };
 use std::rc::Rc;
 use write_doc::{
-    format::{Align, Border, LineStyle, VAlign},
-    table::{AutoFit, Edge, Line, Parts, StyleGroup, TableChange, TableStyle},
-    theme::Paint,
+    Edge,
+    format::{Align, LineStyle, VAlign},
+    table::{AutoFit, Parts, StyleGroup, TableChange, TableStyle},
 };
 use write_session::{Error, Session, Unit};
-
-/// What the lines look like that are put on cells. Without a style, the lines go.
-#[derive(Clone)]
-pub struct Pen {
-    pub style: Option<LineStyle>,
-    pub width: f32,
-    pub color: Option<Paint>,
-}
-
-impl Default for Pen {
-    fn default() -> Self {
-        Pen { style: Some(LineStyle::Single), width: 0.5, color: None }
-    }
-}
-
-impl Pen {
-    fn line(&self) -> Option<Line> {
-        self.style.map(|style| Line { style, width: self.width, color: self.color })
-    }
-}
-
-const STYLES: [(Option<LineStyle>, &str); 7] = [
-    (None, "No Line"),
-    (Some(LineStyle::Single), "Single"),
-    (Some(LineStyle::Double), "Double"),
-    (Some(LineStyle::Dotted), "Dotted"),
-    (Some(LineStyle::Dashed), "Dashed"),
-    (Some(LineStyle::DotDash), "Dot-Dash"),
-    (Some(LineStyle::Wave), "Wave"),
-];
-
-const WIDTHS: [(f32, &str); 9] = [
-    (0.25, "¼ pt"),
-    (0.5, "½ pt"),
-    (0.75, "¾ pt"),
-    (1.0, "1 pt"),
-    (1.5, "1½ pt"),
-    (2.25, "2¼ pt"),
-    (3.0, "3 pt"),
-    (4.5, "4½ pt"),
-    (6.0, "6 pt"),
-];
-
-/// The lines that can be put on cells, and with a gap between what belongs together.
-const EDGES: [&[(Edge, &str, &str)]; 3] = [
-    &[
-        (Edge::Bottom, "border-bottom", "Bottom Border"),
-        (Edge::Top, "border-top", "Top Border"),
-        (Edge::Left, "border-left", "Left Border"),
-        (Edge::Right, "border-right", "Right Border"),
-    ],
-    &[
-        (Edge::All, "border-all", "All Borders"),
-        (Edge::Outside, "border-outside", "Outside Borders"),
-        (Edge::Inside, "border-inside", "Inside Borders"),
-    ],
-    &[
-        (Edge::InsideH, "border-inside-horizontal", "Inside Horizontal Border"),
-        (Edge::InsideV, "border-inside-vertical", "Inside Vertical Border"),
-    ],
-];
 
 type Place = (Align, &'static str, &'static str);
 const PLACES: [(VAlign, [Place; 3]); 3] = [
@@ -118,16 +58,6 @@ const MOST: (f32, f32) = (63.0, 999.0);
 /// The width of a style in the ribbon, and the size of its picture.
 const CARD: f32 = 70.0;
 const SAMPLE: (f32, f32) = (56.0, 46.0);
-
-fn draw_line(b: Border, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, w: &mut Window) {
-    let ink = b.color.map_or(theme().text, color);
-    // Thin lines still show, and thick ones leave room for the rest.
-    let (thick, style) = match b.style {
-        LineStyle::Double => (1.6, LineStyle::Single),
-        style => (b.width.clamp(0.75, 1.6), style),
-    };
-    stroke(from, to, px(thick), style, ink, w);
-}
 
 /// A small table that looks like the style.
 fn sample(style: &TableStyle) -> AnyElement {
@@ -175,12 +105,6 @@ fn style_pick(style: &TableStyle, now: Option<&str>) -> Pick {
         more: None,
         on: now == Some(&**name),
     }
-}
-
-/// A line of the pen next to what it is called.
-fn pen_row(name: &'static str, style: Option<LineStyle>, thick: f32) -> AnyElement {
-    let sample = style.map(|s| drawn_line(s, thick, theme().text).w(px(84.0)).h(px(10.0)));
-    div().flex_1().flex().items_center().gap(px(16.0)).child(div().w(px(84.0)).child(name)).children(sample).into_any()
 }
 
 /// The menu for a table, at the mouse.
@@ -297,7 +221,8 @@ impl Shell {
                 let none = Act::Table(TableChange::Lines(Edge::All, None));
                 let none = Item::act("border-none", t.blue, "No Border", none, true);
                 let [sides, many, inside] = EDGES.map(|part| part.iter().copied().map(put));
-                sides.chain([Item::Line, none]).chain(many).chain([Item::Line]).chain(inside).collect()
+                let more = [Item::Line, crate::borders::dialog()];
+                sides.chain([Item::Line, none]).chain(many).chain([Item::Line]).chain(inside).chain(more).collect()
             }
             // The lists of other tabs.
             _ => vec![],
@@ -460,6 +385,7 @@ impl Shell {
                             .child(brief(1125.0, "columns-plus-right", "Insert Right", columns(true), true)),
                     ),
             ))
+            .child(group("Data", big("sort-ascending", t.green, "Sort…", Act::Sort, true)))
             .child(group(
                 "Merge",
                 column()

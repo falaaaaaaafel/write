@@ -4,7 +4,7 @@ mod looks;
 pub(crate) mod styles;
 
 pub use change::{Laid, LaidRow, NARROWEST, TableChange};
-pub use looks::{AutoFit, Edge, Line};
+pub use looks::AutoFit;
 pub use styles::{Parts, SampleCell, StyleGroup, TableStyle};
 
 use crate::{

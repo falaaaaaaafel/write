@@ -34,4 +34,12 @@ impl Engine {
     pub fn layout(&mut self, snap: &Arc<Snapshot>) -> Layout {
         flow::layout(self, snap)
     }
+
+    /// Lays out something else with the same fonts. What is known about the document stays.
+    pub fn aside(&mut self, snap: &Arc<Snapshot>) -> Layout {
+        let mut other = self.beside();
+        let out = flow::layout(&mut other, snap);
+        self.fonts = other.fonts;
+        out
+    }
 }

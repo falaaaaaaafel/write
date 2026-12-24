@@ -3,13 +3,13 @@ use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::{Path, PathBuf};
 use write_doc::{
-    CharChange, PageChange, ParaChange, Wrapping,
+    CharChange, Edge, Line, PageChange, ParaChange, Wrapping,
     format::{Align, LineHeight, LineStyle, VAlign},
     lists::ListKind,
     table::TableChange,
     theme::Paint,
 };
-use write_session::{DOCUMENTS, Layer, Motion, PdfWishes, Toggle, Unit, with_extension};
+use write_session::{Case, DOCUMENTS, Layer, Motion, PdfWishes, Toggle, Unit, with_extension};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,7 @@ impl Named {
 /// The lists that buttons of the ribbon open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Drop {
+    Case,
     Underline,
     Highlight,
     Color,
@@ -66,6 +67,9 @@ pub enum Drop {
     Numbers,
     Levels,
     Spacing,
+    /// The colour and the lines around what is selected, whatever that is.
+    Ground,
+    Lines,
     Styles,
     PageNumber,
     Margins,
@@ -78,6 +82,7 @@ pub enum Drop {
     DeleteCells,
     AutoFit,
     TableStyles,
+    /// The same for the cells of a table.
     Shading,
     PenStyle,
     PenWidth,
@@ -89,6 +94,7 @@ impl Drop {
     /// What the list is called, and the button that opens it.
     pub const fn name(self) -> &'static str {
         match self {
+            Drop::Case => "Change Case",
             Drop::Underline => "Kinds of Underline",
             Drop::Highlight => "Highlight Colors",
             Drop::Color => "Font Colors",
@@ -96,6 +102,8 @@ impl Drop {
             Drop::Numbers => "Kinds of Numbers",
             Drop::Levels => "Kinds of Multilevel Lists",
             Drop::Spacing => "Line and Paragraph Spacing",
+            Drop::Ground => "Shading Colors",
+            Drop::Lines => "Kinds of Borders",
             Drop::Styles => "All Styles",
             Drop::PageNumber => "Page Number",
             Drop::Margins => "Margins",
@@ -170,8 +178,24 @@ pub enum Act {
     Paste,
     PasteText,
 
+    /// Takes the look of the selected text along to what is selected next. With the flag that goes on
+    /// until it is told to stop.
+    PaintLook(bool),
+    /// Keeps the look of the selected text, and gives it to other text.
+    CopyLook,
+    PasteLook,
+
     Turn(Toggle),
     Letters(CharChange),
+    Case(Case),
+    /// Goes from small letters to capitals and back.
+    NextCase,
+    /// Puts lines around what is selected, or takes them away.
+    Lines(Edge, Option<Line>),
+    /// Puts a colour behind it.
+    Ground(Option<Paint>),
+    /// A line from one side of the text to the other.
+    Rule,
     /// Aligns paragraphs, or back to the left when they are so already.
     Align(Align),
     Paras(Vec<ParaChange>),
@@ -190,10 +214,14 @@ pub enum Act {
     StyleMenu(SharedString),
     /// Lets a style look like the selected text.
     MatchStyle(SharedString),
-    /// Dialogs: for a style by its name, for a new one, for paragraphs and for the number of a list.
+    /// Dialogs: for a style by its name, for a new one, for letters, for paragraphs, for the lines around
+    /// them, for their order and for the number of a list.
     ModifyStyle(SharedString),
     NewStyle,
+    Font,
     Paragraph,
+    Frame,
+    Sort,
     NumberValue,
     /// Lets the numbers of a list begin again, or go on from the list before.
     RestartNumbers,
@@ -372,7 +400,10 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-h", Replace, None),
         ("shift-f4", FindNext(false), None),
         ("f3", FindNext(false), None),
-        ("shift-f3", FindNext(true), None),
+        ("ctrl-alt-c", CopyLook, None),
+        ("ctrl-shift-c", CopyLook, None),
+        ("ctrl-alt-v", PasteLook, None),
+        ("shift-f3", NextCase, None),
         ("ctrl-b", Turn(Toggle::Bold), None),
         ("ctrl-i", Turn(Toggle::Italic), None),
         ("ctrl-u", Turn(Toggle::Underline), None),
@@ -381,6 +412,10 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-+", Turn(Toggle::Super), None),
         ("ctrl-shift-w", letters(CharChange::Underline(Some("words"))), None),
         ("ctrl-shift-d", letters(CharChange::Underline(Some("double"))), None),
+        ("ctrl-shift-k", Turn(Toggle::SmallCaps), None),
+        ("ctrl-shift-a", Turn(Toggle::AllCaps), None),
+        ("ctrl-shift-h", Turn(Toggle::Hidden), None),
+        ("ctrl-d", Font, None),
         ("ctrl-space", letters(CharChange::Clear), None),
         ("ctrl-shift-.", letters(CharChange::Grow(true)), None),
         ("ctrl->", letters(CharChange::Grow(true)), None),
@@ -475,7 +510,7 @@ mod tests {
     /// Word uses these for something else, so they must not zoom here.
     #[test]
     fn keys_that_wait_for_their_use_in_word() {
-        for key in ["ctrl--", "ctrl-d", "ctrl-k", "ctrl-shift-s"] {
+        for key in ["ctrl--", "ctrl-k", "ctrl-shift-s"] {
             assert!(keys().iter().all(|k| k.0 != key), "{key}");
         }
     }

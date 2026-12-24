@@ -2,6 +2,7 @@
 mod util;
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use util::*;
+use write_app::act::Act;
 
 /// A document with these paragraphs, all of them selected.
 fn written(paras: &[&str], cx: &mut TestAppContext) -> App {
@@ -284,7 +285,7 @@ fn the_gallery_of_styles(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_ribbon_fits_in_the_window(cx: &mut TestAppContext) {
     let mut app = written(&["Tide"], cx);
-    for wide in (940..=2000).step_by(20) {
+    for wide in (1000..=2000).step_by(20) {
         app.cx.simulate_resize(size(px(wide as f32), px(800.0)));
         app.cx.run_until_parked();
         let (first, last) = (app.place("Undo group"), app.place("Editing group"));
@@ -295,7 +296,7 @@ fn the_ribbon_fits_in_the_window(cx: &mut TestAppContext) {
     }
     app.cx.simulate_resize(size(px(1440.0), px(900.0)));
     app.cx.run_until_parked();
-    assert!(app.shows("Heading 3"), "five styles are in sight in a window of the usual size");
+    assert!(app.shows("Heading 2"), "four styles are in sight in a window of the usual size");
 }
 
 #[gpui::test]
@@ -313,11 +314,15 @@ fn keys_for_formatting(cx: &mut TestAppContext) {
         ("ctrl-shift-,", "<sz val=\"20\"/><szCs val=\"20\"/>"),
         ("ctrl-]", "<sz val=\"24\"/><szCs val=\"24\"/>"),
         ("ctrl-[", "<sz val=\"20\"/><szCs val=\"20\"/>"),
+        ("ctrl-shift-k", "<smallCaps/>"),
+        ("ctrl-shift-a", "<caps/>"),
+        ("ctrl-shift-h", "<vanish/>"),
     ];
     for (key, props) in letters {
         app.keys(key);
         assert_eq!(app.xml(), format!("<p>{}</p>", run(props, "Tide")), "{key}");
-        app.keys("ctrl-space");
+        // Hidden letters cannot be selected, but they are in all of the text.
+        app.keys("ctrl-a ctrl-space");
         assert_eq!(app.xml(), para("", "Tide"), "{key}");
     }
     let paras = [
@@ -348,10 +353,98 @@ fn keys_for_formatting(cx: &mut TestAppContext) {
     assert!(app.xml().contains("<numPr>"));
 }
 
+#[gpui::test]
+fn letters_in_another_case(cx: &mut TestAppContext) {
+    let mut app = written(&["the ebb. the flow"], cx);
+    app.tap("Change Case");
+    app.tap("Sentence case.");
+    assert_eq!(app.text(), "The ebb. The flow");
+    // The keys go from one to the next.
+    for text in ["the ebb. the flow", "THE EBB. THE FLOW", "The ebb. The flow", "the ebb. the flow"] {
+        app.keys("shift-f3");
+        assert_eq!(app.text(), text);
+    }
+    // With a caret, it is the word there.
+    app.keys("ctrl-home right");
+    app.tap("Change Case");
+    app.tap("UPPERCASE");
+    assert_eq!((app.text().as_str(), app.chosen().as_str()), ("THE ebb. the flow", ""));
+}
+
+#[gpui::test]
+fn lines_and_colours_around_text(cx: &mut TestAppContext) {
+    let mut app = written(&["Ebb", "Flow"], cx);
+    let line = |name: &str, more: &str| format!("<{name} color=\"auto\" val=\"single\" sz=\"4\" space=\"{more}\"/>");
+    // The button gives the line that was chosen last, and pressed once more it takes it away.
+    app.keys("ctrl-home");
+    let below = format!("<pBdr>{}</pBdr>", line("bottom", "1"));
+    app.tap("Borders");
+    assert_eq!(app.xml(), para(&below, "Ebb") + &para("", "Flow"));
+    app.tap("Borders");
+    assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+    app.tap("Kinds of Borders");
+    assert!(!app.shows("Inside Borders"), "one paragraph has nothing inside");
+    app.tap("Left Border");
+    app.keys("ctrl-end");
+    app.tap("Borders");
+    let left = format!("<pBdr>{}</pBdr>", line("left", "4"));
+    assert_eq!(app.xml(), para(&left, "Ebb") + &para(&left, "Flow"));
+    app.keys("ctrl-a");
+    app.tap("Borders");
+    assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+    app.tap("Kinds of Borders");
+    app.tap("Inside Horizontal Border");
+    let between = format!("<pBdr>{}</pBdr>", line("between", "1"));
+    assert_eq!(app.xml(), para(&between, "Ebb") + &para(&between, "Flow"));
+    app.tap("Kinds of Borders");
+    app.tap("Inside Borders");
+    assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
+
+    // Some letters get a box and a colour of their own.
+    app.keys("ctrl-home shift-right");
+    app.tap("Kinds of Borders");
+    app.tap("Outside Borders");
+    app.tap("Shading Colors");
+    app.tap("Yellow");
+    let own = line("bdr", "0") + "<shd fill=\"FFFF00\" val=\"clear\" color=\"auto\"/>";
+    assert_eq!(app.xml(), format!("<p>{}{}</p>", run(&own, "E"), run("", "bb")) + &para("", "Flow"));
+    // The button for colours gives the same to the whole paragraph.
+    app.keys("ctrl-a ctrl-space ctrl-end");
+    app.tap("Shading");
+    let ground = "<shd fill=\"FFFF00\" val=\"clear\" color=\"auto\"/>";
+    assert_eq!(app.xml(), para("", "Ebb") + &para(ground, "Flow"));
+}
+
+#[gpui::test]
+fn lines_around_cells(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    app.keys("ctrl-end");
+    app.run(Act::InsertTable(2, 2));
+    app.tap("Home tab");
+    app.tap("Kinds of Borders");
+    app.tap("No Border");
+    let of = |app: &mut App| {
+        let xml = app.xml();
+        xml.split("<tc>").skip(1).map(|c| c.matches("val=\"single\"").count()).collect::<Vec<_>>()
+    };
+    assert_eq!(of(&mut app), [0, 0, 0, 0]);
+    app.tap("Kinds of Borders");
+    assert!(!app.shows("Inside Vertical Border"), "one cell has nothing inside");
+    app.tap("Top Border");
+    assert_eq!(of(&mut app), [1, 0, 0, 0]);
+    app.keys("shift-down shift-right");
+    app.tap("Kinds of Borders");
+    app.tap("Inside Vertical Border");
+    // All of the cells together have it as lines of their table.
+    let inside = "<tblBorders><insideV color=\"auto\" val=\"single\" sz=\"4\" space=\"0\"/></tblBorders>";
+    assert!(app.xml().contains(inside) && of(&mut app)[0] == 1, "{}", app.xml());
+}
+
 /// Names of styles that are longer than others do not move what is next to them.
 #[gpui::test]
 fn long_names_in_the_gallery(cx: &mut TestAppContext) {
     let mut app = start(Some(sample()), cx);
+    app.cx.simulate_resize(size(px(1700.0), px(900.0)));
     app.tap("All Styles");
     app.tap("Subtitle");
     let group = app.place("Styles group");

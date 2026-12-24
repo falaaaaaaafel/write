@@ -483,7 +483,10 @@ impl Session {
         let here = self.selection.head.para;
         let flow = self.flow(here);
         if let (Some(a), Some(z)) = (flow.first(), flow.last()) {
-            self.stand(Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() }, false);
+            let (anchor, head) = (Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() });
+            self.stand(anchor, head, false);
+            // Letters that are hidden are a part of it, or nobody could ever show them again.
+            self.selection = Selection { anchor, head };
         }
     }
 
@@ -629,6 +632,15 @@ impl Session {
                 let places = self.layout.cover(id, r.start as usize..r.end as usize);
                 places.iter().any(|(p, r)| *p == page && r.contains(x, y))
             })
+    }
+
+    /// Whether a point on a page is on selected text that can be taken from there, and not on cells.
+    pub fn over_selected_text(&self, page: usize, x: f32, y: f32) -> bool {
+        let Some((at, _)) = self.under(page, x, y).filter(|_| self.any_selected()) else { return false };
+        let marked = self.marked();
+        let range = marked.text.get(&at.para).filter(|_| marked.cells.is_empty());
+        let places = range.map(|r| self.layout.cover(at.para, r.start as usize..r.end as usize));
+        places.is_some_and(|all| all.iter().any(|(p, r)| *p == page && r.contains(x, y)))
     }
 }
 

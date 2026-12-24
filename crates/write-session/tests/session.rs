@@ -2,11 +2,11 @@
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 use write_doc::{
-    CharChange, Document, PageChange, ParaChange, Pos, Wrapping,
+    CharChange, Document, Edge, Line, PageChange, ParaChange, Pos, Wrapping,
     format::*,
     lists::ListKind,
     model::*,
-    table::{AutoFit, Edge, Grid, Line, Parts, TableChange},
+    table::{AutoFit, Grid, Parts, TableChange},
     theme::Paint,
 };
 use write_layout::{Engine, Layout, Rect, What};
@@ -193,9 +193,9 @@ fn the_mouse_takes_letters_words_sentences_and_paragraphs() {
     assert_eq!(see(&s), "One two. <Three four.|¶five six");
     s.press(a.0, a.1, a.2, Unit::Para, false).unwrap();
     assert_eq!(see(&s), "<One two. Three four.¶|five six");
-    assert!(s.over_selection(b.0, b.1, b.2));
+    assert!(s.over_selection(b.0, b.1, b.2) && s.over_selected_text(b.0, b.1, b.2));
     let c = spot(&s, 1, 3);
-    assert!(!s.over_selection(c.0, c.1, c.2));
+    assert!(!s.over_selection(c.0, c.1, c.2) && !s.over_selected_text(c.0, c.1, c.2));
     s.press(c.0, c.1, c.2, Unit::Char, true).unwrap();
     assert_eq!(see(&s), "<One two. Three four.¶fiv|e six");
 }

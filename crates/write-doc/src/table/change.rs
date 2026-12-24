@@ -4,16 +4,13 @@
 //! plan then keeps everything in step that a file says more than once: how many columns a cell covers,
 //! which cells it is merged with, and the widths.
 use crate::{
-    Clip, Editor, Error, Result,
+    Clip, Edge, Editor, Error, Line, Result,
     edit::{Pos, Selection},
     format::{Align, Formats, Merge, RowHeight, twips},
     model::*,
     order,
     table::{
-        CellRange, Grid, GridCell, GridRow, Place, ends, grid_xml, is_gone,
-        looks::{AutoFit, Edge, Line},
-        meet, span,
-        styles::Parts,
+        CellRange, Grid, GridCell, GridRow, Place, ends, grid_xml, is_gone, looks::AutoFit, meet, span, styles::Parts,
         widths_of,
     },
     theme::Paint,
@@ -639,12 +636,12 @@ fn shares(all: usize, among: usize) -> Vec<usize> {
 
 impl Editor<'_> {
     /// Changes some rows, columns or cells of a table. Returns what is selected then.
-    pub fn change_table(&mut self, range: &CellRange, change: &TableChange, laid: &Laid) -> Result<Option<Selection>> {
+    pub fn change_table(&mut self, range: &CellRange, asked: &TableChange, laid: &Laid) -> Result<Option<Selection>> {
         let snap = self.snapshot().clone();
         let table = snap.table(range.table).ok_or_else(gone)?;
         let mut plan = Plan::of(table, laid);
-        let mirrored = laid.bidi.then(|| change.mirrored());
-        let change = mirrored.as_ref().unwrap_or(change);
+        let mirrored = laid.bidi.then(|| asked.mirrored());
+        let change = mirrored.as_ref().unwrap_or(asked);
         let (rows, columns) = (range.rows.clone(), range.columns.clone());
         // After something went, there is only a caret in what took its place.
         let mut caret = false;
@@ -694,9 +691,7 @@ impl Editor<'_> {
             }
             // What is left is about how the table looks.
             _ => {
-                let marks = Formats::new(&snap).style_marks(table);
-                plan.dress(range, change, laid, marks);
-                self.write_plan(plan)?;
+                self.dress_table(range, std::slice::from_ref(asked), laid)?;
                 return Ok(None);
             }
         };
@@ -706,6 +701,22 @@ impl Editor<'_> {
         }
         let plan = self.write_plan(plan)?;
         self.selected(&plan, &CellRange { rows, columns, ..*range }, caret)
+    }
+
+    /// Changes how some cells of a table look, in several ways at once.
+    pub fn dress_table(&mut self, range: &CellRange, changes: &[TableChange], laid: &Laid) -> Result<()> {
+        let snap = self.snapshot().clone();
+        let table = snap.table(range.table).ok_or_else(gone)?;
+        let mut plan = Plan::of(table, laid);
+        let marks = Formats::new(&snap).style_marks(table);
+        for change in changes {
+            if laid.bidi {
+                plan.dress(range, &change.mirrored(), laid, marks);
+            } else {
+                plan.dress(range, change, laid, marks);
+            }
+        }
+        self.write_plan(plan).map(drop)
     }
 
     /// Takes rows away with all that is in them, and the table when none are left.

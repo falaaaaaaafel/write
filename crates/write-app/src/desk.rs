@@ -25,7 +25,7 @@ use gpui::{
 };
 use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use write_doc::{
-    ParaChange, Pos,
+    Like, ParaChange, Pos,
     format::{Align, LineStyle},
     model::IdMap,
 };
@@ -87,6 +87,23 @@ struct Fixed {
     at: (f32, f32),
 }
 
+/// Selected text that the mouse has hold of.
+struct Carry {
+    from: Point<Pixels>,
+    now: Point<Pixels>,
+    /// It was moved, so that it is no click.
+    going: bool,
+    /// Leaves a copy where it was.
+    copy: bool,
+}
+
+/// How far the mouse goes before what it holds comes along.
+const FIRM: f32 = 4.0;
+
+fn moved(from: Point<Pixels>, to: Point<Pixels>) -> bool {
+    f32::from(to.x - from.x).hypot(f32::from(to.y - from.y)) > FIRM
+}
+
 /// The places that were found, and the same by paragraph.
 type Found = (Arc<[(Pos, Pos)]>, IdMap<Vec<Range<u32>>>);
 
@@ -113,6 +130,12 @@ pub struct Desk {
     grab: Option<Grab>,
     /// Or the line of a table.
     line: Option<Pull>,
+    /// Or the selected text.
+    carry: Option<Carry>,
+    /// The look that goes to what is selected next, and whether it goes on after that.
+    painting: Option<(Like, bool)>,
+    /// The look that was copied.
+    look: Option<Like>,
     /// What of a table is below the mouse, and on which page.
     spot: Option<(usize, TableSpot)>,
     /// Files that are held over the text, and where they would go.
@@ -171,6 +194,9 @@ impl Desk {
             held: None,
             grab: None,
             line: None,
+            carry: None,
+            painting: None,
+            look: None,
             spot: None,
             landing: None,
             rolling: None,
@@ -191,6 +217,10 @@ impl Desk {
     }
     pub fn painter(&self) -> &Rc<RefCell<Painter>> {
         &self.painter
+    }
+    /// Whether the look of some text goes to what is selected next.
+    pub(crate) fn painting(&self) -> bool {
+        self.painting.is_some()
     }
     pub(crate) fn origin(&self) -> Point<Pixels> {
         self.origin
@@ -542,6 +572,23 @@ impl Desk {
             Act::Erase(motion) => drop(self.edit(cx, |s| s.erase(*motion))),
             Act::Undo => drop(self.edit(cx, Session::undo)),
             Act::Redo => drop(self.edit(cx, Session::redo)),
+            Act::PaintLook(on) => {
+                let done = !on && self.painting.is_some();
+                let look = self.session.borrow().copy_look();
+                self.painting = look.filter(|_| !done).map(|look| (look, *on));
+                cx.notify();
+            }
+            Act::CopyLook => self.look = self.session.borrow().copy_look(),
+            Act::PasteLook => match self.look.clone() {
+                Some(look) => drop(self.edit(cx, |s| s.paste_look(&look))),
+                None => cx
+                    .emit(Event::Problem("No formatting was copied yet. Press Ctrl+Alt+C on text that has it.".into())),
+            },
+            Act::Case(to) => drop(self.edit(cx, |s| s.change_case(*to))),
+            Act::NextCase => drop(self.edit(cx, Session::next_case)),
+            Act::Lines(edge, line) => drop(self.edit(cx, |s| s.surround(s.framed(), &[(*edge, *line)], None))),
+            Act::Ground(paint) => drop(self.edit(cx, |s| s.surround(s.framed(), &[], Some(*paint)))),
+            Act::Rule => drop(self.edit(cx, Session::horizontal_line)),
             Act::Turn(what) => drop(self.edit(cx, |s| s.toggle(*what))),
             Act::Letters(change) => drop(self.edit(cx, |s| s.format(change))),
             Act::Align(to) => {
@@ -574,7 +621,12 @@ impl Desk {
                     self.edit(cx, |s| s.enter_margin(page, footer));
                 }
             }
-            Act::Escape if self.grab.take().is_some() || self.line.take().is_some() => {
+            Act::Escape
+                if self.grab.take().is_some()
+                    || self.line.take().is_some()
+                    || self.carry.take().is_some()
+                    || self.painting.take().is_some() =>
+            {
                 self.rolling = None;
                 cx.notify();
             }
@@ -832,6 +884,9 @@ impl Desk {
         match e.button {
             MouseButton::Left if !e.modifiers.shift && self.take_hold(e, (page, x, y), cx) => {}
             MouseButton::Left if self.take_table(e, (page, x, y), cx) => {}
+            MouseButton::Left if self.may_carry((page, x, y)) && e.click_count == 1 && !e.modifiers.shift => {
+                self.carry = Some(Carry { from: e.position, now: e.position, going: false, copy: e.modifiers.control });
+            }
             MouseButton::Left => {
                 let unit = match (self.beside(page, x), e.click_count) {
                     (true, 1) if e.modifiers.control => return self.show(false, cx, Session::select_all),
@@ -865,8 +920,13 @@ impl Desk {
         }
     }
 
+    /// Whether the text at a place can be taken from there.
+    fn may_carry(&self, (page, x, y): (usize, f32, f32)) -> bool {
+        self.painting.is_none() && !self.beside(page, x) && self.session.borrow().over_selected_text(page, x, y)
+    }
+
     fn on_move(&mut self, e: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
-        if self.held.is_some() || self.grab.is_some() || self.line.is_some() {
+        if self.held.is_some() || self.grab.is_some() || self.line.is_some() || self.carry.is_some() {
             if e.pressed_button != Some(MouseButton::Left) {
                 return self.on_up(cx);
             }
@@ -879,10 +939,14 @@ impl Desk {
             }
             if let Some(g) = &mut self.grab {
                 g.now = e.position;
-                g.going |= f32::from(g.now.x - g.down.x).hypot(f32::from(g.now.y - g.down.y)) > 4.0;
+                g.going |= moved(g.down, g.now);
                 if g.going && g.side.is_none() {
                     self.cursor = CursorStyle::ClosedHand;
                 }
+            } else if let Some(c) = &mut self.carry {
+                (c.now, c.copy) = (e.position, e.modifiers.control);
+                c.going |= moved(c.from, c.now);
+                self.cursor = if c.copy { CursorStyle::DragCopy } else { CursorStyle::Arrow };
             } else {
                 self.held = Some(e.position);
             }
@@ -917,11 +981,16 @@ impl Desk {
             return (lines::cursor(&spot.hold), Some((page, spot)));
         }
         let writable = session.margin().is_none() || session.margin_at(page, y).is_some();
-        (if writable && !self.beside(page, x) { CursorStyle::IBeam } else { CursorStyle::Arrow }, None)
+        let cursor = match writable && !self.beside(page, x) {
+            true if self.painting.is_some() => CursorStyle::DragCopy,
+            true if !session.over_selected_text(page, x, y) => CursorStyle::IBeam,
+            _ => CursorStyle::Arrow,
+        };
+        (cursor, None)
     }
 
     fn drag(&mut self, cx: &mut Context<Self>) {
-        if self.grab.is_some() {
+        if self.grab.is_some() || self.carry.is_some() {
             return cx.notify();
         }
         if let Some((page, x, y)) = self.held.and_then(|p| self.under(p)) {
@@ -932,7 +1001,8 @@ impl Desk {
     /// How far above or below the desk the mouse is held.
     fn beyond(&self) -> f32 {
         let grabbed = self.grab.as_ref().filter(|g| g.going).map(|g| g.now);
-        self.held.or(grabbed).map_or(0.0, |p| {
+        let carried = self.carry.as_ref().filter(|c| c.going).map(|c| c.now);
+        self.held.or(grabbed).or(carried).map_or(0.0, |p| {
             let y = self.local(p).1;
             y.min(0.0) + (y - self.room.1).max(0.0)
         })
@@ -954,8 +1024,13 @@ impl Desk {
         self.rolling = None;
         self.let_go(cx);
         self.drop_line(cx);
+        self.put_down(cx);
         if self.held.take().is_none() {
             return;
+        }
+        if let Some((look, on)) = self.painting.take() {
+            self.edit(cx, |s| s.paste_look(&look));
+            self.painting = on.then_some((look, on));
         }
         // Linux pastes what was selected last with the middle button.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -963,6 +1038,26 @@ impl Desk {
             cx.write_to_primary(gpui::ClipboardItem::new_string(clip.text().into()));
         }
         cx.notify();
+    }
+
+    /// Lets go of the selected text, which stays where it is now.
+    fn put_down(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.carry.take() else { return };
+        cx.notify();
+        let Some((page, x, y)) = self.under(c.now) else { return };
+        if c.going {
+            self.edit(cx, |s| s.drop_selection(page, x, y, c.copy));
+        } else {
+            // It was only a click, which is for the text there.
+            let unit = if c.copy { Unit::Sentence } else { Unit::Char };
+            self.tell(cx, |s| s.press(page, x, y, unit, false));
+        }
+    }
+
+    /// Where the selected text would go now.
+    fn carried_to(&self) -> Option<Caret> {
+        let (page, x, y) = self.under(self.carry.as_ref().filter(|c| c.going)?.now)?;
+        self.session.borrow().place_under(page, x, y)
     }
 
     // --- Drawing --------------------------------------------------------------------------------
@@ -1147,6 +1242,7 @@ impl Desk {
             });
         }
         let (outcome, by) = (self.outcome(), self.pulled().map_or(0.0, |p| p.1));
+        let carried = self.carried_to();
         window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |w| {
             let view = |n: usize| {
                 let (origin, sheet) = place(n);
@@ -1158,7 +1254,8 @@ impl Desk {
             } else if let Some(p) = picture.as_ref().filter(|p| p.page < self.spread.pages.len()) {
                 grips::frame(&view(p.page), p, w);
             }
-            for c in outcome.iter().filter_map(|o| o.landing.as_ref()).chain(self.landing.iter().map(|l| &l.0)) {
+            let landing = outcome.iter().filter_map(|o| o.landing.as_ref()).chain(carried.as_ref());
+            for c in landing.chain(self.landing.iter().map(|l| &l.0)) {
                 grips::landing(&view(c.page), c, w);
             }
             if let Some((page, spot)) = self.spot.filter(|s| s.0 < self.spread.pages.len()) {

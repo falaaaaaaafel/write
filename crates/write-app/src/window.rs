@@ -2,11 +2,13 @@
 use crate::{
     act::{Act, After, Do, Named},
     amount::Measure,
+    border_form::BorderForm,
     desk::{Desk, Event},
     dialog::{Closed, Dialog, StartForm},
     export::{ExportForm, Exported, Exporting},
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
+    font_form::FontForm,
     home::{Home, style_name},
     keytips::{Controls, Does, KeyTips, Part, listing, part, tab_key},
     kit::{
@@ -19,6 +21,7 @@ use crate::{
     pages::Boxes,
     picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
+    sort_form::SortForm,
     spread::{LEAST, MOST},
     table_tab::{CountForm, Making, table_menu},
     theme::{between, ground, theme},
@@ -365,7 +368,8 @@ impl Shell {
                 self.desk.iter().for_each(|d| d.0.update(cx, |d, cx| d.show_structure(on, cx)));
             }
             Act::StyleMenu(name) => self.style_menu(name, w, cx),
-            Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
+            Act::Font | Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => self.ask(act, w, cx),
+            Act::Frame | Act::Sort => self.ask(act, w, cx),
             Act::PageSetup(_) | Act::PageNumbers | Act::AltText | Act::TableSize | Act::SplitCells => {
                 self.ask(act, w, cx)
             }
@@ -425,11 +429,29 @@ impl Shell {
         let Some((desk, _)) = self.desk.clone() else { return };
         let measure = Measure::with(paper(cx));
         let session = desk.read(cx).session().clone();
+        let there = (*act == Act::Sort).then(|| session.borrow().sortable('\t')).transpose();
+        let there = match there {
+            Ok(there) => there,
+            Err(e) => return self.problem = Some(e.to_string().into()),
+        };
+        let pen = self.home.pen.clone();
         let dialog = cx.new(|cx| match act {
             Act::Export => {
                 let (current, count) = (desk.read(cx).current(), desk.read(cx).pages());
                 let form = cx.new(|cx| ExportForm::new(current, count, w, cx));
                 Dialog::of("Export PDF", form, 0, desk, w, cx)
+            }
+            Act::Font => {
+                let form = cx.new(|cx| FontForm::new(desk.clone(), w, cx));
+                Dialog::of("Font", form, 0, desk, w, cx)
+            }
+            Act::Frame => {
+                let form = cx.new(|cx| BorderForm::new(desk.clone(), &pen, w, cx));
+                Dialog::of("Borders and Shading", form, 0, desk, w, cx)
+            }
+            Act::Sort => {
+                let form = cx.new(|cx| SortForm::new(desk.clone(), there.unwrap_or_default(), w, cx));
+                Dialog::of("Sort", form, 0, desk, w, cx)
             }
             Act::NumberValue => {
                 let form = cx.new(|cx| StartForm::new(w, cx));
@@ -529,7 +551,10 @@ impl Shell {
                         act("numpad", "Set Numbering Value…", Act::NumberValue, true),
                     ]);
                 }
-                items.push(Item::act("paragraph", t.green, "Paragraph…", Act::Paragraph, true));
+                items.extend([
+                    Item::act("text-aa", t.rose, "Font…", Act::Font, true),
+                    Item::act("paragraph", t.green, "Paragraph…", Act::Paragraph, true),
+                ]);
                 self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
             }
         }

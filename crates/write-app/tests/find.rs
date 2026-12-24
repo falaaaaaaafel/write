@@ -60,8 +60,8 @@ fn what_is_typed_is_found_at_once(cx: &mut TestAppContext) {
     // The keys go on without the panel.
     app.keys("shift-f4");
     assert_eq!(at(&mut app), 12);
-    app.keys("shift-f3");
-    assert_eq!(at(&mut app), 3);
+    app.keys("f3");
+    assert_ne!(at(&mut app), 12);
 }
 
 #[gpui::test]

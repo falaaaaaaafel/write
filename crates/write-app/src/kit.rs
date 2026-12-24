@@ -253,6 +253,31 @@ pub fn mark_of(side: f32, image: &'static str, tone: Hsla, name: &'static str, a
         .child(icon(image, 18., if on { t.accent } else { tone }))
 }
 
+/// A button like those in a row of the ribbon, for a dialog, which says itself what it does.
+pub fn mark_box(image: &'static str, name: &'static str, on: bool) -> Stateful<Div> {
+    let t = theme();
+    div()
+        .id(name)
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .debug_selector(|| name.to_string())
+        .tab_index(0)
+        .size(px(30.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(on, |d| d.bg(t.chosen))
+        .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+        .focus_visible(|s| s.border_color(t.accent))
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .child(icon(image, 18., if on { t.accent } else { t.text }))
+}
+
 /// The narrow button that opens a list.
 pub fn unfolder(of: Drop, open: bool) -> Stateful<Div> {
     let (t, name) = (theme(), of.name());
@@ -670,7 +695,27 @@ pub fn shelf() -> Div {
 
 /// Commands that belong together on an island, with their name below.
 pub fn group(name: &'static str, content: impl IntoElement) -> Stateful<Div> {
+    grouped(name, None, content)
+}
+
+/// The same with a small button in its corner, which opens the dialog for all of it.
+pub fn group_with(name: &'static str, dialog: (&'static str, Act), content: impl IntoElement) -> Stateful<Div> {
+    grouped(name, Some(dialog), content)
+}
+
+fn grouped(name: &'static str, dialog: Option<(&'static str, Act)>, content: impl IntoElement) -> Stateful<Div> {
     let t = theme();
+    let dialog = dialog.map(|(name, act)| {
+        press(name, name, act, true)
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .hover(|s| s.bg(t.hover))
+            .active(|s| give(s, 24.))
+            .child(icon("arrow-down-right", 12., t.quiet))
+    });
     island(22.)
         .id(name)
         .role(Role::Group)
@@ -686,6 +731,7 @@ pub fn group(name: &'static str, content: impl IntoElement) -> Stateful<Div> {
         .px(px(8.))
         .child(div().w_full().flex().items_center().justify_center().gap(px(3.)).h(px(72.)).child(content))
         .child(div().text_size(px(11.)).line_height(px(14.)).text_color(t.quiet).child(name))
+        .children(dialog.map(|d| div().absolute().right(px(7.)).bottom(px(2.)).child(d)))
 }
 
 #[derive(Default)]

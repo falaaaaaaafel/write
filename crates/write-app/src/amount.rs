@@ -24,6 +24,8 @@ pub enum Measure {
     Centimeters,
     Inches,
     Points,
+    /// Hundredths of what is usual, which counts as one.
+    Percent,
     /// Times the height of a line.
     Lines,
     Count,
@@ -43,6 +45,7 @@ impl Measure {
         match self {
             Measure::Centimeters => 72.0 / 2.54,
             Measure::Inches => 72.0,
+            Measure::Percent => 0.01,
             _ => 1.0,
         }
     }
@@ -52,6 +55,7 @@ impl Measure {
         match self {
             Measure::Centimeters | Measure::Inches => 0.1,
             Measure::Points => 6.0,
+            Measure::Percent => 10.0,
             Measure::Lines => 0.5,
             Measure::Count => 1.0,
         }
@@ -65,6 +69,7 @@ impl Measure {
             Measure::Centimeters => format!("{n} cm"),
             Measure::Inches => format!("{n}\""),
             Measure::Points => format!("{n} pt"),
+            Measure::Percent => format!("{n}%"),
             Measure::Lines | Measure::Count => n.into(),
         }
     }
@@ -72,11 +77,12 @@ impl Measure {
     /// The value of a text, which may name another unit of length.
     pub fn read(self, text: &str) -> Option<f32> {
         let text = text.trim().to_lowercase();
-        let end = text.find(|c: char| c.is_alphabetic() || c == '"' || c == '″').unwrap_or(text.len());
+        let end = text.find(|c: char| c.is_alphabetic() || "\"″%".contains(c)).unwrap_or(text.len());
         let n: f32 = text[..end].trim().replace(',', ".").replace('−', "-").parse().ok()?;
-        let length = !matches!(self, Measure::Lines | Measure::Count);
+        let length = !matches!(self, Measure::Percent | Measure::Lines | Measure::Count);
         let one = match text[end..].trim() {
             "" => self.points(),
+            "%" if self == Measure::Percent => self.points(),
             _ if !length => return None,
             "cm" => 72.0 / 2.54,
             "mm" => 7.2 / 2.54,
@@ -89,11 +95,11 @@ impl Measure {
         (n.is_finite() && whole).then_some(n * one)
     }
 
-    /// The next value on the scale of steps.
-    fn next(self, value: f32, up: bool) -> f32 {
-        let at = value / self.points() / self.step();
+    /// The next value on a scale of steps.
+    fn next(self, step: f32, value: f32, up: bool) -> f32 {
+        let at = value / self.points() / step;
         let to = if up { (at + 0.01).floor() + 1.0 } else { (at - 0.01).ceil() - 1.0 };
-        to * self.step() * self.points()
+        to * step * self.points()
     }
 }
 
@@ -102,6 +108,8 @@ pub struct Amount {
     measure: Measure,
     /// The least and the most that it may be.
     range: (f32, f32),
+    /// How far an arrow goes, when that is another step than usual.
+    step: Option<f32>,
     /// The text that was put into the box.
     was: String,
     _watch: Subscription,
@@ -133,7 +141,7 @@ impl Amount {
             Typed::Changed(_) => cx.notify(),
             Typed::Left => a.tidy(cx),
         });
-        let mut out = Amount { field, measure, range, was: String::new(), _watch: watch };
+        let mut out = Amount { field, measure, range, step: None, was: String::new(), _watch: watch };
         out.set(measure, value, cx);
         out
     }
@@ -163,6 +171,11 @@ impl Amount {
 
     pub fn limit(&mut self, range: (f32, f32)) {
         self.range = range;
+    }
+
+    /// Lets the arrows go in steps of so many of what the box counts.
+    pub fn step_by(&mut self, step: f32) {
+        self.step = Some(step);
     }
 
     /// Fills in a value that is as good as one that was typed.
@@ -203,7 +216,8 @@ impl Amount {
 
     fn step(&mut self, up: bool, cx: &mut Context<Self>) {
         let now = self.measure.read(self.text(cx)).unwrap_or(0.0);
-        let to = self.measure.next(now, up).clamp(self.range.0, self.range.1);
+        let step = self.step.unwrap_or(self.measure.step());
+        let to = self.measure.next(step, now, up).clamp(self.range.0, self.range.1);
         self.show(&self.measure.write(to), cx);
         cx.emit(Moved);
     }
@@ -273,6 +287,8 @@ mod tests {
         near("36pt", 36.0);
         near("3 pi", 36.0);
         assert_eq!(["", "cm", "a lot", "1 m", "1 2 cm", "inf"].map(|t| Centimeters.read(t)), [None; 6]);
+        assert_eq!((Percent.write(1.5), Percent.write(0.333)), ("150%".into(), "33.3%".into()));
+        assert_eq!(["150", "150 %", "1.5 cm"].map(|t| Percent.read(t)), [Some(1.5), Some(1.5), None]);
         assert_eq!(
             [Lines.read("1.5"), Lines.read("1.5 cm"), Count.read("4"), Count.read("4.5")],
             [Some(1.5), None, Some(4.0), None]
@@ -282,10 +298,10 @@ mod tests {
     #[test]
     fn steps_go_to_round_numbers() {
         assert_eq!(
-            [(8.0, true), (8.0, false), (6.0, true), (6.0, false)].map(|(v, up)| Points.next(v, up)),
+            [(8.0, true), (8.0, false), (6.0, true), (6.0, false)].map(|(v, up)| Points.next(6.0, v, up)),
             [12.0, 6.0, 12.0, 0.0]
         );
-        assert_eq!(Centimeters.write(Centimeters.next(36.0, true)), "1.3 cm");
-        assert_eq!(Lines.next(1.15, true), 1.5);
+        assert_eq!(Centimeters.write(Centimeters.next(0.1, 36.0, true)), "1.3 cm");
+        assert_eq!(Lines.next(0.5, 1.15, true), 1.5);
     }
 }

@@ -1,7 +1,8 @@
 //! Changing how text looks: what is written, and what is left to the style.
 use write_doc::{
+    Capitals,
     CharChange::{self, *},
-    Document, Paper,
+    Document, Edge, Line, Paper,
     ParaChange::{self, *},
     Pos, Selection, Snapshot, StyleDraft,
     format::*,
@@ -9,6 +10,7 @@ use write_doc::{
     model::*,
     package::Package,
     table::{Laid, TableChange},
+    theme::Paint,
     xml::{El, namespace, parse_fragment},
 };
 
@@ -35,6 +37,14 @@ fn formats() -> Formats {
     Formats::new(document().snapshot())
 }
 
+/// With one more style.
+fn formats_with(style: &str) -> Formats {
+    let mut p = Package::read(&document().save().unwrap()).unwrap();
+    let all = String::from_utf8(p.get("word/styles.xml").unwrap().to_vec()).unwrap();
+    p.set("word/styles.xml", all.replace("</w:styles>", &format!("{style}</w:styles>")).into_bytes());
+    Formats::new(Document::open(&p.write().unwrap()).unwrap().snapshot())
+}
+
 fn props(xml: &str) -> Props {
     write_doc::props_of(&parse_fragment(&format!("<x>{xml}</x>")).unwrap())
 }
@@ -57,6 +67,53 @@ fn para(start: &str, changes: &[ParaChange]) -> String {
 const HEAD: &str = "<w:pStyle w:val=\"Head\"/>";
 
 #[test]
+fn lines_around_paragraphs() {
+    let side =
+        |name: &str, space: u8| format!("<w:{name} w:color=\"auto\" w:val=\"single\" w:sz=\"4\" w:space=\"{space}\"/>");
+    let around =
+        |sides: &[(&str, u8)]| format!("<w:pBdr>{}</w:pBdr>", sides.iter().map(|s| side(s.0, s.1)).collect::<String>());
+    let line = Some(Line { style: LineStyle::Single, width: 0.5, color: None });
+    let lines = |edge, line| ParaChange::Lines(edge, line);
+    // Word leaves this much room when nobody says how much.
+    assert_eq!(para("", &[lines(Edge::Bottom, line)]), around(&[("bottom", 1)]));
+    let four = [("top", 1), ("left", 4), ("bottom", 1), ("right", 4)];
+    assert_eq!(para("", &[lines(Edge::Outside, line)]), around(&four));
+    assert_eq!(para("", &[lines(Edge::InsideH, line)]), around(&[("between", 1)]));
+    let five = [&four[..], &[("between", 1)]].concat();
+    assert_eq!(para("", &[lines(Edge::All, line)]), around(&five));
+    assert_eq!(para("", &[lines(Edge::All, line), lines(Edge::All, None)]), "");
+    assert_eq!(
+        para("", &[lines(Edge::All, line), lines(Edge::Left, None)]),
+        around(&[five[0], five[2], five[3], five[4]])
+    );
+    // Paragraphs have nothing upright between them.
+    assert_eq!(para("", &[lines(Edge::InsideV, line)]), "");
+    // The room that a line has stays, and so does a line beside the text that Word has no button for.
+    let old = "<w:pBdr><w:top w:val=\"double\" w:sz=\"8\" w:space=\"12\"/><w:bar w:val=\"single\"/></w:pBdr>";
+    let new = format!("<w:pBdr>{}<w:bar w:val=\"single\"/></w:pBdr>", side("top", 12));
+    assert_eq!(para(old, &[lines(Edge::Top, line)]), new);
+}
+
+#[test]
+fn what_the_style_says_about_lines_and_grounds() {
+    let lines = "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"auto\"/></w:pBdr>";
+    let f = formats_with(&format!(
+        "<w:style w:type=\"paragraph\" w:styleId=\"Lined\"><w:pPr>{lines}<w:shd w:val=\"clear\" w:fill=\"EEEEEE\"/></w:pPr></w:style>"
+    ));
+    let style = "<w:pStyle w:val=\"Lined\"/>";
+    let to = |c: ParaChange| say(&f.change_para("Lined", None, &props(style), &c));
+    let line = Some(Line { style: LineStyle::Single, width: 0.5, color: None });
+    assert_eq!(to(ParaChange::Lines(Edge::Bottom, line)), style);
+    assert_eq!(to(ParaChange::Lines(Edge::Bottom, None)), format!("<w:pBdr><w:bottom w:val=\"nil\"/></w:pBdr>{style}"));
+    assert_eq!(to(ParaChange::Shade(Some(Paint::plain(Rgb(0xEE, 0xEE, 0xEE))))), style);
+    let none = "<w:shd w:fill=\"auto\" w:val=\"clear\" w:color=\"auto\"/>";
+    assert_eq!(to(ParaChange::Shade(None)), format!("{style}{none}"));
+    let blue = "<w:shd w:fill=\"0000FF\" w:val=\"clear\" w:color=\"auto\"/>";
+    assert_eq!(para("", &[ParaChange::Shade(Some(Paint::plain(Rgb(0, 0, 255))))]), blue);
+    assert_eq!(para(blue, &[ParaChange::Shade(None)]), "");
+}
+
+#[test]
 fn letters_only_say_what_the_style_does_not() {
     assert_eq!(run("Normal", "", &[Bold(true)]), "<w:b/><w:bCs/>");
     assert_eq!(run("Normal", "", &[Bold(true), Bold(false)]), "");
@@ -73,6 +130,53 @@ fn letters_only_say_what_the_style_does_not() {
     assert_eq!(run("Normal", "", &[Color(None)]), "");
     assert_eq!(run("Normal", "<w:highlight w:val=\"yellow\"/>", &[Highlight(None)]), "");
     assert_eq!(run("Normal", "<w:dstrike/>", &[Strike(false)]), "");
+}
+
+#[test]
+fn letters_have_more_than_the_ribbon_shows() {
+    assert_eq!(run("Normal", "", &[Case(Capitals::Small)]), "<w:smallCaps/>");
+    assert_eq!(run("Normal", "<w:smallCaps/>", &[Case(Capitals::All)]), "<w:caps/>");
+    assert_eq!(run("Normal", "<w:caps/><w:smallCaps/>", &[Case(Capitals::AsTyped)]), "");
+    // One line through the letters or two, and not both.
+    assert_eq!(run("Normal", "<w:strike/>", &[DoubleStrike(true)]), "<w:dstrike/>");
+    assert_eq!(run("Normal", "<w:dstrike/>", &[DoubleStrike(false)]), "");
+    assert_eq!(run("Normal", "", &[Hidden(true)]), "<w:vanish/>");
+    assert_eq!(run("Normal", "", &[Hidden(true), Hidden(false)]), "");
+    // Lengths in twentieths, heights in halves, widths in percent.
+    assert_eq!(run("Normal", "", &[CharChange::Spacing(1.5)]), "<w:spacing w:val=\"30\"/>");
+    assert_eq!(run("Normal", "", &[CharChange::Spacing(-0.5), CharChange::Spacing(0.0)]), "");
+    assert_eq!(run("Normal", "", &[Raise(-3.0)]), "<w:position w:val=\"-6\"/>");
+    assert_eq!(run("Normal", "", &[Stretch(1.5)]), "<w:w w:val=\"150\"/>");
+    assert_eq!(run("Normal", "", &[Stretch(0.5), Stretch(1.0)]), "");
+    assert_eq!(run("Normal", "", &[Kern(Some(14.0))]), "<w:kern w:val=\"28\"/>");
+    // It says so even where the letters are too small for it now.
+    assert_eq!(run("Normal", "<w:kern w:val=\"28\"/>", &[Kern(Some(20.0))]), "<w:kern w:val=\"40\"/>");
+    assert_eq!(run("Normal", "<w:kern w:val=\"28\"/>", &[Kern(None)]), "");
+}
+
+#[test]
+fn a_line_below_letters_keeps_its_colour() {
+    let red = Some(Paint::plain(Rgb(255, 0, 0)));
+    assert_eq!(run("Normal", "", &[UnderlineColor(red)]), "", "there is no line to colour");
+    let lined = run("Normal", "", &[Underline(Some("single")), UnderlineColor(red)]);
+    assert_eq!(lined, "<w:u w:val=\"single\" w:color=\"FF0000\"/>");
+    assert_eq!(run("Normal", &lined, &[Underline(Some("wave"))]), "<w:u w:val=\"wave\" w:color=\"FF0000\"/>");
+    assert_eq!(run("Normal", &lined, &[UnderlineColor(None)]), "<w:u w:val=\"single\"/>");
+    assert_eq!(run("Normal", &lined, &[Underline(None)]), "");
+    // The line that comes with the style gets a colour by hand.
+    assert_eq!(run("Head", "", &[UnderlineColor(red)]), lined);
+}
+
+#[test]
+fn letters_in_a_box_and_on_a_ground() {
+    let line = Line { style: LineStyle::Single, width: 0.5, color: None };
+    let boxed = "<w:bdr w:color=\"auto\" w:val=\"single\" w:sz=\"4\" w:space=\"0\"/>";
+    assert_eq!(run("Normal", "", &[Boxed(Some(line))]), boxed);
+    assert_eq!(run("Normal", boxed, &[Boxed(None)]), "");
+    let grey = Some(Paint::plain(Rgb(0xD9, 0xD9, 0xD9)));
+    let shaded = "<w:shd w:fill=\"D9D9D9\" w:val=\"clear\" w:color=\"auto\"/>";
+    assert_eq!(run("Normal", "", &[CharChange::Shade(grey)]), shaded);
+    assert_eq!(run("Normal", shaded, &[CharChange::Shade(None)]), "");
 }
 
 #[test]

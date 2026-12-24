@@ -3,6 +3,7 @@ use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
     kit::{button, card, icon, labelled, line, pair, radio, segments, switch_line},
+    shift::Shift,
     theme::theme,
 };
 use gpui::{
@@ -69,8 +70,7 @@ pub struct ParaForm {
     align: Option<Align>,
     left: Entity<Amount>,
     right: Entity<Amount>,
-    first: Entity<Combo>,
-    by: Entity<Amount>,
+    first: Shift,
     before: Entity<Amount>,
     after: Entity<Amount>,
     line: Entity<Combo>,
@@ -117,16 +117,6 @@ fn line_name(line: LineHeight) -> (&'static str, Option<(Measure, f32)>) {
     }
 }
 
-fn first_name(first: f32) -> &'static str {
-    if first.abs() < 0.03 {
-        "None"
-    } else if first > 0.0 {
-        "First line"
-    } else {
-        "Hanging"
-    }
-}
-
 impl ParaForm {
     pub fn new(look: &Look, measure: Measure, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let was = Was {
@@ -144,7 +134,7 @@ impl ParaForm {
         let mut amount = |name, m, range, value: Option<f32>| cx.new(|cx| Amount::new(name, m, range, value, w, cx));
         let left = amount("Left", measure, PLACE, left);
         let right = amount("Right", measure, PLACE, look.para(|p| p.right));
-        let by = amount("By", measure, SPACE, was.first.map(f32::abs).filter(|f| *f >= 0.03));
+        let by = amount("By", measure, SPACE, None);
         let before = amount("Before", Measure::Points, SPACE, look.para(|p| p.before));
         let after = amount("After", Measure::Points, SPACE, look.para(|p| p.after));
         let at = amount("At", unit, range_of(unit), at);
@@ -157,20 +147,19 @@ impl ParaForm {
                 c
             })
         };
-        let first = choice("First line", FIRST.to_vec(), was.first.map_or("", first_name));
         let line = choice("Line spacing", LINES.to_vec(), line);
         let tab_align = choice("Alignment", TAB_ALIGNS.map(|a| a.0).to_vec(), "Left");
         let tab_leader = choice("Leader", LEADERS.map(|a| a.0).to_vec(), "None");
+        let usual = if measure == Measure::Inches { 36.0 } else { 1.25 * 72.0 / 2.54 };
+        let ask = "Say by how much the first line goes in or out.";
+        let first = Shift::new("First line", FIRST, (was.first, usual), ask, by, w, cx);
 
-        let mut watch = Vec::new();
-        for a in [&left, &right, &by, &before, &after, &at] {
+        let mut watch: Vec<_> = first.watch(|f: &Self| &f.first, cx).into();
+        for a in [&left, &right, &before, &after, &at] {
             watch.push(cx.observe(a, |_, _, cx| cx.notify()));
             watch.push(cx.subscribe(a, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
         }
-        for c in [&first, &line] {
-            watch.push(cx.subscribe(c, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
-        }
-        watch.push(cx.observe(&first, |f, _, cx| f.first_chosen(cx)));
+        watch.push(cx.subscribe(&line, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
         watch.push(cx.observe(&line, |f, _, cx| f.line_chosen(cx)));
         // Enter among the boxes for a new tab stop adds it.
         watch.push(cx.subscribe(&tab_at, |f, _, _: &Confirmed, cx| f.add_tab(cx)));
@@ -186,7 +175,6 @@ impl ParaForm {
             left,
             right,
             first,
-            by,
             before,
             after,
             line,
@@ -201,15 +189,6 @@ impl ParaForm {
 
     pub fn turn_to(&mut self, part: Part, cx: &mut Context<Self>) {
         self.part = part;
-        cx.notify();
-    }
-
-    /// Another kind of first line comes with a distance to start from.
-    fn first_chosen(&mut self, cx: &mut Context<Self>) {
-        if &*self.first.read(cx).value(cx) != "None" && self.by.read(cx).value(cx).is_none() {
-            let usual = if self.by.read(cx).measure() == Measure::Inches { 36.0 } else { 1.25 * 72.0 / 2.54 };
-            self.by.update(cx, |a, cx| a.offer(a.measure(), usual, cx));
-        }
         cx.notify();
     }
 
@@ -251,18 +230,7 @@ impl ParaForm {
         }
 
         // The box for the left side and the one for the first line both say where lines begin.
-        let (left, by) = (self.left.read(cx).changed(cx)?, self.by.read(cx).changed(cx)?);
-        let kind = self.first.read(cx).value(cx);
-        let was = self.was.first.map_or("", first_name);
-        let first = match &*kind {
-            "" => None,
-            "None" => (was != "None").then_some(0.0),
-            _ if kind == was && by.is_none() => None,
-            _ => {
-                let by = self.by.read(cx).value(cx).ok_or("Say by how much the first line goes in or out.")?;
-                Some(if &*kind == "Hanging" { -by } else { by })
-            }
-        };
+        let (left, first) = (self.left.read(cx).changed(cx)?, self.first.changed(cx)?);
         if left.is_some() || first.is_some() {
             let begins = left.or_else(|| self.left.read(cx).value(cx));
             let hangs = first.or(self.was.first).unwrap_or(0.0).min(0.0);
@@ -330,8 +298,7 @@ impl ParaForm {
         });
         let at = ALIGNS.iter().position(|a| self.align == Some(a.2));
         let aligns = segments("aligns", at, aligns.into(), w, cx).role(Role::RadioGroup).aria_label("Alignment");
-        let kind = self.first.read(cx).value(cx);
-        let by = (!["", "None"].contains(&&*kind)).then(|| self.by.clone());
+        let by = self.first.is_on(cx).then(|| self.first.by.clone());
         let kind = self.line.read(cx).value(cx);
         let at_ = ["Multiple", "At least", "Exactly"].contains(&&*kind).then(|| self.at.clone());
         let amount = |name, a: &Entity<Amount>| line(name, div().w(px(104.0)).flex_none().child(a.clone()));
@@ -347,7 +314,7 @@ impl ParaForm {
                 Some("Indentation"),
                 vec![
                     pair(amount("Left indent", &self.left), amount("Right indent", &self.right)).into_any_element(),
-                    pair(choice("First line", &self.first), maybe("By", by)).into_any_element(),
+                    pair(choice("First line", &self.first.kind), maybe("By", by)).into_any_element(),
                 ],
             ))
             .child(card(
@@ -376,12 +343,8 @@ impl ParaForm {
     fn picture(&self, cx: &App) -> impl IntoElement + use<> {
         let t = theme();
         let value = |a: &Entity<Amount>| a.read(cx).value(cx).unwrap_or(0.0);
-        let by = value(&self.by);
-        let (first, hang) = match &*self.first.read(cx).value(cx) {
-            "First line" => (by, 0.0),
-            "Hanging" => (0.0, by),
-            _ => (0.0, 0.0),
-        };
+        let first = self.first.value(cx).unwrap_or(0.0);
+        let (first, hang) = (first.max(0.0), (-first).max(0.0));
         let (left, right) = (value(&self.left), value(&self.right));
         let same = self.flags[0] == Some(true);
         let gap = |a| if same { 0.0 } else { value(a) };
@@ -424,10 +387,12 @@ impl ParaForm {
                 line(0.0, 451.0, part, 13.5, false);
             }
         };
+        let name = "Preview of the paragraph between two others";
         div()
             .id("picture")
             .role(Role::Image)
-            .aria_label("Preview of the paragraph between two others")
+            .aria_label(name)
+            .debug_selector(|| name.to_string())
             .h(px(142.0))
             .rounded(px(16.0))
             .bg(t.surface)
@@ -549,6 +514,5 @@ mod tests {
         assert_eq!(line_name(LineHeight::Multiple(1.5)), ("1.5 lines", None));
         assert_eq!(line_name(LineHeight::Multiple(1.08)), ("Multiple", Some((Measure::Lines, 1.08))));
         assert_eq!(line_name(LineHeight::Exact(14.0)), ("Exactly", Some((Measure::Points, 14.0))));
-        assert_eq!([0.0, 12.0, -12.0].map(first_name), ["None", "First line", "Hanging"]);
     }
 }

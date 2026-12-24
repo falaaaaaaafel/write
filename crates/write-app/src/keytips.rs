@@ -131,11 +131,14 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Paste", "V"),
             ("Cut", "X"),
             ("Copy", "C"),
+            ("Format Painter", "FP"),
             ("Font", "FF"),
             ("Font Size", "FS"),
             ("Increase Font Size", "FG"),
             ("Decrease Font Size", "FK"),
+            ("Change Case", "7"),
             ("Clear All Formatting", "E"),
+            ("Font Settings", "FN"),
             ("Bold", "1"),
             ("Italic", "2"),
             ("Underline", "3"),
@@ -155,6 +158,10 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Align Right", "AR"),
             ("Justify", "AJ"),
             ("Line and Paragraph Spacing", "K"),
+            ("Sort…", "SO"),
+            ("Shading Colors", "H"),
+            ("Kinds of Borders", "B"),
+            ("Paragraph Settings", "PG"),
             ("Styles", "L"),
             ("All Styles", "L"),
             ("Find", "FD"),
@@ -221,6 +228,7 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
         Tab::TableLayout => &[
             ("Select", "K"),
             ("Repeat Header Rows", "J"),
+            ("Sort…", "SO"),
             ("Align Table Left", "GL"),
             ("Center Table", "GC"),
             ("Align Table Right", "GR"),
@@ -390,8 +398,10 @@ impl Shell {
         cx.stop_propagation();
         cx.notify();
         let Some((_, control)) = left.iter().find(|(code, _)| *code == tips.typed).cloned() else {
-            if tips.deep() && !left.iter().any(|(_, c)| in_sight(c, &self.strip.at)) {
-                self.strip.bring(left[0].1.place);
+            if tips.deep() && !left.iter().all(|(_, c)| in_sight(c, &self.strip.at)) {
+                let first = left[0].1.place;
+                let all = left.iter().fold(first, |all, (_, c)| all.union(&c.place));
+                self.strip.bring(if all.size.width < self.strip.at.bounds().size.width { all } else { first });
             }
             self.tips = Some(tips);
             return;

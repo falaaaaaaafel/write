@@ -126,6 +126,15 @@ pub fn saved(s: &Session) -> String {
     body.replace("w:", "").replace(" xml:space=\"preserve\"", "")
 }
 
+/// What a paragraph with this text looks like in the file.
+pub fn line(ppr: &str, runs: &[(&str, &str)]) -> String {
+    let run = |(rpr, t): &(&str, &str)| {
+        format!("<r>{}<t>{t}</t></r>", if rpr.is_empty() { String::new() } else { format!("<rPr>{rpr}</rPr>") })
+    };
+    let ppr = if ppr.is_empty() { String::new() } else { format!("<pPr>{ppr}</pPr>") };
+    format!("<p>{ppr}{}</p>", runs.iter().map(run).collect::<String>())
+}
+
 /// A picture file. Without a word about its size, 96 pixels are an inch.
 pub fn png_bytes(w: u32, h: u32) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());

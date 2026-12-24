@@ -4,11 +4,20 @@
 //! repeated, so that the text goes on following its style.
 use crate::{
     format::*,
+    lines::{Edge, Line, ground, set_side},
     model::Props,
     theme::Paint,
     xml::{El, Node},
 };
 use std::sync::Arc;
+
+/// Letters in another form than they were typed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capitals {
+    AsTyped,
+    Small,
+    All,
+}
 
 /// A change to how letters look.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,9 +25,27 @@ pub enum CharChange {
     Bold(bool),
     Italic(bool),
     Strike(bool),
+    DoubleStrike(bool),
     /// The kind of line as files name it, such as `single` or `wave`.
     Underline(Option<&'static str>),
+    /// Of the line below the letters, if there is one. `None` stands for the colour of the letters.
+    UnderlineColor(Option<Paint>),
     Baseline(Baseline),
+    Case(Capitals),
+    /// Neither shown nor printed.
+    Hidden(bool),
+    /// More room between letters, or less, in points.
+    Spacing(f32),
+    /// Higher than the line they stand on, or lower, in points.
+    Raise(f32),
+    /// Times their usual width.
+    Stretch(f32),
+    /// Pairs of letters come closer to each other from this size on.
+    Kern(Option<f32>),
+    /// A box around the letters.
+    Boxed(Option<Line>),
+    /// What is behind the letters, in any colour.
+    Shade(Option<Paint>),
     Font(Arc<str>),
     /// The font for Chinese, Japanese and Korean only.
     EastFont(Arc<str>),
@@ -59,12 +86,27 @@ pub enum ParaChange {
     Deeper(bool),
     /// The lines after the first one step further in or out, while the first stays.
     Hang(bool),
+    /// Lines around the paragraph, and between it and those that look the same.
+    Lines(Edge, Option<Line>),
+    /// What is behind the paragraph, in any colour.
+    Shade(Option<Paint>),
     /// The list by number id, and the level.
     List(Option<(i32, usize)>),
     /// A paragraph style by id, in place of what was set by hand.
     Style(Arc<str>),
     /// Back to what the style says.
     Clear,
+}
+
+/// Letters whose look others are to get: what was set by hand, in a paragraph with this style, and what the
+/// table around them adds.
+#[derive(Clone, Debug)]
+pub struct Like {
+    pub style: Arc<str>,
+    pub cell: Option<Arc<CellText>>,
+    pub letters: Props,
+    /// The paragraph, when that is to be taken after as well.
+    pub para: Option<Props>,
 }
 
 /// Sizes to choose from.
@@ -79,8 +121,39 @@ const RUN_KEEPS: [&str; 10] =
     ["lang", "rtl", "cs", "noProof", "webHidden", "ins", "del", "moveFrom", "moveTo", "rPrChange"];
 const PARA_KEEPS: [&str; 6] = ["rPr", "sectPr", "pPrChange", "cnfStyle", "divId", "bidi"];
 
+/// The sides of a paragraph that can have a line, and how far from the text Word puts it.
+const PARA_SIDES: [(&str, f32); 5] =
+    [("w:top", 1.0), ("w:left", 4.0), ("w:bottom", 1.0), ("w:right", 4.0), ("w:between", 1.0)];
+
+fn line_at(f: &ParaFormat, side: &str) -> Option<Border> {
+    match side {
+        "w:top" => f.borders.top,
+        "w:left" => f.borders.left,
+        "w:bottom" => f.borders.bottom,
+        "w:right" => f.borders.right,
+        _ => f.between,
+    }
+}
+
 fn only(p: &Props, keys: &[&str]) -> Props {
     p.iter().filter(|(k, _)| keys.contains(k)).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// Says of letters what holds where nothing is said about them.
+fn unsaid(key: &str) -> Option<String> {
+    let value = match key {
+        "sz" | "szCs" => "20",
+        "spacing" | "position" | "kern" => "0",
+        "w" => "100",
+        "u" | "highlight" | "bdr" | "em" | "effect" => "none",
+        "color" => "auto",
+        "vertAlign" => "baseline",
+        "shd" => return Some(ground(None).to_string()),
+        "b" | "bCs" | "i" | "iCs" | "caps" | "smallCaps" | "strike" | "dstrike" | "outline" | "shadow" | "emboss"
+        | "imprint" | "vanish" => "0",
+        _ => return None,
+    };
+    Some(format!("<w:{key} w:val=\"{value}\"/>"))
 }
 
 fn next_size(size: f32, up: bool) -> f32 {
@@ -136,6 +209,11 @@ impl Formats {
             if p.has(key) { p.with(twin, Some(&xml(twin))) } else { aim(&p, twin, &xml(twin)) }
         };
         let off = |on: bool| if on { "" } else { " w:val=\"0\"" };
+        let flag = |p: &Props, key: &str, on: bool| aim(p, key, &format!("<w:{key}{}/>", off(on)));
+        let number = |key: &str, n: f32| aim(run, key, &format!("<w:{key} w:val=\"{n:.0}\"/>"));
+        // The line below the letters, wherever it comes from.
+        let line = || self.letters(style, cell, run).remove("u").filter(|_| look(run).underline.is_some());
+        const INK: [&str; 4] = ["w:color", "w:themeColor", "w:themeTint", "w:themeShade"];
         let sized = |size: f32| {
             let half = (size.clamp(SIZE_RANGE.0, SIZE_RANGE.1) * 2.0).round();
             both("sz", "szCs", &format!(" w:val=\"{half}\""))
@@ -143,11 +221,35 @@ impl Formats {
         match change {
             CharChange::Bold(on) => both("b", "bCs", off(*on)),
             CharChange::Italic(on) => both("i", "iCs", off(*on)),
-            CharChange::Strike(on) => {
-                let p = aim(run, "strike", &format!("<w:strike{}/>", off(*on)));
-                aim(&p, "dstrike", "<w:dstrike w:val=\"0\"/>")
+            CharChange::Strike(on) => flag(&flag(run, "strike", *on), "dstrike", false),
+            CharChange::DoubleStrike(on) => flag(&flag(run, "dstrike", *on), "strike", false),
+            CharChange::Underline(None) => aim(run, "u", "<w:u w:val=\"none\"/>"),
+            CharChange::Underline(Some(kind)) => {
+                let mut e = line().unwrap_or_else(|| El::new("w:u"));
+                e.set("w:val", kind);
+                aim(run, "u", &e.to_string())
             }
-            CharChange::Underline(kind) => aim(run, "u", &format!("<w:u w:val=\"{}\"/>", kind.unwrap_or("none"))),
+            CharChange::UnderlineColor(paint) => {
+                let Some(mut e) = line() else { return run.clone() };
+                INK.iter().for_each(|a| e.unset(a));
+                let new = paint.map(|p| p.element("w:u", "w:color"));
+                new.iter().flat_map(|n| &n.attrs).for_each(|(a, v)| e.set(a, v));
+                aim(run, "u", &e.to_string())
+            }
+            CharChange::Case(form) => {
+                let small = flag(run, "smallCaps", *form == Capitals::Small);
+                flag(&small, "caps", *form == Capitals::All)
+            }
+            CharChange::Hidden(on) => flag(run, "vanish", *on),
+            CharChange::Spacing(by) => number("spacing", by * 20.0),
+            CharChange::Raise(by) => number("position", by * 2.0),
+            CharChange::Stretch(times) => number("w", times * 100.0),
+            CharChange::Kern(from) => number("kern", from.unwrap_or(0.0) * 2.0),
+            CharChange::Boxed(line) => {
+                let none = || El::new("w:bdr").with("w:val", "none");
+                aim(run, "bdr", &line.map_or_else(none, |l| l.element("w:bdr", 0.0)).to_string())
+            }
+            CharChange::Shade(paint) => aim(run, "shd", &ground(*paint).to_string()),
             CharChange::Baseline(b) => {
                 let name = match b {
                     Baseline::Normal => "baseline",
@@ -184,6 +286,33 @@ impl Formats {
             }
             CharChange::Clear => only(run, &RUN_KEEPS),
         }
+    }
+
+    /// The properties of a run that is to look like others.
+    pub fn run_like(&self, style: &str, cell: Option<&CellText>, run: &Props, like: &Like) -> Props {
+        let new = like.letters.iter().filter(|(k, _)| !RUN_KEEPS.contains(k));
+        let mut out = new.fold(only(run, &RUN_KEEPS), |p, (k, xml)| p.with(k, Some(xml)));
+        let mut goal = self.letters(&like.style, like.cell.as_deref(), &like.letters);
+        let mut have = self.letters(style, cell, &out);
+        for all in [&mut goal, &mut have] {
+            all.retain(|k, _| k != "rStyle" && !RUN_KEEPS.contains(&&**k));
+        }
+        // What the styles say differently has to be said by hand.
+        for (key, e) in &goal {
+            if have.get(key) != Some(e) {
+                out = out.with(key, Some(&e.to_string()));
+            }
+        }
+        for key in have.keys().filter(|k| !goal.contains_key(*k)) {
+            out = out.with(key, unsaid(key).as_deref());
+        }
+        out
+    }
+
+    /// The properties of a paragraph that is to look like another one.
+    pub fn para_like(&self, para: &Props, like: &Props) -> Props {
+        let new = like.iter().filter(|(k, _)| !PARA_KEEPS.contains(k));
+        new.fold(only(para, &PARA_KEEPS), |p, (k, xml)| p.with(k, Some(xml)))
     }
 
     /// The properties of a paragraph after a change. `style` is what they are laid over.
@@ -270,6 +399,25 @@ impl Formats {
                 }
                 let out = self.change_para(style, cell, p, &ParaChange::Left(to));
                 self.change_para(style, cell, &out, &ParaChange::First(first - to))
+            }
+            ParaChange::Lines(edge, line) => {
+                let mut out = p.clone();
+                for (side, room) in PARA_SIDES.into_iter().filter(|(s, _)| edge.has(s)) {
+                    let new = match line {
+                        Some(l) => l.element(side, line_at(&look(&out), side).map_or(room, |old| old.space)),
+                        None => El::new(side).with("w:val", "nil"),
+                    };
+                    let (mut without, mut with) = (out.clone(), out);
+                    set_side(&mut without, "pBdr", side, None);
+                    set_side(&mut with, "pBdr", side, Some(new));
+                    let same = line_at(&look(&without), side) == line_at(&look(&with), side);
+                    out = if same { without } else { with };
+                }
+                out
+            }
+            ParaChange::Shade(paint) => {
+                let (without, with) = (p.with("shd", None), p.with("shd", Some(&ground(*paint).to_string())));
+                if look(&without).shade == look(&with).shade { without } else { with }
             }
             ParaChange::List(list) => self.set_list(p, *list),
             ParaChange::Style(id) => {

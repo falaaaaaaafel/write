@@ -179,6 +179,12 @@ impl Engine {
         }
     }
 
+    /// Another one, which has the fonts and the definitions of this one from now on.
+    pub(crate) fn beside(&mut self) -> Engine {
+        let fonts = std::mem::take(&mut self.fonts);
+        Engine { scene: self.scene.clone(), sheets: self.sheets.clone(), ..Engine::new(fonts) }
+    }
+
     pub(crate) fn scene(&self) -> Arc<Scene> {
         self.scene.clone().expect("a layout is running")
     }

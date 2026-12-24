@@ -1,7 +1,8 @@
 //! Tables: selecting cells, and what can be done with cells, rows and columns.
 use write_doc::{
+    Edge, Line,
     format::{Align, Edges, LineStyle, Rgb, RowHeight, VAlign},
-    table::{AutoFit, Edge, Grid, Line, Parts, StyleGroup, TableChange},
+    table::{AutoFit, Grid, Parts, StyleGroup, TableChange},
     theme::Paint,
 };
 use write_layout::{Area, CellAt, Rect, What};
@@ -50,6 +51,7 @@ fn whole_cells_show_as_selected_and_not_their_text() {
     // A press beside the text of such a cell is on what is selected.
     let (a, b) = (cell(&s, "a2"), cell(&s, "b2"));
     assert!(s.over_selection(0, a.right() - 3.0, a.bottom() - 2.0));
+    assert!(!s.over_selected_text(0, a.x + 8.0, a.y + 8.0), "cells are not text to take along");
     assert!(!s.over_selection(0, b.right() - 3.0, b.bottom() - 2.0));
     // Within one cell it is the text.
     between(&mut s, "b2", "b2");
