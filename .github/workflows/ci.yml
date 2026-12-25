@@ -44,6 +44,13 @@ jobs:
         env:
           LANG: en_US.UTF-8
           TZ: Asia/Jayapura
+      # They have no licence that lets them be part of this repository.
+      - name: Official tests of the citation styles
+        run: |
+          git init -q "$RUNNER_TEMP/csl" && cd "$RUNNER_TEMP/csl"
+          git fetch -q --depth 1 https://github.com/citation-style-language/test-suite 6eefc5b07c6969ab8999e48542acbcc131cba864
+          git checkout -q FETCH_HEAD && cd "$GITHUB_WORKSPACE"
+          cargo run --locked --example official -p write-cite -- "$RUNNER_TEMP/csl/processor-tests/humans"
 
   # Known holes in the libraries, and licences that do not go with ours.
   libraries:

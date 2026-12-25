@@ -1,0 +1,17 @@
+bugreports_EnvAndUrb                          wants less than the style has it write
+bugreports_NoCaseEscape                       a space within a margin that nothing shows
+collapse_ChicagoAfterCollapse                 one delimiter differs; the specification has the other one
+date_DateNoDateNoTest                         wants the text of an error of citeproc-js
+date_YearSuffixImplicitWithNoDate             a letter for the year although the days of access differ
+date_YearSuffixWithNoDate                     the same
+disambiguate_YearCollapseWithInstitution      a delimiter that the specification does not have
+disambiguate_YearSuffixWithEtAlSubsequent     the same
+flipflop_ApostropheInsideTag                  three apostrophes in a row
+flipflop_LeadingMarkupWithApostrophe          wants single quotation marks kept
+flipflop_NumericField                         wants a mark for raised letters shown as text
+label_EditorTranslator1                       a field that has line breaks in it
+magic_SuperscriptChars                        rare raised letters
+name_CiteGroupDelimiterWithYearSuffixCollapse2 sources apart that the specification puts together
+name_HebrewAnd                                the files of words are newer than the test
+number_OrdinalSpacing                         numbers in a text that is no number
+sort_OmittedBibRefMixedNumericStyle           wants the text of an error of citeproc-js
