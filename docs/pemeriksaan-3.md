@@ -299,3 +299,59 @@ Bentuk tanda, baris, dan section-nya diukur dari dokumen buatan Word dan ditulis
 - Perkara yang sisa tandanya hanya ada di kotak teks tidak menerima teks lengkap dari tanda yang dihapus.
 - Dua hal di Word belum dipastikan: cara membaca `\“` di kode tanda, dan apa yang tampil untuk perkara yang tidak punya
   rujukan lengkap.
+
+## Tahap 8: ejaan
+
+Kamusnya dari LibreOffice (Indonesia, Inggris Amerika, Inggris Britania), ditambah kata yang sering dipakai di teks
+nyata tetapi tidak ada di sana. Untuk bahasa Indonesia ada juga aturan awalan dan akhiran, karena tidak ada daftar yang
+memuat semua bentukannya. Semuanya disertakan di aplikasi dan tidak perlu internet.
+
+| Temuan | Sekarang |
+| --- | --- |
+| Memperbaiki atau mengganti kata menghapus huruf yang sudah dicoret oleh pelacak perubahan di tengahnya | Yang dicoret tetap ada, juga pada cari dan ganti |
+| Panel tidak menemukan kata yang baru saja diketik, padahal kata itu yang ingin diperiksa | Ditemukan |
+| Kata di kiri dan kanan sebuah rumus dianggap kata yang sama ditulis dua kali | Rumusnya memisahkan keduanya |
+| Kata yang sebagian hurufnya tersembunyi ditandai salah | Tidak diperiksa |
+| Isian formulir tidak diperiksa | Diperiksa seperti teks lain |
+| Dua tiga kata pendek yang kebetulan ada di bahasa lain, seperti `teh cat`, lolos dari pemeriksaan | Bahasa lain baru dipakai bila jelas lebih banyak hurufnya yang dikenal |
+| Teks yang mengaku berbahasa Belanda atau Prancis tetapi jelas berbahasa Inggris atau Indonesia tidak diperiksa | Diperiksa, kecuali yang mengaku Melayu atau Skotlandia karena terlalu mirip |
+| Pembetulan yang tidak ada di kamus langsung ditandai salah lagi | Yang ditulis penulis dianggap benar |
+| "Change All" mengecilkan huruf besar sebuah nama | Huruf besarnya tetap |
+| "Ignore Once" tidak berlaku lagi setelah kata di sebelahnya diubah | Tetap berlaku |
+| Kata yang sedang dirangkai lewat metode input ditandai sebelum selesai | Ditandai setelah selesai |
+| Menambah satu kata ke kamus memeriksa ulang seluruh dokumen | Hanya paragraf yang memuat kata itu |
+| Kamus pribadi yang tidak terbaca ditimpa dengan berkas baru, dan kegagalan menyimpan tidak diberitahukan | Berkasnya dibiarkan, dan ada pesan |
+| Kata yang masih di kotak ketik dialog Dictionary hilang saat "Save" ditekan | Ikut disimpan |
+| Dari papan ketik, fokus hilang dari panel ketika jenis kesalahannya berganti | Selalu pindah ke tombol atau kotak utama |
+| Bila pemeriksaan gagal, panel mengatakan "No mistakes" | Mengatakan bahwa ejaannya tidak bisa diperiksa |
+| Menyembunyikan garis merah melompatkan halaman ke kursor | Halamannya diam |
+| Menu klik kanan pada tautan yang salah eja tidak memuat semua pilihannya | Muat |
+
+### Ukuran
+
+- **Dibandingkan dengan tanda yang disimpan Word** di 352 dokumen (108.424 kata). Kelebihan di sisi Write adalah nama,
+  nama kode seperti `OrderDate`, dan `Centre`. Kelebihan di sisi Word adalah kata Inggris di teks yang mengaku
+  berbahasa lain, dan teks yang bahasanya tidak punya kamus di sini. Tidak ada salah ketik Inggris yang ditandai Word
+  tetapi terlewat di Write.
+- **Salah ketik buatan** dari teks Wikipedia. Inggris (sekitar 1.990): 95,3 % ditandai, saran pertama benar 89,4 %, ada
+  di daftar saran 99,5 %. Indonesia (3.993): 95,7 %, 91,5 %, dan 99,6 %. Sisanya kebetulan menjadi kata lain yang benar.
+- **Kata Indonesia yang dikenal:** 95,3 % dari kata berhuruf kecil di contoh Wikipedia. Sisanya terutama istilah asing.
+- **Kecepatan** di dokumen 137 halaman: membaca pertama kali 0,13 detik di belakang layar, termasuk memuat kamus, lalu
+  0,4 ms per ketukan. Seluruh kamus memakai sekitar 21 MB memori.
+- **Buka lalu simpan** 10.573 berkas: 10.453 tanpa kehilangan, 0 dengan kehilangan, 89 bukan dokumen Word, 31 rusak
+  sejak semula. Setelah teksnya diubah, catatan Word bahwa ejaan dokumen itu sudah diperiksa (`w:proofState`) dibuang,
+  supaya Word memeriksanya lagi.
+- **Halaman sama dengan Word** tidak berubah: 97,1 % dan 91,5 % di kumpulan utama, 78,8 % dan 75,5 % di kumpulan kedua.
+- **Uji acak** 48.000 rangkaian perintah lolos. Sebelumnya ia menemukan satu kesalahan lama: baris indeks bergaya tebal ditulis
+  ulang setiap kali disegarkan. Itu sudah diperbaiki.
+
+### Belum
+
+- Bahasa selain Indonesia dan Inggris belum diperiksa, juga bila kamus Hunspell-nya terpasang di komputer.
+- Panel ejaan (F7) hanya menjangkau isi dokumen dan catatannya. Di header, footer, dan kotak teks garis merahnya ada,
+  dan sarannya ada di menu klik kanan.
+- Bahasa bawaan seluruh dokumen belum bisa diganti dalam satu langkah; pilih semua teks dulu.
+- Kata satu huruf yang tertulis dua kali (`a a cat`) tidak ditandai.
+- Teks Inggris di dalam teks yang mengaku berbahasa lain dibaca sebagai Inggris Amerika.
+- Kata yang dihapus dari kamus pribadi oleh Write lain yang sedang terbuka tetap dikenal sampai aplikasi dibuka ulang.
+- Tata bahasa tidak diperiksa.

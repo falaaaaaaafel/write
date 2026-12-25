@@ -763,6 +763,20 @@ fn layout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn review(cx: &mut TestAppContext) {
+    let mut h = Hands::new("Review tab", written(cx));
+    h.all([
+        ("Check Spelling", "?Close Spelling"),
+        ("Mark Mistakes > Not in This Document", "settings.xml|<hideSpellingErrors/>"),
+        ("Dictionary…", "?Your words"),
+        ("Language…", "?Detect the language"),
+    ]);
+    h.press("Mark Mistakes > Never");
+    h.press("Mark Mistakes > As You Type");
+    h.nothing_is_left();
+}
+
+#[gpui::test]
 fn view(cx: &mut TestAppContext) {
     let mut h = Hands::new("View tab", start(Some(sample()), cx));
     let scale = |h: &mut Hands| h.app.view().1;

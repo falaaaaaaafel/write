@@ -1,7 +1,7 @@
 //! What a document says about proofreading: languages, text to leave alone, and marks to hide.
 mod util;
 use util::*;
-use write_doc::{CharChange, Document, Filled, format::Formats, model::*, package::Package};
+use write_doc::{CharChange, Document, Filled, Paper, format::Formats, language_for, model::*, package::Package};
 
 fn formats(styles: &str) -> Formats {
     let mut p = Package::read(&Document::new(write_doc::Paper::A4).save().unwrap()).unwrap();
@@ -102,4 +102,29 @@ fn the_text_of_fields_is_known() {
         }
         assert_eq!(own, ["one  three", "see here", "", "", "own"]);
     }
+}
+
+#[test]
+fn a_new_document_is_in_the_language_of_the_system() {
+    let of = [
+        ("id_ID.UTF-8", "id-ID"),
+        ("en_GB", "en-GB"),
+        ("de_AT@euro", "de-AT"),
+        ("id", "id"),
+        ("C.UTF-8", "en-US"),
+        ("POSIX", "en-US"),
+        ("", "en-US"),
+        ("x\"/><y", "en-US"),
+    ];
+    for (locale, tag) in of {
+        assert_eq!(language_for(locale), tag, "{locale}");
+    }
+    let d = Document::new_in(Paper::A4, "id-ID");
+    let s = d.snapshot();
+    let p = s.body().paras()[0].clone();
+    let formats = write_doc::format::Formats::new(s);
+    assert_eq!(
+        formats.proofing(&formats.style_of(&p.props), None, &Default::default()).language.as_deref(),
+        Some("id-ID")
+    );
 }

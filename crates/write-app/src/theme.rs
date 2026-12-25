@@ -452,7 +452,7 @@ mod tests {
         for g in [t.paper, on(t.found, t.paper), t.found_now, on(t.select[0], t.paper)] {
             texts.push((page_color(Rgb(0, 0, 0)), g));
         }
-        signs.extend([t.accent, t.rose, t.chosen_edge].map(|c| (c, t.paper)));
+        signs.extend([t.accent, t.rose, t.danger, t.chosen_edge].map(|c| (c, t.paper)));
         signs.push((t.text, t.thumb));
         for tint in &t.tints {
             signs.push((tint.strong, t.paper));

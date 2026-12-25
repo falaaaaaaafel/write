@@ -5,7 +5,7 @@ ribbon people already know, and shows the parts of a document that are usually h
 
 ![A page with a selected picture in Write, and the pages of each section on the left](docs/gambar/tahap-5-tampilan.png)
 
-> **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures, tables, sections, chapter numbers, captions, cross-references, footnotes, tables of contents, citations and PDF export work too.
+> **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures, tables, sections, chapter numbers, captions, cross-references, footnotes, tables of contents, indexes, citations, spelling (Indonesian and English) and PDF export work too.
 
 Citations are kept as [Zotero](https://www.zotero.org) keeps them in Word. Write works with a Zotero that is open on the
 same computer, and without one it has its own sources, from BibTeX, RIS and CSL-JSON files or typed in. It goes on the

@@ -76,7 +76,7 @@ pub use section::Keep;
 pub use sources::Source;
 pub use store::read_aside;
 pub use styles::{StyleDraft, leads_to};
-pub use template::Paper;
+pub use template::{Paper, language_for};
 pub use xref::{Reference, Show, Target, TargetKind};
 pub use zotero::{Answers, Errand, Talk, Turn};
 

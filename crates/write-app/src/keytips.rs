@@ -109,6 +109,7 @@ const TOP: &[(&str, &str)] = &[
     ("Insert tab", "N"),
     ("Layout tab", "P"),
     ("References tab", "S"),
+    ("Review tab", "R"),
     ("View tab", "W"),
     ("Header & Footer tab", "JH"),
     ("Table Design tab", "JT"),
@@ -213,6 +214,7 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Spacing After", "SA"),
             ("Paragraph…", "PG"),
         ],
+        Tab::Review => &[("Check Spelling", "S"), ("Mark Mistakes", "M"), ("Dictionary…", "D"), ("Language…", "U")],
         Tab::View => &[
             ("Navigation Pane", "K"),
             ("Ruler", "R"),

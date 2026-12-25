@@ -478,3 +478,22 @@ fn nothing_is_marked_in_a_list() {
         assert_eq!(marked(&s), [("a fig".into(), "XE \"fig\"".into())], "{props}");
     }
 }
+
+/// Pages that stand out by being bold do not where all of the row is.
+#[test]
+fn rows_in_a_bold_style_are_written_once() {
+    let mut s = open(&(p("A fig tree") + &p("Last")));
+    let mark = IndexMark { path: vec![Term::plain("fig")], ..IndexMark::default() };
+    let bold = Paged { bold: true, ..Paged::default() };
+    s.mark_entry(&Entry::Index(IndexMark { paged: bold, ..mark })).unwrap();
+    s.go(Motion::End, false);
+    s.insert_index(&index(None)).unwrap();
+    s.go(Motion::ParaUp, false);
+    s.go(Motion::LineEnd, false);
+    // The caret is at the page, which gives the style its look.
+    s.match_named("index 1").unwrap();
+    s.freshen().unwrap();
+    let done = s.snapshot().clone();
+    s.renew().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&done, s.snapshot()), "{:?}", text(&s));
+}

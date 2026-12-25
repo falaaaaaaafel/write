@@ -272,6 +272,12 @@ impl Desk {
             let name: String = t.lines.iter().flat_map(|l| &l.steps).map(|s| &*s.text).collect();
             (level + 1, name.trim_end().to_string())
         });
+        let session = self.session().borrow();
+        let wrong = session.snapshot().para(para).map(|p| (p, self.marks(para))).filter(|w| !w.1.is_empty());
+        let wrong = wrong.map(|(p, marks)| {
+            let words: Vec<_> = marks.into_iter().map(|r| p.plain_in(r).to_string()).collect();
+            format!("Marked for spelling: {}", words.join(", "))
+        });
         let pictures: Vec<_> = t.drawings.into_iter().map(|d| (d.alt, at(d.page, d.rect) + desk)).collect();
         let place = |(n, l): (usize, Line)| (desk + at(l.page, l.rect).origin, n, l);
         let lines = t.lines.into_iter().flat_map(|l| pieces(l).into_iter().enumerate());
@@ -279,6 +285,7 @@ impl Desk {
         placed(div().id(ElementId::NamedInteger("para".into(), hash(&para))), whole)
             .role(if heading.is_some() { Role::Heading } else { Role::Paragraph })
             .when_some(heading, |d, (level, name)| d.aria_level(level).aria_label(name))
+            .when_some(wrong, |d, wrong| d.aria_description(wrong))
             .a11y_synthetic_children(move |b: &mut A11ySubtreeBuilder| {
                 let mut telling = telling.borrow_mut();
                 for (i, (origin, n, line)) in lines.iter().enumerate() {

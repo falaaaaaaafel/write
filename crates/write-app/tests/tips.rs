@@ -254,7 +254,7 @@ fn every_control_has_its_letters(cx: &mut TestAppContext) {
             assert!(has || style || part || lists.contains(&c.name.as_ref()), "{name}: {}", c.name);
         }
     };
-    for tab in ["Picture Format tab", "File tab", "Home tab", "Insert tab", "Layout tab", "View tab"] {
+    for tab in ["Picture Format tab", "File tab", "Home tab", "Insert tab", "Layout tab", "Review tab", "View tab"] {
         check(&mut app, tab);
     }
     app.run(Act::Margin(false));

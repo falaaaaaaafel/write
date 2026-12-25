@@ -190,9 +190,14 @@ impl Document {
         &self.unread
     }
 
-    /// An empty document.
+    /// An empty document in American English.
     pub fn new(paper: Paper) -> Self {
-        crate::template::blank(paper).and_then(Self::from_package).expect("the built-in template is valid")
+        Self::new_in(paper, "en-US")
+    }
+
+    /// An empty document in the language of a tag such as `id-ID`.
+    pub fn new_in(paper: Paper, language: &str) -> Self {
+        crate::template::blank(paper, language).and_then(Self::from_package).expect("the built-in template is valid")
     }
 
     fn from_package(package: Package) -> Result<Self> {

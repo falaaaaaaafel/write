@@ -27,6 +27,7 @@ use crate::{
         FONT, Hushed, Strip, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped,
         zoom_slider,
     },
+    language_form::LanguageForm,
     level_form::LevelForm,
     link_form::LinkForm,
     mark_form::MarkForm,
@@ -45,9 +46,12 @@ use crate::{
     size::{self, px},
     sort_form::SortForm,
     source_form::SourceForm,
+    spelling::mistake_menu,
+    spelling_panel::SpellingPanel,
     spread::{LEAST, MOST},
     table_tab::{CountForm, Making, table_menu},
     theme::{between, ground, theme},
+    words_form::WordsForm,
     zotero::Talking,
 };
 use gpui::{
@@ -67,6 +71,7 @@ pub enum Tab {
     Insert,
     Layout,
     References,
+    Review,
     View,
     /// Headers and footers. It is there while one is being written.
     Margin,
@@ -84,12 +89,13 @@ impl Tab {
     }
 }
 
-pub(crate) const TABS: [(Tab, &str); 10] = [
+pub(crate) const TABS: [(Tab, &str); 11] = [
     (Tab::File, "File"),
     (Tab::Home, "Home"),
     (Tab::Insert, "Insert"),
     (Tab::Layout, "Layout"),
     (Tab::References, "References"),
+    (Tab::Review, "Review"),
     (Tab::View, "View"),
     (Tab::Margin, "Header & Footer"),
     (Tab::TableDesign, "Table Design"),
@@ -134,6 +140,7 @@ pub struct Shell {
     pub(crate) home: Home,
     pub(crate) boxes: Boxes,
     pub(crate) finder: Option<Entity<Finder>>,
+    pub(crate) spelling: Option<Entity<SpellingPanel>>,
     /// Set while Zotero works on the document.
     pub(crate) zotero: Option<Talking>,
     /// The save that is under way, and the one that waits for it.
@@ -196,6 +203,7 @@ impl Shell {
             home: Home::new(w, cx),
             boxes: Boxes::new(w, cx),
             finder: None,
+            spelling: None,
             focus: cx.focus_handle(),
             tab: Tab::Home,
             tabs: [(); TABS.len()].map(|()| cx.focus_handle()),
@@ -235,8 +243,7 @@ impl Shell {
 
     /// Does what the user chose for all windows.
     fn heed(&mut self, cx: &mut Context<Self>) {
-        let now = settings(cx);
-        self.desk.iter().for_each(|d| d.0.update(cx, |d, cx| d.show_signs(now.signs, cx)));
+        self.desk.iter().for_each(|d| d.0.update(cx, Desk::heed));
         cx.notify();
     }
 
@@ -365,6 +372,24 @@ impl Shell {
             }
         }
         let finding = self.finder.as_ref().is_some_and(|f| f.read(cx).shown());
+        let checking = self.spelling.as_ref().is_some_and(|p| p.read(cx).shown());
+        if let (Act::Spelling | Act::NextMistake, Some((d, _))) = (act, &self.desk) {
+            d.update(cx, Desk::read_now);
+        }
+        // Each of the two panels takes the place of the other.
+        if let Some(p) = self.spelling.clone() {
+            if *act == Act::Spelling
+                || *act == Act::NextMistake && self.session(cx, |s| s.mistakes().is_empty()) == Some(true)
+            {
+                self.finder.iter().filter(|_| finding).for_each(|f| f.update(cx, |f, cx| f.close(cx)));
+                p.update(cx, |p, cx| p.open(w, cx));
+                return cx.notify();
+            }
+            let closes = matches!(act, Act::CloseSpelling | Act::Find | Act::Replace);
+            if checking && (closes || *act == Act::Escape && menu.is_none() && !asked) {
+                p.update(cx, |p, cx| p.close(cx));
+            }
+        }
         if let Some(f) = self.finder.clone() {
             let done = f.update(cx, |f, cx| {
                 match act {
@@ -381,7 +406,7 @@ impl Shell {
             if done {
                 return cx.notify();
             }
-            if *act == Act::CloseFind || (*act == Act::Escape && menu.is_none() && !asked) {
+            if *act == Act::CloseFind || (finding && *act == Act::Escape && menu.is_none() && !asked) {
                 f.update(cx, |f, cx| f.close(cx));
             }
         }
@@ -462,6 +487,8 @@ impl Shell {
             Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
             Act::MoreContents | Act::Figures | Act::ChangeContents => self.ask(act, w, cx),
             Act::Link | Act::Bookmark | Act::CrossReference => self.ask(act, w, cx),
+            Act::Language | Act::Dictionary => self.ask(act, w, cx),
+            Act::MarkMistakes(marks) => self.mark_mistakes(*marks, cx),
             Act::MarkEntry(at) | Act::MarkCitation(at) if at.is_some() || self.may_mark(cx) => self.ask(act, w, cx),
             Act::Mark(entry, everywhere) => self.mark(entry, everywhere.as_deref(), w, cx),
             Act::MarkFromFile => self.mark_from_file(w, cx),
@@ -483,7 +510,7 @@ impl Shell {
             Act::InsertPicture => self.ask_for_pictures(false, w, cx),
             Act::ChangePicture => self.ask_for_pictures(true, w, cx),
             // It has closed something else.
-            Act::Escape if menu.is_some() || asked || finding => {}
+            Act::Escape if menu.is_some() || asked || finding || checking => {}
             _ => {
                 if let Some((d, _)) = &self.desk {
                     d.update(cx, |d, cx| d.run(act, cx));
@@ -637,6 +664,14 @@ impl Shell {
                 let form = cx.new(|cx| BookmarkForm::new(desk.clone(), w, cx));
                 Dialog::of("Bookmarks", form, 0, desk, w, cx)
             }
+            Act::Language => {
+                let form = cx.new(|cx| LanguageForm::new(&desk, cx));
+                Dialog::of("Language", form, 0, desk, w, cx)
+            }
+            Act::Dictionary => {
+                let form = cx.new(|cx| WordsForm::new(desk.clone(), w, cx));
+                Dialog::of("Dictionary", form, 0, desk, w, cx)
+            }
             Act::NumberValue => {
                 let form = cx.new(|cx| StartForm::new(w, cx));
                 Dialog::of("Set Numbering Value", form, 0, desk, w, cx)
@@ -726,17 +761,19 @@ impl Shell {
             Event::Menu(at) => {
                 let t = theme();
                 let Some((desk, _)) = &self.desk else { return };
-                let (some, numbers, picture, table, references) = {
+                let (some, numbers, picture, table, references, mistake) = {
                     let s = desk.read(cx).session().borrow();
-                    (s.any_selected(), s.numbers(), picture_menu(&s), table_menu(&s), reference_menu(&s))
+                    let (picture, table, references) = (picture_menu(&s), table_menu(&s), reference_menu(&s));
+                    (s.any_selected(), s.numbers(), picture, table, references, mistake_menu(&s))
                 };
-                let mut items = vec![
+                let mut items = if picture.is_empty() { mistake } else { vec![] };
+                items.extend([
                     Item::act("scissors", t.blue, "Cut", Act::Cut, some),
                     Item::act("copy", t.blue, "Copy", Act::Copy, some),
                     Item::act("clipboard", t.blue, "Paste", Act::Paste, true),
                     Item::act("clipboard-text", t.blue, "Paste Text Only", Act::PasteText, true),
                     Item::Line,
-                ];
+                ]);
                 if !picture.is_empty() {
                     items.extend(picture);
                     self.menu = Some(Menu::new(*at + point(px(2.0), px(2.0)), None, items, w, cx));
@@ -1134,8 +1171,10 @@ impl Render for Shell {
         let rulers = self.rulers.clone().filter(|_| desk.is_some() && settings(cx).rulers);
         let desk = desk.map(|d| rulers.map_or_else(|| d.into_any_element(), IntoElement::into_any_element));
         let finder = self.finder.clone().filter(|f| self.opening.is_none() && f.read(cx).shown());
-        let panel = finder
-            .map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(appear("find", From::Above, div().child(f))));
+        let spelling = self.spelling.clone().filter(|p| self.opening.is_none() && p.read(cx).shown());
+        let panel = finder.map(|f| appear("find", From::Above, div().child(f)));
+        let panel = panel.or(spelling.map(|p| appear("spelling", From::Above, div().child(p))));
+        let panel = panel.map(|p| div().absolute().top(px(4.0)).right(px(24.0)).child(p));
         let foot = if self.opening.is_none() { self.foot(window, cx) } else { None };
         let work = div()
             .id("work")

@@ -14,6 +14,20 @@ pub enum Paper {
     Letter,
 }
 
+/// The language of a new document, by the locale of the system: `id-ID` for `id_ID.UTF-8`. English where it says none.
+pub fn language_for(locale: &str) -> String {
+    let name = locale.split(['.', '@']).next().unwrap_or("").replace('_', "-");
+    let (language, country) = name.split_once('-').unwrap_or((&name, ""));
+    let letters = |s: &str, n: std::ops::RangeInclusive<usize>| {
+        n.contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric())
+    };
+    match letters(language, 2..=3) && (country.is_empty() || letters(country, 2..=4)) {
+        true if country.is_empty() => language.to_ascii_lowercase(),
+        true => format!("{}-{}", language.to_ascii_lowercase(), country.to_ascii_uppercase()),
+        false => "en-US".into(),
+    }
+}
+
 impl Paper {
     /// Letter is used in North America and a few other countries, A4 everywhere else.
     pub fn for_locale(locale: &str) -> Paper {
@@ -33,7 +47,7 @@ impl Paper {
     }
 }
 
-pub fn blank(paper: Paper) -> Result<Package> {
+pub fn blank(paper: Paper, language: &str) -> Result<Package> {
     let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
     let ns = |p: &str| format!(" xmlns:{p}=\"{}\"", namespace(p).expect("a known prefix"));
     let (w, r) = (ns("w"), ns("r"));
@@ -59,7 +73,7 @@ pub fn blank(paper: Paper) -> Result<Package> {
         "styles",
         "styles",
         "word/document.xml",
-        format!("{head}<w:styles{w}>{}</w:styles>", sheet()),
+        format!("{head}<w:styles{w}>{}</w:styles>", sheet(language)),
     )?;
     part("word/settings.xml", "settings", "settings", "word/document.xml", settings)?;
     Ok(p)
@@ -73,7 +87,7 @@ pub const WITHOUT_STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr>\
 
 /// The styles of an empty document, one by one, and those that it gets once something needs them.
 pub fn styles() -> Vec<El> {
-    let all = format!("<x>{}{}</x>", sheet(), for_tables() + &for_indexes() + &for_notes());
+    let all = format!("<x>{}{}</x>", sheet("en-US"), for_tables() + &for_indexes() + &for_notes());
     let all = parse_fragment(&all).expect("the built-in styles are valid");
     all.els().cloned().collect()
 }
@@ -146,10 +160,10 @@ fn for_notes() -> String {
     of("Footnote", "footnote") + &of("Endnote", "endnote")
 }
 
-fn sheet() -> String {
-    let mut s = String::from(
+fn sheet(language: &str) -> String {
+    let mut s = format!(
         "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/>\
-         <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/><w:lang w:val=\"en-US\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/></w:rPr></w:rPrDefault>\
+         <w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/><w:lang w:val=\"{language}\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/></w:rPr></w:rPrDefault>\
          <w:pPrDefault><w:pPr><w:spacing w:after=\"160\" w:line=\"259\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>\
          <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>\
          <w:style w:type=\"character\" w:default=\"1\" w:styleId=\"DefaultParagraphFont\"><w:name w:val=\"Default Paragraph Font\"/><w:uiPriority w:val=\"1\"/><w:semiHidden/></w:style>\

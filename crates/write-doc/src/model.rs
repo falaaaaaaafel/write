@@ -263,6 +263,18 @@ impl Para {
         let of_field = |o: &Obj| matches!(o.name(), "w:fldChar" | "w:fldSimple") || o.has_boxes_with("<w:fld");
         self.runs.iter().any(|r| r.obj.as_ref().is_some_and(of_field))
     }
+    /// Its text with where each piece begins, but for what a tracked change took out.
+    pub(crate) fn standing(&self) -> impl Iterator<Item = (usize, &Run)> {
+        let mut wraps: Vec<bool> = Vec::new();
+        self.spans().filter(move |(_, r)| {
+            match r.obj.as_ref().map(|o| (o.kind, o.strikes())) {
+                Some((ObjKind::Open, strikes)) => wraps.push(strikes),
+                Some((ObjKind::Close, _)) => drop(wraps.pop()),
+                _ => {}
+            }
+            r.obj.is_none() && !wraps.contains(&true)
+        })
+    }
     fn each_seen(&self, range: Range<usize>, mut see: impl FnMut(usize, char)) {
         let mut wraps: Vec<bool> = Vec::new();
         let mut chars = self.text.chars();

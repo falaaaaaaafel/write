@@ -19,6 +19,9 @@ pub struct Proofing {
     pub hidden: bool,
 }
 
+/// What [`Proofing`] is made of.
+const PARTS: [&str; 4] = ["lang", "noProof", "i", "vanish"];
+
 /// The setting that keeps the marks of mistakes out of sight.
 const HIDES: &str = "hideSpellingErrors";
 
@@ -33,6 +36,11 @@ impl Formats {
             italic: is("i"),
             hidden: is("vanish"),
         }
+    }
+
+    /// Whether all letters are read as they were with the definitions from before, whatever else changed.
+    pub fn proofs_like(&self, old: &Formats) -> bool {
+        self.letters_like(old, &PARTS)
     }
 }
 
@@ -50,7 +58,7 @@ impl Editor<'_> {
 }
 
 /// Finds the parts of paragraphs that show what a field works out: a list, a reference, a citation. What a link says
-/// is text like any other. It remembers each paragraph, as reading the marks of all fields takes a while.
+/// is text like any other, and so is what was filled in on a form. It remembers each paragraph, as reading the marks of all fields takes a while.
 #[derive(Default)]
 pub struct Filled {
     known: IdMap<Own>,
@@ -65,7 +73,7 @@ struct Own {
 }
 
 fn is_filled<P>(f: &Field<P>) -> bool {
-    f.name() != "HYPERLINK"
+    !matches!(&*f.name(), "HYPERLINK" | "FORMTEXT")
 }
 
 impl Own {

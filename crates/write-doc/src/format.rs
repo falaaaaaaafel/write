@@ -686,6 +686,20 @@ impl Formats {
         (!styles.iter().any(|id| everywhere(id) || odd(id))).then_some(Changed { styles, lists })
     }
 
+    /// Whether all styles say the same in these parts of what they say about letters.
+    pub(crate) fn letters_like(&self, old: &Formats, parts: &[&str]) -> bool {
+        // A paragraph whose style is not there has the usual one.
+        fn of<'a>(f: &'a Formats, id: &Arc<str>) -> Option<&'a Map> {
+            f.styles.get(id).or(f.styles.get(&f.default_para)).map(|s| &s.rpr)
+        }
+        let alike = |a: &Map, b: &Map| parts.iter().all(|p| a.get(*p) == b.get(*p));
+        let same = |id: &Arc<str>| match (of(self, id), of(old, id)) {
+            (Some(a), Some(b)) => alike(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        alike(&self.defaults.rpr, &old.defaults.rpr) && self.styles.keys().chain(old.styles.keys()).all(same)
+    }
+
     pub fn info(&self, id: &str) -> Option<&StyleInfo> {
         self.list.iter().find(|s| &*s.id == id)
     }

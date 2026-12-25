@@ -239,6 +239,7 @@ impl Session {
             let at = Pos { at: from.at + caret.min(len), ..to };
             self.stand(at, at, false);
             self.composed = Some((from, to));
+            self.writing = true;
         }
         Ok(())
     }

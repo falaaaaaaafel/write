@@ -46,6 +46,10 @@ fn facts(e: &El, out: &mut Vec<String>) {
     if e.name.ends_with("Pr") && e.name != "w:sdtPr" {
         return out.push(sorted(e));
     }
+    // That a text was proofread is not said of one that was written anew.
+    if e.name == "w:proofState" {
+        return;
+    }
     out.push(format!("<{}{:?}", e.name, e.attrs));
     for k in &e.kids {
         match k {

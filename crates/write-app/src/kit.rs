@@ -569,17 +569,22 @@ impl Strip {
 
 /// One of the choices of which one holds.
 pub fn radio(name: &'static str, on: bool) -> Stateful<Div> {
+    choice(name, on).when(!on, |d| d.hover(|s| s.bg(theme().hover)))
+}
+
+/// The same for one that has a ground of its own, and so its own way to answer the mouse.
+pub fn choice(name: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let name = name.into();
     div()
-        .id(name)
+        .id(name.clone())
         .role(Role::RadioButton)
-        .aria_label(name)
+        .aria_label(name.clone())
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .debug_selector(|| name.to_string())
         .tab_index(0)
         .flex()
         .items_center()
         .justify_center()
-        .when(!on, |d| d.hover(|s| s.bg(theme().hover)))
         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
 }
 
@@ -648,6 +653,15 @@ pub fn segments(
         // scrolled, the thumb must not reach beyond the choices, or there would seem to be more of them.
         .child(thumb.absolute().inset(px(2.)))
         .children(parts)
+}
+
+/// A button that does something, or that cannot do it now.
+pub fn button_if(
+    can: bool,
+    b: Stateful<Div>,
+    does: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    if can { b.on_click(does) } else { b.opacity(0.45).aria_description("Not available now") }
 }
 
 /// A button with a word on it. The main one is what most people want.

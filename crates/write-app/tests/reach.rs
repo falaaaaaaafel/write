@@ -112,9 +112,9 @@ fn arrows_lead_through_the_tabs_and_the_ribbon(cx: &mut TestAppContext) {
     // The ends are not joined, so that one can tell where one is.
     app.keys("f6 right right");
     assert_eq!(tab(&mut app), Tab::Layout);
-    app.keys("right right right");
+    app.keys("right right right right");
     assert_eq!(tab(&mut app), Tab::View);
-    app.keys("left left left left");
+    app.keys("left left left left left");
     assert_eq!(tab(&mut app), Tab::Home);
     // Down to the first control that can be pressed, and along the others.
     app.keys("down right");
@@ -168,7 +168,7 @@ fn the_tabs_leave_room_for_what_is_beside_them(cx: &mut TestAppContext) {
     app.tap("File tab");
     // The keys lead to all of them without that.
     app.keys("f6");
-    let usual = ["Home tab", "Insert tab", "Layout tab", "References tab", "View tab"];
+    let usual = ["Home tab", "Insert tab", "Layout tab", "References tab", "Review tab", "View tab"];
     for tab in usual.into_iter().chain(["Table Design tab", "Table Layout tab"]) {
         app.keys("right");
         assert!(inside(&mut app, tab), "{tab}");

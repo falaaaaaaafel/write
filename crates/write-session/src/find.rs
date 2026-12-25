@@ -43,7 +43,7 @@ fn plain(c: char, case: bool) -> char {
 }
 
 /// A replacement in the letters that were found: as a name, all in capitals, or as it is.
-fn in_kind(found: &str, with: &str) -> String {
+pub(crate) fn in_kind(found: &str, with: &str) -> String {
     let letters: Vec<char> = found.chars().filter(|c| c.is_alphabetic()).collect();
     if with.chars().any(char::is_uppercase) || !letters.first().is_some_and(|c| c.is_uppercase()) {
         return with.into();

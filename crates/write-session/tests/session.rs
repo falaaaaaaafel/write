@@ -1036,6 +1036,16 @@ fn pages_of_text(s: &Session) -> HashMap<NodeId, Section> {
     all
 }
 
+/// The paragraphs of the tables of contents that came with a title.
+fn ready_made(blocks: &[Block]) -> Vec<NodeId> {
+    let of = |b: &Block| match b {
+        Block::Group(g) if g.shell.contains("docPartGallery") => g.paras().iter().map(|p| p.id).collect(),
+        Block::Group(g) => ready_made(&g.kids),
+        _ => Vec::new(),
+    };
+    blocks.iter().flat_map(of).collect()
+}
+
 fn indexed(s: &mut Session, what: Indexed) -> Result<(), Error> {
     let index = |columns: Option<usize>, plain: bool| Index {
         plan: IndexPlan { columns, heading: (!plain).then(|| "A".into()), run_in: plain, ..IndexPlan::default() },
@@ -1114,7 +1124,18 @@ fn indexed(s: &mut Session, what: Indexed) -> Result<(), Error> {
                 assert_eq!(s.authorities().map(|t| t.plan), Some(new.plan), "{}", see(s));
             }
         }
-        Indexed::Remove => s.remove_list()?,
+        Indexed::Remove => {
+            // The title of a ready-made table goes with it, and so does what was marked there.
+            let titled: Vec<NodeId> = {
+                let all = s.snapshot().entries(&s.layout().formats);
+                let paras = ready_made(&s.snapshot().body().blocks);
+                all.iter().map(|e| e.0.range.start.para).filter(|p| paras.contains(p)).collect()
+            };
+            s.remove_list()?;
+            let gone = titled.iter().filter(|p| s.snapshot().para(**p).is_none()).count();
+            assert_eq!(marks(s), before - gone, "{}", see(s));
+            return Ok(());
+        }
     }
     assert_eq!(marks(s), before + added, "{}", see(s));
     let now = pages_of_text(s);

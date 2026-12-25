@@ -17,6 +17,7 @@ use crate::{
     references::{contents_items, level_items},
     ribbon::room,
     size::px,
+    spelling::mark_items,
     theme::{color, theme, window_color},
     window::Shell,
 };
@@ -681,6 +682,7 @@ impl Shell {
             Drop::ConvertNotes => convert_items(s),
             Drop::Bibliography => bibliography_items(s),
             Drop::Zotero => zotero_items(s),
+            Drop::Marks => mark_items(s, cx),
             Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::Table
             | Drop::SelectCells

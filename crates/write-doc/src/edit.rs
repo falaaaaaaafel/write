@@ -622,11 +622,12 @@ impl Editor<'_> {
     }
 
     /// Puts text in the place of other text in one paragraph. Links around it and what stands between
-    /// its letters, such as a note or a picture, stay. Returns the position after the new text.
+    /// its letters, such as a note or a picture, stay, and so does what a tracked change took out. Returns the
+    /// position after the new text.
     pub fn replace_text(&mut self, from: Pos, to: usize, new: &str, props: Option<&Props>) -> Result<Pos> {
         let p = self.para(from.para)?;
         let mut parts: Vec<Range<usize>> = Vec::new();
-        for (at, r) in p.spans().filter(|(_, r)| r.obj.is_none()) {
+        for (at, r) in p.standing() {
             let part = at.max(from.at)..(at + r.len).min(to);
             match parts.last_mut() {
                 _ if part.is_empty() => {}

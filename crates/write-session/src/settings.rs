@@ -40,6 +40,21 @@ impl AutoCaption {
     }
 }
 
+/// How Write looks for mistakes in the text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checking {
+    /// They get a mark while the text is written.
+    pub marks: bool,
+    /// Text that is plainly in another language than it says is read in that one.
+    pub guess: bool,
+}
+
+impl Default for Checking {
+    fn default() -> Self {
+        Checking { marks: true, guess: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     /// Spaces, tabs, breaks and hidden text show.
@@ -58,6 +73,7 @@ pub struct Settings {
     pub table_caption: Option<AutoCaption>,
     /// The labels that captions got, with what they were for. The last one comes first.
     pub labels: Vec<(Captioned, String)>,
+    pub checking: Checking,
 }
 
 const THINGS: [(&str, Captioned); 3] =
@@ -94,6 +110,8 @@ impl Settings {
                 ("size", v) => s.size = v.parse().ok(),
                 ("picture-caption", v) => s.picture_caption = AutoCaption::read(v),
                 ("table-caption", v) => s.table_caption = AutoCaption::read(v),
+                ("mark-mistakes", v) => s.checking.marks = v != "off",
+                ("guess-language", v) => s.checking.guess = v != "off",
                 ("label", v) => s.labels.extend(v.split_once(' ').and_then(|(what, label)| {
                     let what = THINGS.iter().find(|t| t.0 == what)?.1;
                     (!label.trim().is_empty()).then(|| (what, label.into()))
@@ -122,6 +140,8 @@ impl Settings {
             ("size", &size),
             ("picture-caption", &caption(&self.picture_caption)),
             ("table-caption", &caption(&self.table_caption)),
+            ("mark-mistakes", on(self.checking.marks)),
+            ("guess-language", on(self.checking.guess)),
         ];
         let mut text: String = lines.map(|(name, value)| format!("{name} {value}\n")).concat();
         for (what, label) in &self.labels {
@@ -154,6 +174,7 @@ mod tests {
             picture_caption: Some(AutoCaption { label: "Map of the coast".into(), above: false }),
             table_caption: Some(AutoCaption { label: "Tabel".into(), above: true }),
             labels: vec![(Captioned::Table, "Tabel".into()), (Captioned::Picture, "Map of the coast".into())],
+            checking: Checking { marks: false, guess: false },
         };
         other.keep(Some(dir.path()));
         assert_eq!(Settings::load(Some(dir.path())), other);

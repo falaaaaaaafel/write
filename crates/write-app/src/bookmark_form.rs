@@ -4,7 +4,7 @@ use crate::{
     desk::Desk,
     dialog::{Deed, Form},
     field::{Field, Typed},
-    kit::{button, card, framed, line, radio, segments, switch_line},
+    kit::{button, button_if, card, framed, line, radio, segments, switch_line},
     rows::{Chose, Row, Rows},
     size::px,
     theme::theme,
@@ -138,10 +138,9 @@ impl Render for BookmarkForm {
         let buttons = (!self.names.is_empty()).then(|| {
             let go = button("Go To", false);
             let delete = button("Delete", false).text_color(t.danger);
-            let go = if some { go.on_click(cx.listener(|f, _, _, cx| f.go(cx))) } else { go };
-            let delete = if some { delete.on_click(cx.listener(|f, _, _, cx| f.delete(cx))) } else { delete };
-            let both = [go, delete].map(|b| b.when(!some, |b| b.opacity(0.45)));
-            div().flex().gap(px(8.0)).children(both)
+            let go = button_if(some, go, cx.listener(|f, _, _, cx| f.go(cx)));
+            let delete = button_if(some, delete, cx.listener(|f, _, _, cx| f.delete(cx)));
+            div().flex().gap(px(8.0)).child(go).child(delete)
         });
         div()
             .flex()

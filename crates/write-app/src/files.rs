@@ -2,12 +2,12 @@
 use crate::{
     act::{Act, After, Named},
     assets::{font_folder, font_problem},
-    choices::settings,
     desk::Desk,
     finder::Finder,
     nav::Nav,
     popup::{Question, Weight},
     rulers::Rulers,
+    spelling_panel::SpellingPanel,
     window::{Shell, open_window},
 };
 use gpui::{App, AppContext, Context, Focusable, Global, PathPromptOptions, Task, Window};
@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use write_doc::{Paper, Snapshot};
+use write_doc::{Paper, Snapshot, language_for};
 use write_layout::fonts::Fonts;
 use write_session::{Error, Lost, Safety, Saved, Session, guarded, session_name};
 
@@ -56,13 +56,20 @@ pub fn state_folder(cx: &App) -> Option<PathBuf> {
     base.map(|b| b.join("write-app"))
 }
 
-pub(crate) fn paper(cx: &App) -> Paper {
+/// What the computer says about where it is used, for `what` or else for everything.
+fn locale(what: &str, cx: &App) -> Option<String> {
     // What is tested does not depend on where that is done.
-    if cx.has_global::<State>() {
-        return Paper::A4;
-    }
-    let locale = ["LC_ALL", "LC_PAPER", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
-    Paper::for_locale(&locale.unwrap_or_default())
+    let names = if cx.has_global::<State>() { &[][..] } else { &["LC_ALL", what, "LANG"] };
+    names.iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()))
+}
+
+pub(crate) fn paper(cx: &App) -> Paper {
+    locale("LC_PAPER", cx).map_or(Paper::A4, |l| Paper::for_locale(&l))
+}
+
+/// The language that new documents are in.
+fn language(cx: &App) -> String {
+    language_for(&locale("LC_MESSAGES", cx).unwrap_or_default())
 }
 
 /// The folder that a window for choosing a new file starts in.
@@ -161,10 +168,10 @@ impl Shell {
             cx.set_global(Left(left));
         }
         self.opening = file.as_deref().map(|f| session_name(f).into());
-        let paper = paper(cx);
+        let (paper, language) = (paper(cx), language(cx));
         self.load(window, cx, None, move |fonts| match file {
             Some(f) => Session::open(&f, fonts),
-            None => guarded("Untitled", || Ok(Session::blank(paper, fonts))),
+            None => guarded("Untitled", || Ok(Session::blank(paper, &language, fonts))),
         });
     }
 
@@ -212,11 +219,12 @@ impl Shell {
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
                 desk.update(cx, |d, cx| {
                     d.show_structure(self.show_structure, cx);
-                    d.show_signs(settings(cx).signs, cx);
+                    d.heed(cx);
                 });
                 let nav = cx.new(|cx| Nav::new(desk.clone(), cx));
                 self.home.offer_fonts(&desk, cx);
                 self.finder = Some(cx.new(|cx| Finder::new(desk.clone(), w, cx)));
+                self.spelling = Some(cx.new(|cx| SpellingPanel::new(desk.clone(), w, cx)));
                 w.focus(&desk.focus_handle(cx), cx);
                 self.watch =
                     vec![cx.observe(&desk, |me, _, cx| me.on_change(cx)), cx.subscribe_in(&desk, w, Self::on_desk)];

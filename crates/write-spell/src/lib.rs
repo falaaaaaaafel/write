@@ -12,11 +12,8 @@ mod text;
 use dictionary::Dictionary;
 pub use fit::{Fit, Speaks};
 use std::{
-    collections::HashMap,
-    sync::{
-        LazyLock, PoisonError, RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    collections::{HashMap, HashSet},
+    sync::{LazyLock, PoisonError, RwLock},
 };
 pub use text::{Word, words};
 
@@ -47,12 +44,10 @@ impl Language {
         }
     }
 
-    pub fn tag(self) -> &'static str {
-        match self {
-            Language::Indonesian => "id-ID",
-            Language::American => "en-US",
-            Language::British => "en-GB",
-        }
+    /// Whether a language without a dictionary is so close to one that has it that they cannot be told apart by their
+    /// words: Malay and Scots.
+    pub fn is_near(tag: &str) -> bool {
+        matches!(&*tag.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase(), "ms" | "sco")
     }
 
     /// The one that foreign words are most often in.
@@ -90,12 +85,18 @@ const MOST: usize = 5;
 /// How many answers are kept before it begins anew.
 const KEPT: usize = 200_000;
 
+/// The words that someone added.
+#[derive(Default)]
+struct Own {
+    words: HashSet<String>,
+    /// Each that was added or taken out, in turn.
+    changes: Vec<String>,
+}
+
 /// Knows words: those in the dictionaries, and those that someone added.
 #[derive(Default)]
 pub struct Speller {
-    own: RwLock<Vec<String>>,
-    /// How often that changed.
-    version: AtomicU64,
+    own: RwLock<Own>,
     /// What the dictionaries said before.
     seen: RwLock<HashMap<(Language, Box<str>), bool>>,
 }
@@ -120,11 +121,11 @@ impl Speller {
         known
     }
 
-    /// Words that are wrong, or the parts of them that are, where hyphens hold them together. With `quotes`, some
-    /// words in a row that are all in another language are right.
-    pub fn check(&self, language: Language, words: &[Word], quotes: bool) -> Vec<Mistake> {
+    /// Words that are wrong, or the parts of them that are, where hyphens hold them together. With `foreign`, words
+    /// of another language are right where they are plainly meant to be that.
+    pub fn check(&self, language: Language, words: &[Word], foreign: bool) -> Vec<Mistake> {
         let known: Vec<bool> = words.iter().map(|w| self.knows(language, &w.text)).collect();
-        let foreign = self.foreign(language, words, &known, quotes);
+        let foreign = if foreign { self.foreign(language, words, &known) } else { vec![false; words.len()] };
         let mut out = Vec::new();
         for (n, w) in words.iter().enumerate() {
             if w.again && !TWICE.contains(&w.text.as_str()) && !w.text.starts_with(char::is_uppercase) {
@@ -137,7 +138,7 @@ impl Speller {
     }
 
     /// Which words are in another language and show it: a name, a word set apart, or one in a quotation.
-    fn foreign(&self, language: Language, words: &[Word], known: &[bool], quotes: bool) -> Vec<bool> {
+    fn foreign(&self, language: Language, words: &[Word], known: &[bool]) -> Vec<bool> {
         let other = language.other();
         let mut out = vec![false; words.len()];
         let theirs = |n: usize| self.knows(other, &words[n].text);
@@ -148,7 +149,7 @@ impl Speller {
                 continue;
             }
             let end = (n..words.len()).find(|i| !theirs(*i) || *i > n && words[*i].first).unwrap_or(words.len());
-            let quoted = quotes && end - n >= QUOTED && known[n..end].iter().filter(|k| !**k).count() * 2 >= end - n;
+            let quoted = end - n >= QUOTED && known[n..end].iter().filter(|k| !**k).count() * 2 >= end - n;
             for i in n..end {
                 let w = &words[i];
                 let long = w.text.chars().count() > 2;
@@ -197,34 +198,42 @@ impl Speller {
     /// Adds a word to those that are right in every language.
     pub fn learn(&self, word: &str) {
         let mut own = self.own.write().unwrap_or_else(PoisonError::into_inner);
-        let key = |w: &str| (w.to_lowercase(), w.to_string());
-        if let Err(at) = own.binary_search_by_key(&key(word), |w| key(w)) {
-            own.insert(at, word.into());
-            self.version.fetch_add(1, Ordering::Release);
+        if own.words.insert(word.into()) {
+            own.changes.push(word.into());
         }
     }
 
     pub fn forget(&self, word: &str) {
-        self.own.write().unwrap_or_else(PoisonError::into_inner).retain(|w| w != word);
-        self.version.fetch_add(1, Ordering::Release);
+        let mut own = self.own.write().unwrap_or_else(PoisonError::into_inner);
+        if own.words.remove(word) {
+            own.changes.push(word.into());
+        }
     }
 
-    /// Another number whenever the words that were added are not the same any more, and so what is right.
-    pub fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
+    /// How often words were added or taken out so far, for [`Self::changed_since`].
+    pub fn version(&self) -> usize {
+        self.own.read().unwrap_or_else(PoisonError::into_inner).changes.len()
+    }
+
+    /// The words that were added or taken out since then.
+    pub fn changed_since(&self, version: usize) -> Vec<String> {
+        self.own.read().unwrap_or_else(PoisonError::into_inner).changes[version..].to_vec()
     }
 
     /// The words that were added, in order.
     pub fn own_words(&self) -> Vec<String> {
-        self.own.read().unwrap_or_else(PoisonError::into_inner).clone()
+        let own = self.own.read().unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<String> = own.words.iter().cloned().collect();
+        all.sort_by_cached_key(|w| (w.to_lowercase(), w.clone()));
+        all
     }
 
     fn is_own(&self, word: &str) -> bool {
-        let own = self.own.read().unwrap_or_else(PoisonError::into_inner);
+        let own = &self.own.read().unwrap_or_else(PoisonError::into_inner).words;
         if own.is_empty() {
             return false;
         }
-        let has = |w: &str| own.iter().any(|o| o == w || *o == small(w));
+        let has = |w: &str| own.contains(w) || own.contains(&small(w));
         let ends = ["'s", "nya", "ku", "mu", "lah", "kah"];
         has(word) || ends.iter().filter_map(|e| word.strip_suffix(e)).any(|w| w.chars().count() > 2 && has(w))
     }

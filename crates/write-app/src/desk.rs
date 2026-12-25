@@ -1,6 +1,6 @@
 //! The desk: pages lying below each other, which can be scrolled, zoomed and written on.
 use crate::{
-    act::{Act, Work},
+    act::{Act, Mend, Work},
     amount::Measure,
     choices::settings,
     clipboard::{self, Taken},
@@ -15,6 +15,7 @@ use crate::{
     pictures::Pictures,
     reader::Telling,
     size::{self, ratio},
+    spelling::proofreading,
     spread::{LEAST, MOST, Spread, Zoom, foot},
     structure::{self, Room},
     theme::{deep, on_page, paper, theme},
@@ -38,10 +39,13 @@ use std::{
 use write_doc::{
     Contents, Keep, Like, ParaChange, Pos,
     format::{Align, LineStyle},
-    model::IdMap,
+    model::{IdMap, NodeId},
 };
 use write_layout::{Caret, Layout, Rect};
-use write_session::{BadPicture, Error, Hold, Marked, Motion, NewPicture, Query, Session, TableSpot, Unit};
+use write_session::{
+    BadPicture, Checking, Error, Hold, Marked, Mistake, Motion, NewPicture, Proof, Query, Session, TableSpot, Unit,
+    guarded,
+};
 
 /// How close to the edge of the desk the caret may come.
 const EDGE: (f32, f32) = (36.0, 28.0);
@@ -178,6 +182,10 @@ pub struct Desk {
     /// Whether signs tell what the pages are made of.
     structure: bool,
     signs: bool,
+    /// How mistakes are looked for.
+    checking: Option<Checking>,
+    /// Reads the whole document while the window goes on.
+    reading: Option<Task<()>>,
     /// Where the window system was last told that the caret is.
     told: Option<Bounds<Pixels>>,
     /// What screen readers know of the pages.
@@ -263,6 +271,8 @@ impl Desk {
             found: None,
             structure: false,
             signs: false,
+            checking: None,
+            reading: None,
             told: None,
             telling: Rc::default(),
             _watch: watch,
@@ -364,6 +374,92 @@ impl Desk {
 
     pub fn shows_signs(&self) -> bool {
         self.signs
+    }
+
+    /// Does what the user chose for all documents.
+    pub(crate) fn heed(&mut self, cx: &mut Context<Self>) {
+        let now = settings(cx);
+        self.show_signs(now.signs, cx);
+        if self.checking != Some(now.checking) {
+            // Only another way to read makes it worth it to read all of it again.
+            if self.checking.is_none_or(|c| c.guess != now.checking.guess) {
+                let by = proofreading(cx);
+                self.session.borrow_mut().proofread(Some(by));
+                self.reading = None;
+            }
+            self.checking = Some(now.checking);
+            self.read_soon(cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether mistakes in this document get a mark.
+    fn shows_mistakes(&self) -> bool {
+        self.checking.is_some_and(|c| c.marks) && !self.session.borrow().hides_mistakes()
+    }
+
+    /// Reads the document while the window goes on, if that was not done yet.
+    fn read_soon(&mut self, cx: &mut Context<Self>) {
+        if self.reading.is_some() || !self.shows_mistakes() {
+            return;
+        }
+        let Some(work) = self.session.borrow().proof_work() else { return };
+        let name = self.session.borrow().name();
+        let read = cx.background_spawn(async move { guarded(&name, || Ok(work.run())) });
+        self.reading = Some(cx.spawn(async move |me, cx| {
+            let proof = read.await;
+            let _ = me.update(cx, |d, cx| {
+                d.reading = None;
+                // It may have been read in the meantime, for somebody who could not wait.
+                if !d.session.borrow().is_proofread() {
+                    d.take_proof(proof, cx);
+                }
+            });
+        }));
+    }
+
+    /// The same, for somebody who waits for it.
+    pub(crate) fn read_now(&mut self, cx: &mut Context<Self>) {
+        let Some(work) = self.session.borrow().proof_work() else { return };
+        let name = self.session.borrow().name();
+        self.take_proof(guarded(&name, || Ok(work.run())), cx);
+    }
+
+    fn take_proof(&mut self, proof: Result<Proof, Error>, cx: &mut Context<Self>) {
+        let mut s = self.session.borrow_mut();
+        match proof {
+            Ok(proof) => s.take_proof(proof),
+            Err(_) => {
+                s.proofread(None);
+                cx.emit(Event::Problem("The spelling of this document could not be checked.".into()));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The characters of a paragraph that are marked as mistakes.
+    pub fn marks(&self, para: NodeId) -> Vec<Range<usize>> {
+        self.marks_in(&self.session.borrow(), para)
+    }
+
+    fn marks_in(&self, s: &Session, para: NodeId) -> Vec<Range<usize>> {
+        let some = self.checking.is_some_and(|c| c.marks) && s.is_proofread();
+        if some { s.mistakes_in(para) } else { vec![] }
+    }
+
+    /// Does something about a mistake.
+    pub(crate) fn mend(&mut self, m: &Mistake, how: &Mend, cx: &mut Context<Self>) {
+        match how {
+            Mend::With(word) => drop(self.edit(cx, |s| s.correct(m, word))),
+            Mend::Everywhere(word) => drop(self.edit(cx, |s| s.correct_all(m, word))),
+            Mend::Remove => drop(self.edit(cx, |s| s.remove_mistake(m))),
+            Mend::IgnoreOnce => self.show(false, cx, |s| s.ignore_mistake(m)),
+            Mend::IgnoreAll => self.show(false, cx, |s| s.ignore_mistakes(&m.word)),
+            Mend::Learn => {
+                self.change_words(std::slice::from_ref(&m.word), &[], cx);
+                cx.notify();
+            }
+        }
     }
 
     /// The next step up or down.
@@ -544,6 +640,7 @@ impl Desk {
         self.column = None;
         self.stir(cx);
         self.settle_soon(cx);
+        self.read_soon(cx);
         cx.notify();
         out
     }
@@ -600,7 +697,7 @@ impl Desk {
     }
 
     /// The same, but what is seen stays in its place.
-    fn tell(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> Result<(), Error>) {
+    pub(crate) fn tell(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Session) -> Result<(), Error>) {
         if let Err(e) = self.show(false, cx, f) {
             cx.emit(Event::Problem(e.to_string().into()));
         }
@@ -886,6 +983,14 @@ impl Desk {
                 Some(Taken::Picture(_)) => cx.emit(Event::Problem("There is no text on the clipboard.".into())),
                 None => cx.emit(Event::Problem("There is nothing on the clipboard that Write can paste.".into())),
             },
+            Act::Mend(how) => {
+                let here = self.session.borrow().mistake_chosen();
+                here.iter().for_each(|m| self.mend(m, how, cx));
+            }
+            Act::NextMistake => {
+                self.go_far(cx, |s| s.next_mistake(false));
+                return self.run(&Act::Menu, cx);
+            }
             Act::Menu => {
                 let at = if self.session.borrow().picture().is_some() {
                     let middle = self.focus_at().map(|(_, r)| r.middle());
@@ -1421,6 +1526,10 @@ impl Desk {
         let found = self.found.as_ref().map_or(&none, |f| &f.1);
         let session = self.session.borrow();
         let layout: &Arc<Layout> = session.layout();
+        // Each line of a paragraph asks for them.
+        let known: RefCell<IdMap<Rc<[Range<usize>]>>> = RefCell::default();
+        let marks: &dyn Fn(NodeId) -> Rc<[Range<usize>]> =
+            &|para| known.borrow_mut().entry(para).or_insert_with(|| self.marks_in(&session, para).into()).clone();
         let mut painter = self.painter.borrow_mut();
         let (nothing, margin, picture) = (Marked::default(), session.margin(), session.picture());
         // A picture has a frame instead.
@@ -1445,7 +1554,8 @@ impl Desk {
             // The same header is on other pages too, but only this one has the selection.
             let selected = if margin.is_none_or(|m| m.page == n) { &selected } else { &nothing };
             let scale = self.spread.factor();
-            let v = View { layout, page: n, origin, scale, clip, selected, found, margins: None, signs: self.signs };
+            let (signs, marks) = (self.signs, Some(marks));
+            let v = View { layout, page: n, origin, scale, clip, selected, found, margins: None, signs, marks };
             let parts = self.structure.then(|| layout.structure(n));
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |w| {
                 parts.iter().for_each(|s| structure::shades(&v, s, w));
@@ -1492,6 +1602,7 @@ impl Desk {
                     found,
                     margins: None,
                     signs: false,
+                    marks: None,
                 }
             };
             if let Some(o) = &outcome {

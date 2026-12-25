@@ -559,7 +559,7 @@ impl Menu {
             .key_context("List")
             .occlude()
             .min_w(px(220.0))
-            .max_h((w.viewport_size().height - px(40.0)).min(px(600.0)))
+            .max_h((w.viewport_size().height - px(40.0)).min(px(720.0)))
             .p(px(7.0))
             .flex()
             .flex_col()

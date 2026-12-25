@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{
     App, Bounds, ContentMask, Corners, FontId, FontStyle, FontWeight, GlyphId, Hsla, Path, PathBuilder, Pixels, Point,
-    RenderImage, SharedString, TextRun, Window, fill, font, point, px, size,
+    RenderImage, SharedString, TextRun, UnderlineStyle, Window, fill, font, point, px, size,
 };
 use image::Frame;
 use skrifa::{
@@ -19,7 +19,7 @@ use skrifa::{
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use write_doc::{
     format::{Border, LineStyle, Rgb},
-    model::IdMap,
+    model::{IdMap, NodeId},
 };
 use write_layout::{
     Area, CellAt, Layout, Placed, What,
@@ -50,6 +50,8 @@ pub struct View<'a> {
     pub margins: Option<bool>,
     /// Shows what is in the text without being seen, such as spaces.
     pub signs: bool,
+    /// The characters of a paragraph that are marked as mistakes.
+    pub marks: Option<&'a dyn Fn(NodeId) -> Rc<[Range<usize>]>>,
 }
 
 impl View<'_> {
@@ -381,6 +383,9 @@ impl Canvas for Screen<'_, '_> {
                 self.w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(ground)));
             }
         }
+        if let Some(marks) = v.marks.map(|marks| marks(para.para.id)).filter(|m| !m.is_empty()) {
+            self.mistakes(&marks, para, n, (x, y));
+        }
         if v.signs {
             signs::show(v, para, n, (x, y), ground, self.w, self.cx);
         }
@@ -388,6 +393,24 @@ impl Canvas for Screen<'_, '_> {
 }
 
 impl Screen<'_, '_> {
+    /// A red wave below words with a mistake.
+    fn mistakes(&mut self, marks: &[Range<usize>], para: &ParaBox, n: usize, (x, y): (f32, f32)) {
+        let (v, l) = (self.v, &para.lines[n]);
+        let wide = v.len(0.85).max(hair(self.w)).min(px(2.5));
+        // Letters this small are not read, and the waves would only be a grey haze.
+        if l.height * v.scale < 5.0 {
+            return;
+        }
+        let style = UnderlineStyle { thickness: wide, color: Some(on_page().danger), wavy: true };
+        // The wave is three times as high as it is thick, and it stays within its line.
+        let room = y + l.height - 2.2;
+        for r in marks {
+            for (a, z) in para.spans(n, &(r.start as u32..r.end as u32)) {
+                self.w.paint_underline(v.at(x + a, (y + l.base + 1.4).min(room)), v.len(z - a), &style);
+            }
+        }
+    }
+
     /// Draws what fills an outline and is more than a colour. It tells whether that can be drawn.
     fn cut(&mut self, r: Rect, what: Ink, outline: &Outline, turn: f32) -> bool {
         let v = self.v;

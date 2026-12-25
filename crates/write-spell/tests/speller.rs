@@ -193,7 +193,7 @@ fn a_few_words_can_be_in_another_language() {
 #[test]
 fn a_text_shows_what_language_it_is_in() {
     let s = Speller::default();
-    let of = |tagged, text: &str| s.fit(&words(text)).language(tagged);
+    let of = |tagged, text: &str| s.fit(&words(text)).language(Some(tagged));
     let indonesian = "Penelitian ini bertujuan untuk mengetahui pengaruh metode belajar terhadap hasil belajar siswa.";
     let english = "The purpose of this study is to find out how the way of teaching changes what they learn.";
     let french =
@@ -211,7 +211,35 @@ fn a_text_shows_what_language_it_is_in() {
     assert_eq!(of(American, bad), Speaks::This(Indonesian));
     // What is known of parts can be put together.
     let parts = ["Bab satu", "Latar belakang masalah", "Rumusan masalah"].map(|t| s.fit(&words(t)));
-    assert_eq!(parts[0].language(American), Speaks::TooLittle);
+    assert_eq!(parts[0].language(Some(American)), Speaks::TooLittle);
     let whole = parts.into_iter().fold(Fit::default(), |a, b| a + b);
-    assert_eq!(whole.language(American), Speaks::This(Indonesian));
+    assert_eq!(whole.language(Some(American)), Speaks::This(Indonesian));
+}
+
+/// Text in a language without a dictionary is often not in that at all.
+#[test]
+fn text_that_says_something_unknown_is_taken_for_what_it_plainly_is() {
+    let s = Speller::default();
+    let of = |text: &str| s.fit(&words(text)).language(None);
+    use Language::*;
+    assert_eq!(of("Rumah ini besar dan halamannya luas sekali."), Speaks::This(Indonesian));
+    assert_eq!(of("The house is large and has a wide yard."), Speaks::This(American));
+    assert_eq!(of("Das Haus ist groß und hat einen weiten Hof."), Speaks::Another);
+    assert_eq!(of("Het huis is groot en heeft een ruime tuin."), Speaks::Another);
+    assert_eq!(of("The house"), Speaks::TooLittle);
+    assert!(Language::is_near("ms-MY") && !Language::is_near("de-DE"));
+}
+
+/// The fewer letters there are, the more a word is one in another language by chance.
+#[test]
+fn a_heading_is_in_the_usual_language_unless_it_is_plainly_not() {
+    let s = Speller::default();
+    let of = |usual, text: &str| s.fit(&words(text)).leaning(usual);
+    use Language::*;
+    assert_eq!(of(British, "Kata pengantar"), Indonesian);
+    assert_eq!(of(Indonesian, "Introduction"), American);
+    assert_eq!(
+        [of(British, "teh"), of(American, "teh cat"), of(Indonesian, "form ini")],
+        [British, American, Indonesian]
+    );
 }

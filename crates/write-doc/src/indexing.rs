@@ -9,7 +9,7 @@ use crate::{
     format::{Formats, leader_name},
     fresh::Moved,
     index::{IndexLine, IndexPlan},
-    model::{Block, NodeId, Para},
+    model::{Block, NodeId, Para, Props},
     page,
     refs::Refs,
     rich::Rich,
@@ -65,6 +65,8 @@ struct Row {
     /// The level that its style is for.
     level: Option<usize>,
     text: Rich,
+    /// What of [`TOLD`] all its letters have from their style, so that nothing tells them apart by it.
+    usual: u8,
 }
 
 /// What of the look of letters makes a row another one.
@@ -105,13 +107,18 @@ impl Row {
             text.push(c, &p.run_at(at).map(|r| own(&r.props)).unwrap_or_default());
         }
         let level = kind.level(formats, p);
-        (!text.text().trim().is_empty()).then_some(Row { para: p.id, level, text })
+        let style = formats.run(&formats.style_of(&p.props), None, &Props::default());
+        let usual = u8::from(style.bold) | u8::from(style.italic) << 1;
+        (!text.text().trim().is_empty()).then_some(Row { para: p.id, level, text, usual })
     }
 
     fn says(&self, line: &IndexLine) -> bool {
         let (own, wanted) = (told(&self.text, 0), told(&line.text, line.named));
         // What a writer made of a name by hand stays. How a page looks says something.
-        let alike = |(a, b): (&Told, &Told)| a.0 == b.0 && (a.1 == b.1 || b.2 && a.1 & b.1 == b.1);
+        let alike = |(a, b): (&Told, &Told)| {
+            let looks = b.1 & !self.usual;
+            a.0 == b.0 && (a.1 == looks || b.2 && a.1 & looks == looks)
+        };
         self.level.is_none_or(|l| l == line.level.min(9))
             && own.len() == wanted.len()
             && own.iter().zip(&wanted).all(alike)

@@ -73,7 +73,7 @@ fn large_tables() {
     use write_doc::{Edge, Line, Paper, format::LineStyle, table::TableChange};
     use write_session::Unit;
     for (rows, columns) in [(999, 8), (999, 63)] {
-        let mut s = Session::blank(Paper::A4, fonts());
+        let mut s = Session::blank(Paper::A4, "en-US", fonts());
         let mut time = |name: &str, f: &mut dyn FnMut(&mut Session)| {
             let start = Instant::now();
             f(&mut s);

@@ -117,6 +117,29 @@ pub enum Drop {
     ConvertNotes,
     Bibliography,
     Zotero,
+    Marks,
+}
+
+/// Where mistakes get a mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marks {
+    AsYouType,
+    NotHere,
+    Never,
+}
+
+/// What is done about a mistake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mend {
+    /// Puts this in its place, or wherever the word is wrong.
+    With(SharedString),
+    Everywhere(SharedString),
+    /// Takes out a word that is there twice.
+    Remove,
+    IgnoreOnce,
+    IgnoreAll,
+    /// Adds the word to the dictionary of the user.
+    Learn,
 }
 
 impl Drop {
@@ -159,6 +182,7 @@ impl Drop {
             Drop::ConvertNotes => "Convert Notes",
             Drop::Bibliography => "Bibliography",
             Drop::Zotero => "Zotero",
+            Drop::Marks => "Mark Mistakes",
         }
     }
 }
@@ -437,6 +461,18 @@ pub enum Act {
     ReplaceAll,
     CloseFind,
 
+    /// The panel that leads through the mistakes.
+    Spelling,
+    CloseSpelling,
+    /// Goes to the next mistake and shows what can be done about it.
+    NextMistake,
+    /// Does something about the mistake at the caret.
+    Mend(Mend),
+    MarkMistakes(Marks),
+    /// Dialogs for the language that text is in and for the words that the user added.
+    Language,
+    Dictionary,
+
     /// The menu at the caret.
     Menu,
     /// Opens a list of the ribbon, or closes it.
@@ -607,6 +643,8 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("alt-shift-x", MarkEntry(None), None),
         ("alt-shift-i", MarkCitation(None), None),
         ("f9", UpdateFields, None),
+        ("f7", Spelling, None),
+        ("alt-f7", NextMistake, None),
     ];
     let moves = [
         ("left", "shift-left", Left),

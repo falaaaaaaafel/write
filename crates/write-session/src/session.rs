@@ -163,7 +163,7 @@ pub struct Session {
     /// What looks for mistakes, what it found, and the words that it is to pass over.
     pub(crate) proofreading: Option<crate::spelling::Proofreading>,
     pub(crate) proof: RefCell<crate::spelling::Proof>,
-    pub(crate) ignored: std::collections::HashSet<String>,
+    pub(crate) ignored: crate::spelling::Ignored,
 
     pub(crate) selection: Selection,
     /// The page where the caret is. A header shows on many, and is written in on one of them.
@@ -236,9 +236,9 @@ impl Session {
         })
     }
 
-    /// An empty document.
-    pub fn blank(paper: Paper, fonts: Fonts) -> Session {
-        Self::start(Document::new(paper), fonts, None)
+    /// An empty document in the language of a tag such as `id-ID`.
+    pub fn blank(paper: Paper, language: &str, fonts: Fonts) -> Session {
+        Self::start(Document::new_in(paper, language), fonts, None)
     }
 
     /// A copy that was left behind when Write stopped all of a sudden. It has no file of its own yet.

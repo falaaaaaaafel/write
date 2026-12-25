@@ -42,6 +42,8 @@ icons! {
     "quotes" "quotes-fill" "books" "books-fill" "plugs-connected" "plugs-connected-fill" "book" "book-open" "newspaper"
     "graduation-cap" "scales" "scales-fill" "file-text" "chats-circle"
     "tag" "tag-fill" "text-columns" "text-columns-fill" "gavel" "gavel-fill" "file-magnifying-glass"
+    "text-a-underline-fill" "wave-sine" "wave-sine-fill" "translate" "translate-fill" "book-bookmark" "book-bookmark-fill" "eye-slash"
+    "skip-forward"
 }
 
 /// Whether there is an icon with this name.
