@@ -1,8 +1,10 @@
 //! Citing sources, the list of them, and the style that both are written in.
 use crate::{Error, Session};
 use serde_json::{Map, Value};
-use write_cite::{About, Cite, Item, Shelf, Way, doi_in, read_file};
-use write_doc::{CiteStyle, InText, Listed, Moved, NoteKind, Selection, Source, field::Field, model::Props};
+use write_cite::{About, Cite, Item, Run, Shelf, Way, doi_in, read_file};
+use write_doc::{
+    CiteStyle, InText, Listed, Moved, NoteKind, Selection, Source, StyleSample, field::Field, model::Props,
+};
 
 /// What came of the sources in a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,6 +49,32 @@ impl Work {
     }
 }
 
+/// Works that many know, to show how a style writes.
+fn samples() -> Vec<Map<String, Value>> {
+    let all = serde_json::json!([
+        {
+            "type": "article-journal", "title": "Molecular structure of nucleic acids",
+            "author": [{ "family": "Watson", "given": "James D." }, { "family": "Crick", "given": "Francis H. C." }],
+            "container-title": "Nature", "volume": "171", "issue": "4356", "page": "737-738",
+            "issued": { "date-parts": [[1953, 4, 25]] }, "language": "en"
+        },
+        {
+            "type": "book", "title": "On the origin of species", "publisher": "John Murray",
+            "publisher-place": "London", "author": [{ "family": "Darwin", "given": "Charles" }],
+            "issued": { "date-parts": [[1859]] }, "language": "en"
+        },
+        {
+            "type": "chapter", "title": "The library of Babel", "container-title": "Ficciones", "page": "51-58",
+            "publisher": "Grove Press", "publisher-place": "New York",
+            "author": [{ "family": "Borges", "given": "Jorge Luis" }],
+            "editor": [{ "family": "Kerrigan", "given": "Anthony" }],
+            "issued": { "date-parts": [[1962]] }, "language": "en"
+        }
+    ]);
+    let all = all.as_array().into_iter().flatten().filter_map(Value::as_object);
+    all.cloned().collect()
+}
+
 /// The style that citations have as long as nobody chose one.
 const USUAL: &str = "http://www.zotero.org/styles/apa";
 
@@ -85,8 +113,39 @@ impl Session {
         style
     }
 
+    /// The name of the style if it is one that Write does not have. Its citations can only be read then.
+    pub fn unknown_cite_style(&self) -> Option<String> {
+        let style = self.cite_style().filter(|_| !self.snapshot().knows_cite_style())?;
+        let name = style.id.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        Some(name.to_string())
+    }
+
+    /// What a citation of these sources would say, at the caret or in the place of the one that is there.
+    pub fn preview_citation(&mut self, cites: &[Cite]) -> Vec<Run> {
+        let at = self.citation_field().map_or_else(|| self.note_place(), |f| f.range.start);
+        let style = self.cite_style_or_usual();
+        self.doc.preview_citation(&style, at, cites).unwrap_or_default()
+    }
+
+    /// What the list of sources would say about one.
+    pub fn preview_source(&mut self, data: &Map<String, Value>) -> Vec<Run> {
+        let style = self.cite_style_or_usual();
+        self.doc.preview_entry(&style, data).unwrap_or_default()
+    }
+
+    /// What a style makes of some sources of the document, or of others while there are none. `own` is the text of a
+    /// style from a file.
+    pub fn try_cite_style(&self, style: &CiteStyle, own: Option<&str>) -> Option<StyleSample> {
+        let mut sources: Vec<_> = self.sources().into_iter().take(3).map(|s| s.data).collect();
+        for sample in samples().into_iter().skip(sources.len()) {
+            sources.push(sample);
+        }
+        let kept = own.map(str::to_string).or_else(|| self.snapshot().own_cite_style(&style.id));
+        StyleSample::of(&self.with_place(style.clone()), kept.as_deref(), &sources)
+    }
+
     /// Takes a style from the text of its file into the document and writes all citations in it.
-    pub fn use_own_cite_style(&mut self, csl: &str) -> Result<About, Error> {
+    pub fn use_own_cite_style(&mut self, csl: &str, language: &str) -> Result<About, Error> {
         let mut about = None;
         self.as_one(|s| {
             s.beside_text(|e, _, _| {
@@ -94,7 +153,7 @@ impl Session {
                 Ok(None)
             })?;
             let id = about.as_ref().map(|a| a.id.clone()).unwrap_or_default();
-            s.set_cite_style(&CiteStyle { id, ..s.cite_style_or_usual() })
+            s.set_cite_style(&CiteStyle { id, language: language.into(), notes: None })
         })?;
         Ok(about.expect("it was read"))
     }
@@ -187,10 +246,15 @@ impl Session {
 
     /// Chooses the usual style if there is none.
     fn with_cite_style(&mut self) -> Result<(), Error> {
+        self.check_cite_style()?;
         match self.cite_style() {
             Some(_) => Ok(()),
             None => self.set_cite_style(&self.cite_style_or_usual()),
         }
+    }
+
+    fn check_cite_style(&self) -> Result<(), Error> {
+        self.unknown_cite_style().map_or(Ok(()), |name| Err(Error::NoStyle(name)))
     }
 
     /// The field of the citation at the caret, or of the only one in the note whose mark is there.
@@ -218,6 +282,9 @@ impl Session {
 
     /// Lets a citation cite other sources, or the same ones in another way. Without any it goes.
     pub fn change_citation(&mut self, c: &InText, cites: &[Cite]) -> Result<(), Error> {
+        if !cites.is_empty() {
+            self.check_cite_style()?;
+        }
         self.around_text(|e, _, moved| e.change_citation(c, cites, moved).map(|()| None))
     }
 

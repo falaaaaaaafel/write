@@ -48,7 +48,7 @@ mod zotero;
 pub use caption::{Caption, CaptionKind, CaptionNumbers};
 pub use change::{Capitals, CharChange, Like, ParaChange, SIZE_RANGE, SIZES};
 pub use cites::{CiteStyle, InText};
-pub use citing::Listed;
+pub use citing::{Listed, StyleSample};
 pub use clip::Clip;
 pub use contents::Stays;
 pub use document::{Document, Draft, Sheet, Snapshot};

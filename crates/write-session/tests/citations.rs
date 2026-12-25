@@ -164,9 +164,9 @@ fn another_style_is_used_at_once() {
     s.cite(&[Cite::of(&key(&s, "The Raven"))]).unwrap();
     s.set_cite_style(&style("ieee", None)).unwrap();
     assert_eq!(text(&s), "Birds [1]");
-    s.use_own_cite_style(MINE).unwrap();
+    s.use_own_cite_style(MINE, "en-US").unwrap();
     assert_eq!(text(&s), "Birds [The Raven]");
-    assert!(matches!(s.use_own_cite_style("<x/>"), Err(Error::Edit(_))));
+    assert!(matches!(s.use_own_cite_style("<x/>", "en-US"), Err(Error::Edit(_))));
     s.undo().unwrap();
     assert_eq!(text(&s), "Birds [1]");
 }
@@ -196,4 +196,34 @@ fn a_new_note_has_the_caret() {
     s.cite(&[Cite::of(&key(&s, "On Birds"))]).unwrap();
     s.insert_note(NoteKind::Foot, None).unwrap();
     assert_eq!(s.note_here().map(|n| n.kind), Some(NoteKind::Foot));
+}
+
+#[test]
+fn styles_can_be_tried_and_may_be_unknown() {
+    let said = |runs: &[write_cite::Run]| runs.iter().map(|r| r.text.as_str()).collect::<String>();
+    let mut s = open(&p("Birds fly ."));
+    let apa = s.try_cite_style(&s.cite_style_or_usual(), None).unwrap();
+    assert_eq!(said(&apa.citation), "(Darwin, 1859; Watson & Crick, 1953)");
+    assert_eq!(apa.entries.len(), 3);
+    s.import_sources(BIB.as_bytes()).unwrap();
+    let raven = key(&s, "The Raven");
+    // The own sources come before those that everybody knows.
+    let apa = s.try_cite_style(&s.cite_style_or_usual(), None).unwrap();
+    assert_eq!(said(&apa.citation), "(Lee, 1960; Poe, 1845)");
+    let mine = s.try_cite_style(&style("mine", None), Some(MINE)).unwrap();
+    assert_ne!(mine.citation, apa.citation);
+    assert_eq!(s.try_cite_style(&style("nobody-has-this", None), None), None);
+    go(&mut s, 0, 10);
+    let page = Cite { locator: Some("7".into()), ..Cite::of(&raven) };
+    assert_eq!(said(&s.preview_citation(std::slice::from_ref(&page))), "(Poe, 1845, p. 7)");
+    let data = s.sources().into_iter().find(|k| k.key == raven).unwrap().data;
+    assert_eq!(said(&s.preview_source(&data)), "Poe, E. A. (1845). The Raven. Wiley.");
+    assert_eq!((s.cite_style(), s.unknown_cite_style()), (None, None));
+    // One that Write does not have can't say what a new citation says.
+    s.set_cite_style(&style("nobody-has-this", None)).unwrap();
+    assert_eq!(s.unknown_cite_style().as_deref(), Some("nobody-has-this"));
+    assert!(matches!(s.cite(std::slice::from_ref(&page)), Err(Error::NoStyle(n)) if n == "nobody-has-this"));
+    assert!(matches!(s.insert_source_list(None), Err(Error::NoStyle(_))));
+    assert_eq!(text(&s), "Birds fly .");
+    assert!(s.preview_citation(&[page]).is_empty());
 }

@@ -144,6 +144,87 @@ const TEXTS: &[&str] = &[
     "volume-title",
 ];
 
+/// What a source can be.
+pub(crate) const KINDS: &[&str] = &[
+    "article",
+    "article-journal",
+    "article-magazine",
+    "article-newspaper",
+    "bill",
+    "book",
+    "broadcast",
+    "chapter",
+    "classic",
+    "collection",
+    "dataset",
+    "document",
+    "entry",
+    "entry-dictionary",
+    "entry-encyclopedia",
+    "event",
+    "figure",
+    "graphic",
+    "hearing",
+    "interview",
+    "legal_case",
+    "legislation",
+    "manuscript",
+    "map",
+    "motion_picture",
+    "musical_score",
+    "pamphlet",
+    "paper-conference",
+    "patent",
+    "performance",
+    "periodical",
+    "personal_communication",
+    "post",
+    "post-weblog",
+    "regulation",
+    "report",
+    "review",
+    "review-book",
+    "software",
+    "song",
+    "speech",
+    "standard",
+    "thesis",
+    "treaty",
+    "webpage",
+];
+
+/// What the services behind DOIs call it.
+const THEIR_KINDS: &[(&str, &str)] = &[
+    ("book-chapter", "chapter"),
+    ("book-part", "chapter"),
+    ("book-section", "chapter"),
+    ("book-track", "chapter"),
+    ("component", "figure"),
+    ("dissertation", "thesis"),
+    ("journal-article", "article-journal"),
+    ("peer-review", "review"),
+    ("posted-content", "article"),
+    ("proceedings-article", "paper-conference"),
+    ("reference-entry", "entry"),
+    ("report-component", "report"),
+    ("computer_program", "software"),
+];
+
+/// The kind of source that is called this somewhere.
+fn kind_of(name: &str) -> &str {
+    if KINDS.contains(&name) {
+        return name;
+    }
+    let theirs = THEIR_KINDS.iter().find(|k| k.0 == name).map(|k| k.1);
+    let whole = |of: &str| name.contains(of);
+    theirs.unwrap_or(match () {
+        _ if whole("journal") => "periodical",
+        _ if whole("report") => "report",
+        _ if whole("book") || whole("monograph") || whole("proceedings") => "book",
+        _ => "document",
+    })
+}
+
 /// Only the fields that a source can have. What services send has many more.
 pub fn tidy(all: &Map<String, Value>) -> Map<String, Value> {
     let known = |k: &str| [NAMES, DATES, NUMBERS, TEXTS].iter().any(|l| l.contains(&k));
@@ -167,6 +248,18 @@ pub fn tidy(all: &Map<String, Value>) -> Map<String, Value> {
             }
             _ => {}
         }
+        // Signs of a page of the web are only that.
+        if let Value::String(s) = v
+            && s.contains('&')
+        {
+            *s = ["&lt;<", "&gt;>", "&quot;\"", "&#39;'", "&apos;'", "&nbsp;\u{a0}", "&amp;&"]
+                .iter()
+                .filter_map(|e| e.split_once(';'))
+                .fold(s.clone(), |s, (name, sign)| s.replace(&format!("{name};"), sign));
+        }
+    }
+    if let Some(Value::String(kind)) = out.get_mut("type") {
+        *kind = kind_of(kind).to_string();
     }
     out.retain(|_, v| !v.is_null());
     out

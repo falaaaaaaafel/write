@@ -3,7 +3,7 @@ mod util;
 use serde_json::{Map, Value, json};
 use util::*;
 use write_cite::{Citation, Cite};
-use write_doc::{CiteStyle, Document, Listed, NoteKind, Pos, package::Package};
+use write_doc::{CiteStyle, Document, Listed, NoteKind, Pos, StyleSample, package::Package};
 
 const APA: &str = "http://www.zotero.org/styles/apa";
 const CHICAGO: &str = "http://www.zotero.org/styles/chicago-notes-bibliography";
@@ -613,14 +613,24 @@ fn one_can_see_beforehand_what_a_citation_says() {
     let mut d = cited_in(IEEE, &(p(&t("A")) + &p(&cite(&["Lee"], "[1]"))));
     let keys = sources(&mut d, &[("Hall", 1990)]);
     let plain = |runs: Option<Vec<write_cite::Run>>| runs.unwrap().iter().map(|r| r.text.as_str()).collect::<String>();
+    let ieee = d.snapshot().cite_style().unwrap();
     let page = Cite { locator: Some("5".into()), ..Cite::of(&keys[0]) };
     // It has the number that it would get there.
     let (first, own) = (at(&d, 0, 1), at(&d, 1, 0));
-    assert_eq!(plain(d.preview_citation(first, &[Cite::of(&address("Lee")), page.clone()])), "[1], [2, p. 5]");
-    assert_eq!(plain(d.preview_citation(first, std::slice::from_ref(&page))), "[1, p. 5]");
-    assert_eq!(plain(d.preview_citation(own, &[Cite::of(&address("Lee")), page])), "[1], [2, p. 5]");
-    restyle(&mut d, APA, None);
+    assert_eq!(plain(d.preview_citation(&ieee, first, &[Cite::of(&address("Lee")), page.clone()])), "[1], [2, p. 5]");
+    assert_eq!(plain(d.preview_citation(&ieee, first, std::slice::from_ref(&page))), "[1, p. 5]");
+    assert_eq!(plain(d.preview_citation(&ieee, own, &[Cite::of(&address("Lee")), page.clone()])), "[1], [2, p. 5]");
+    // Another style can be tried without a change.
+    let apa = CiteStyle { id: APA.into(), ..ieee.clone() };
     let data = article("Poe", 1845).as_object().unwrap().clone();
-    assert_eq!(plain(d.preview_entry(&data)), "Poe, A. (1845). About Poe. Journal.");
-    assert_eq!(open(&p("")).preview_entry(&data), None);
+    assert_eq!(plain(d.preview_entry(&apa, &data)), "Poe, A. (1845). About Poe. Journal.");
+    assert_eq!(plain(d.preview_citation(&apa, first, std::slice::from_ref(&page))), "(Hall, 1990, p. 5)");
+    let unknown = CiteStyle { id: "http://x.org/none".into(), ..ieee.clone() };
+    assert_eq!(d.preview_entry(&unknown, &data), None);
+    assert_eq!(d.snapshot().cite_style(), Some(ieee.clone()));
+    let both = [data, article("Lee", 2003).as_object().unwrap().clone()];
+    let sample = StyleSample::of(&ieee, None, &both).unwrap();
+    assert_eq!(plain(Some(sample.citation)), "[1], [2]");
+    assert_eq!(plain(sample.entries.last().cloned()), "[2]\tA. Lee, “About Lee,” Journal, 2003.");
+    assert_eq!(StyleSample::of(&unknown, None, &both), None);
 }

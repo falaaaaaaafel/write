@@ -1,4 +1,15 @@
 # What the libraries that Write is built from may be. Checked by `cargo deny check`.
+# Only what is part of Write on the systems that it is made for.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
 [advisories]
 yanked = "deny"
 

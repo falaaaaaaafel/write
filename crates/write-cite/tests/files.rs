@@ -311,3 +311,39 @@ fn a_doi_is_found_in_what_was_pasted() {
         assert_eq!(doi_in(said), None, "{said}");
     }
 }
+
+#[test]
+fn what_doi_services_send() {
+    // As from doi.org for something that Crossref knows.
+    let v = one(r#"{"indexed":{"date-parts":[[2024,1,1]],"timestamp":1},"reference-count":31,"publisher":"Springer",
+        "issue":"7653","license":[{"URL":"http://x.org"}],"DOI":"10.5555\/nature21056","type":"journal-article",
+        "created":{"date-parts":[[2017,1,24]]},"page":"115-118","source":"Crossref","is-referenced-by-count":9,
+        "title":"Cells &amp; <i>E. coli<\/i> at 5 &lt; 6","prefix":"10.5555","volume":"542",
+        "author":[{"given":"Andre","family":"Esteva","sequence":"first","affiliation":[]},
+        {"name":"The Cell Group","sequence":"additional","affiliation":[]}],"container-title":"Nature",
+        "original-title":[],"language":"en","issued":{"date-parts":[[2017,1,25]]},"references-count":31,
+        "ISSN":["0028-0836","1476-4687"],"subject":[],"published":{"date-parts":[[2017,1,25]]}}"#);
+    let want = json!({
+        "publisher": "Springer", "issue": "7653", "DOI": "10.5555/nature21056", "type": "article-journal",
+        "page": "115-118", "title": "Cells & <i>E. coli</i> at 5 < 6", "volume": "542",
+        "author": [{ "given": "Andre", "family": "Esteva" }, { "literal": "The Cell Group" }],
+        "container-title": "Nature", "language": "en", "issued": { "date-parts": [[2017, 1, 25]] },
+        "ISSN": "0028-0836",
+    });
+    let mut v = v.as_object().unwrap().clone();
+    v.shift_remove("source");
+    assert_eq!(Value::Object(v), want);
+    for (theirs, ours) in [
+        ("book-chapter", "chapter"),
+        ("proceedings-article", "paper-conference"),
+        ("monograph", "book"),
+        ("posted-content", "article"),
+        ("dissertation", "thesis"),
+        ("reference-entry", "entry"),
+        ("book-series", "book"),
+        ("something new", "document"),
+        ("motion_picture", "motion_picture"),
+    ] {
+        assert_eq!(one(&format!(r#"{{"type":"{theirs}","title":"x"}}"#))["type"], ours);
+    }
+}

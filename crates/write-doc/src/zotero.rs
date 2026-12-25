@@ -188,7 +188,7 @@ impl Snapshot {
             let start = if p.id == from.para { from.at } else { 0 };
             p.plain_in(start..if p.id == to.para { to.at } else { p.len() })
         };
-        rest.take(count).map(|p| part(p)).collect::<Vec<_>>().join("\n")
+        rest.take(count).map(part).collect::<Vec<_>>().join("\n")
     }
 
     /// Whether the citations are bookmarks, as Zotero makes them for programs that have no fields.

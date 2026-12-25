@@ -65,7 +65,7 @@ fn style_entry(id: &str) -> String {
 
 impl Snapshot {
     /// The text of a style for citations that came with the document.
-    pub(crate) fn own_cite_style(&self, id: &str) -> Option<String> {
+    pub fn own_cite_style(&self, id: &str) -> Option<String> {
         self.sources.get(&style_entry(id)).map(|e| e.text())
     }
 

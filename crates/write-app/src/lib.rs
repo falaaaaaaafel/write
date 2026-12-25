@@ -35,6 +35,7 @@ mod links;
 mod mark_form;
 pub mod motion;
 mod nav;
+pub mod net;
 mod night;
 mod note_form;
 mod notes;

@@ -14,13 +14,18 @@ name = "write_app"
 
 [dependencies]
 anyhow = "1"
+async-channel = "2"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp", "ico"] }
 log = { version = "0.4", features = ["std"] }
+# Only for a Zotero on the same computer, and for DOIs when somebody asks for one.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+serde_json = "1"
 skrifa = "0.50"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 unicode-segmentation = "1"
+ureq = { version = "3.6", default-features = false, features = ["gzip", "platform-verifier", "rustls-no-provider"] }
 write-doc = { path = "../write-doc" }
 write-layout = { path = "../write-layout" }
 write-session = { path = "../write-session" }
@@ -32,4 +37,3 @@ futures-util = { version = "0.3", default-features = false }
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
 lopdf = { version = "0.48", default-features = false }
-serde_json = "1"

@@ -135,7 +135,44 @@ fn items(kept: &[Source], cited: &Cited) -> Vec<SourceItem> {
     kept.iter().chain(&cited.sources).filter_map(|s| item(&s.key, &s.data)).collect()
 }
 
+/// What a style makes of a few sources.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleSample {
+    pub citation: Vec<Run>,
+    /// The lines of a list, if the style has one.
+    pub entries: Vec<Vec<Run>>,
+}
+
+impl StyleSample {
+    /// Shows a style with these sources, of which a citation names the first two. `own` is the text of a style that
+    /// is not among those that Write has.
+    pub fn of(style: &CiteStyle, own: Option<&str>, sources: &[Map<String, Value>]) -> Option<StyleSample> {
+        let citer = Citer::read(style.clone(), own.map(str::to_string))?;
+        let items: Vec<_> = sources.iter().enumerate().filter_map(|(n, s)| item(&n.to_string(), s)).collect();
+        let works = Works::new(&citer.style, &citer.locale, &items);
+        let cites = items.iter().take(2).map(|i| Cite::of(&i.id())).collect();
+        let note = u32::from(citer.of.notes.is_some());
+        let all: Vec<_> = items.iter().map(SourceItem::id).collect();
+        let list = works.list(&[Citation { cites, note, ..Citation::default() }], &all);
+        let aligned = list.shape().aligned;
+        Some(StyleSample {
+            citation: list.citation(0),
+            entries: list.entries(&[]).iter().map(|e| joined(e, aligned)).collect(),
+        })
+    }
+}
+
 impl Citer {
+    fn read(of: CiteStyle, own: Option<String>) -> Option<Citer> {
+        let shelf = Shelf::get();
+        let style = match &own {
+            Some(xml) => shelf.read_own(xml).ok()?.1,
+            None => shelf.style(&of.id)?,
+        };
+        let locale = shelf.locale(&style, &of.language);
+        Some(Citer { of, own, style, locale })
+    }
+
     fn work_out(&self, snap: &Snapshot, cited: &Cited, lists: &[SourceList]) -> Shown {
         let kept = snap.kept_sources();
         let key = |addresses: &Vec<String>| {
@@ -267,25 +304,23 @@ fn joined(entry: &Entry, aligned: bool) -> Vec<Run> {
 impl Document {
     /// The style that citations are written in, if there is one that is known.
     pub(crate) fn citer(&mut self) -> Option<Arc<Citer>> {
-        let of = self.snapshot().cite_style()?;
+        self.citer_of(&self.snapshot().cite_style()?)
+    }
+
+    /// One that the document could have.
+    fn citer_of(&mut self, of: &CiteStyle) -> Option<Arc<Citer>> {
         let own = self.snapshot().own_cite_style(&of.id);
-        if let Some(known) = self.citer.as_ref().filter(|c| c.of == of && c.own == own) {
+        if let Some(known) = self.citer.as_ref().filter(|c| c.of == *of && c.own == own) {
             return Some(known.clone());
         }
-        let shelf = Shelf::get();
-        let style = match &own {
-            Some(xml) => shelf.read_own(xml).ok()?.1,
-            None => shelf.style(&of.id)?,
-        };
-        let locale = shelf.locale(&style, &of.language);
-        self.citer = Some(Arc::new(Citer { of, own, style, locale }));
+        self.citer = Some(Arc::new(Citer::read(of.clone(), own)?));
         self.citer.clone()
     }
 
-    /// What a citation of these sources at a place would say, if the document has a style for citations that is known.
-    /// If one begins there, that is the one that would say it.
-    pub fn preview_citation(&mut self, at: Pos, cites: &[Cite]) -> Option<Vec<Run>> {
-        let citer = self.citer()?;
+    /// What a citation of these sources at a place would say in a style, if that is known. If one begins there, that
+    /// is the one that would say it.
+    pub fn preview_citation(&mut self, style: &CiteStyle, at: Pos, cites: &[Cite]) -> Option<Vec<Run>> {
+        let citer = self.citer_of(style)?;
         let snap = self.snapshot();
         let cited = snap.cited();
         let items = items(&snap.kept_sources(), &cited);
@@ -306,9 +341,9 @@ impl Document {
         Some(works.list(&all, &[]).citation(n))
     }
 
-    /// What the list of sources would say about one that is not in the document yet.
-    pub fn preview_entry(&mut self, data: &Map<String, Value>) -> Option<Vec<Run>> {
-        let citer = self.citer()?;
+    /// What the list of sources would say in a style about one that does not have to be in the document.
+    pub fn preview_entry(&mut self, style: &CiteStyle, data: &Map<String, Value>) -> Option<Vec<Run>> {
+        let citer = self.citer_of(style)?;
         let items = [item("source", data)?];
         let works = Works::new(&citer.style, &citer.locale, &items);
         let list = works.list(&[], &["source".into()]);
