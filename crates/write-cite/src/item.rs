@@ -96,6 +96,82 @@ pub(crate) const NUMBERS: &[&str] = &[
     "volume",
 ];
 
+/// The other fields that a source can have.
+const TEXTS: &[&str] = &[
+    "DOI",
+    "ISBN",
+    "ISSN",
+    "PMCID",
+    "PMID",
+    "URL",
+    "archive",
+    "archive-place",
+    "archive_collection",
+    "archive_location",
+    "authority",
+    "call-number",
+    "citation-key",
+    "collection-title",
+    "container-title",
+    "container-title-short",
+    "dimensions",
+    "division",
+    "event",
+    "event-place",
+    "event-title",
+    "genre",
+    "id",
+    "jurisdiction",
+    "keyword",
+    "language",
+    "medium",
+    "note",
+    "original-publisher",
+    "original-publisher-place",
+    "original-title",
+    "part-title",
+    "publisher",
+    "publisher-place",
+    "references",
+    "reviewed-genre",
+    "reviewed-title",
+    "scale",
+    "source",
+    "status",
+    "title",
+    "title-short",
+    "type",
+    "volume-title",
+];
+
+/// Only the fields that a source can have. What services send has many more.
+pub fn tidy(all: &Map<String, Value>) -> Map<String, Value> {
+    let known = |k: &str| [NAMES, DATES, NUMBERS, TEXTS].iter().any(|l| l.contains(&k));
+    let mut out: Map<String, Value> =
+        all.iter().filter(|(k, _)| known(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, v) in &mut out {
+        match v {
+            // Some hand over one title as a list.
+            Value::Array(l) if TEXTS.contains(&k.as_str()) || NUMBERS.contains(&k.as_str()) => {
+                *v = l.first().cloned().unwrap_or(Value::Null);
+            }
+            Value::Array(l) if NAMES.contains(&k.as_str()) => {
+                for n in l.iter_mut().filter_map(Value::as_object_mut) {
+                    n.retain(|k, _| {
+                        !matches!(k.as_str(), "sequence" | "affiliation" | "ORCID" | "authenticated-orcid")
+                    });
+                    if let Some(name) = n.remove("name") {
+                        n.insert("literal".into(), name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.retain(|_, v| !v.is_null());
+    out
+}
+
 fn text_of(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
@@ -390,6 +466,27 @@ fn parse_day(s: &str) -> Option<Day> {
     }
     out.year = year?;
     (words <= 3 && (out.day == 0 || out.month != 0)).then_some(out)
+}
+
+impl Date {
+    /// The date as a source keeps it.
+    pub fn to_value(&self) -> Value {
+        let day = |d: &Day| {
+            let parts = [d.year, d.month as i32, d.day as i32];
+            parts[..parts.iter().skip(1).take_while(|p| **p != 0).count() + 1].to_vec()
+        };
+        let mut out = match &self.said {
+            Some(said) => serde_json::json!({ "literal": said }),
+            None => {
+                let all: Vec<_> = std::iter::once(&self.from).chain(&self.to).map(day).collect();
+                serde_json::json!({ "date-parts": all })
+            }
+        };
+        if self.circa {
+            out["circa"] = true.into();
+        }
+        out
+    }
 }
 
 /// Reads a date as a person writes it, such as `2004-05-01`, `May 2004` or `2004/2006`.

@@ -3,13 +3,16 @@
 //! [`Style`] and [`Locale`] are read from their files. [`Works`] has them with the sources of a document. It writes all
 //! citations of the document at once, as how one looks depends on the others.
 mod apart;
+mod bib;
 mod case;
 mod date;
+mod files;
 mod item;
 mod label;
 mod list;
 mod names;
 mod number;
+mod ris;
 mod run;
 mod shelf;
 mod sort;
@@ -17,6 +20,7 @@ mod style;
 mod tok;
 mod writer;
 
+pub use files::{FromFile, doi_in, read_file};
 pub use item::{Date, Day, Item, Name, parse_date};
 pub use list::{Entry, List, Shape};
 pub use run::{Looks, Run};

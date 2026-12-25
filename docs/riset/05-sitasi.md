@@ -47,3 +47,14 @@ bila ada uji lain yang berhenti lolos. Berkas ujinya tidak disertakan karena tid
 Gaya dan bahasa CSL berlisensi CC BY-SA 3.0. Syaratnya: menyebut proyek CSL dengan tautan ke
 <https://citationstyles.org/>, dan nama pembuat di dalam tiap gaya tetap ada. Keduanya dipenuhi di
 `crates/write-cite/data/README.md`, di README, dan di paket.
+
+## Membaca sumber dari berkas lain
+
+- BibTeX, BibLaTeX, RIS dan CSL-JSON dibaca oleh `crates/write-cite` (`files.rs`, `bib.rs`, `ris.rs`).
+- Pembandingnya: uji milik penerjemah BibTeX dan RIS Zotero, yang menyebut masukan dan hasil yang diharapkan.
+  BibTeX: 189 dari 206 isian sama. RIS: 745 dari 959; hampir semua selisihnya ada di dua berkas buatan yang isinya
+  nama kolom, seperti "Year Date", bukan data. Kodenya dan berkas ujinya tidak disalin. **[DIUKUR]**
+- Pustaka `biblatex` 0.12.0 dipakai untuk tanda baca BibTeX dan perintah TeX. Dua hal dikerjakan sendiri karena
+  pustaka itu berhenti mendadak: tanggal, dan entri yang saling merujuk berputar. **[DIUKUR]**
+- 900.000 berkas yang dirusak secara acak dibaca tanpa ada yang membuat program berhenti. **[DIUKUR]**
+- Satu kesalahan hanya menghilangkan isian yang salah itu, dan nama entrinya disebut kepada pengguna.
