@@ -2,7 +2,7 @@
 use crate::{
     Pos, Snapshot,
     code::Code,
-    model::{Block, Obj, ObjKind, Para, Props, Story},
+    model::{Block, NodeId, Obj, ObjKind, Para, Props, Story},
     store::Item,
     xml::{El, parse_fragment},
 };
@@ -119,6 +119,38 @@ impl Story {
 /// A mark of a field, such as that of its `end`.
 pub(crate) fn mark(kind: &str) -> El {
     El::new("w:fldChar").with("w:fldCharType", kind)
+}
+
+impl Field {
+    /// A field in a paragraph, by its places in the document.
+    pub(crate) fn of_para(self, para: NodeId) -> Field<Pos> {
+        let place = |r: Range<usize>| Pos { para, at: r.start }..Pos { para, at: r.end };
+        Field { range: place(self.range), result: place(self.result), code: self.code, locked: self.locked }
+    }
+}
+
+impl Field<Pos> {
+    /// The same field, by its places in the paragraph that it is in.
+    pub(crate) fn within(&self) -> Field {
+        Field {
+            range: self.range.start.at..self.range.end.at,
+            result: self.result.start.at..self.result.end.at,
+            code: self.code.clone(),
+            locked: self.locked,
+        }
+    }
+
+    /// The part of the field that is in the paragraph where it begins, which has so many letters.
+    pub(crate) fn first_part(&self, len: usize) -> Field {
+        let head = self.range.start.para;
+        let end = |pos: Pos| if pos.para == head { pos.at } else { len };
+        Field {
+            range: self.range.start.at..end(self.range.end),
+            result: end(self.result.start)..end(self.result.end),
+            code: self.code.clone(),
+            locked: self.locked,
+        }
+    }
 }
 
 /// A field as Word writes it. `look` is that of its marks, and `shown` that of its result.

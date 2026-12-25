@@ -86,20 +86,42 @@ fn tabs_for(leader: Option<char>) -> String {
     format!("<w:tabs><w:tab w:val=\"right\"{leader} w:pos=\"9016\"/></w:tabs>")
 }
 
+/// Where whole paragraphs go that are put at a place in the text.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    /// Below the paragraph of the place, and not above it.
+    pub after: bool,
+    /// They take the place of that paragraph, which has nothing in it.
+    instead: bool,
+}
+
 impl Editor<'_> {
-    /// Puts a table at a place in the text, between paragraphs. It has no lines until the fields are brought up to
-    /// date.
-    pub fn insert_contents(&mut self, at: Pos, c: &Contents, titled: bool, moved: &mut Vec<Moved>) -> Result<()> {
+    /// Makes room for whole paragraphs at a place. An empty one gives way to them, but not to a title.
+    pub(crate) fn make_room(&mut self, at: Pos, titled: bool, moved: &mut Vec<Moved>) -> Result<Room> {
         let p = self.para(at.para)?;
         let (first, last) = (bare(&p, 0, at.at), bare(&p, at.at, p.len()));
         let ends = p.props.has("sectPr");
-        // An empty paragraph makes room for it.
         let instead = p.is_empty() && !titled && !ends;
-        let after = !first && last && !ends;
-        if !first && !after {
+        if !first && !(last && !ends) {
             let to = self.split(at)?;
             moved.push(Moved::Rest { from: at, to });
         }
+        Ok(Room { after: !first, instead })
+    }
+
+    /// Takes the empty paragraph away that gave way to others. What was there is now at `to`.
+    pub(crate) fn fill_room(&mut self, at: Pos, room: Room, to: Pos, moved: &mut Vec<Moved>) -> Result<()> {
+        if room.instead {
+            self.remove(at.para)?;
+            moved.push(Moved::Gone { para: at.para, to });
+        }
+        Ok(())
+    }
+
+    /// Puts a table at a place in the text, between paragraphs. It has no lines until the fields are brought up to
+    /// date.
+    pub fn insert_contents(&mut self, at: Pos, c: &Contents, titled: bool, moved: &mut Vec<Moved>) -> Result<()> {
+        let room = self.make_room(at, titled, moved)?;
         let look = Props::default();
         let tabs = tabs_for(c.leader);
         let table = format!("<w:p><w:pPr>{tabs}</w:pPr></w:p>");
@@ -122,7 +144,7 @@ impl Editor<'_> {
             }
             false => table,
         };
-        let new = self.insert_xml(at.para, !first, &xml)?.pop();
+        let new = self.insert_xml(at.para, room.after, &xml)?.pop();
         let head = match new {
             Some(id) if titled => self.paras_in(id)?.pop(),
             other => other,
@@ -136,11 +158,7 @@ impl Editor<'_> {
         let Some(head) = head else { return Err(crate::Error::Edit("there is no place for a table".into())) };
         let end = self
             .insert_items(Pos { para: head, at: 0 }, &field_items(&self.code_for(&c.plan, None), "", &look, &look))?;
-        if instead {
-            self.remove(at.para)?;
-            moved.push(Moved::Gone { para: at.para, to: end });
-        }
-        Ok(())
+        self.fill_room(at, room, end, moved)
     }
 
     /// The code for a table, with styles and levels parted as they were, or else as the document parts lists.
@@ -160,15 +178,7 @@ impl Editor<'_> {
     pub fn change_contents(&mut self, f: &Field<Pos>, c: &Contents, moved: &mut Vec<Moved>) -> Result<()> {
         let head = f.range.start.para;
         let p = self.para(head)?;
-        // Of a field over more paragraphs, this is what is in the first.
-        let end = |pos: Pos| if pos.para == head { pos.at } else { p.len() };
-        let own = Field {
-            range: f.range.start.at..end(f.range.end),
-            result: end(f.result.start)..end(f.result.end),
-            code: f.code.clone(),
-            locked: f.locked,
-        };
-        self.set_code(head, &own, &self.code_for(&c.plan, Plan::read(&f.parts())), moved)?;
+        self.set_code(head, &f.first_part(p.len()), &self.code_for(&c.plan, Plan::read(&f.parts())), moved)?;
         let props = self.para(head)?.props.with("tabs", Some(&tabs_for(c.leader)));
         self.set_props(head, &props)
     }

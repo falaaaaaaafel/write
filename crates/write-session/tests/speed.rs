@@ -20,7 +20,7 @@ fn long_document() {
     let q = Query { text: "the".into(), ..Query::default() };
     time("styles", &mut |s| drop(s.styles()));
     time("find", &mut |s| println!("{} places", s.find(&q).len()));
-    time("replace all", &mut |s| println!("{} places", s.replace_all(&q, "a").unwrap()));
+    time("replace all", &mut |s| println!("{} places", s.replace_all(&q, "a").unwrap().done));
     time("undo", &mut |s| s.undo().unwrap());
     time("select all", &mut |s| s.select_all());
     time("look", &mut |s| drop(s.look()));

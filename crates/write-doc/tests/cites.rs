@@ -3,7 +3,7 @@ mod util;
 use serde_json::{Map, Value, json};
 use util::*;
 use write_cite::{Citation, Cite};
-use write_doc::{CiteStyle, Document, NoteKind, package::Package};
+use write_doc::{CiteStyle, Document, Listed, NoteKind, Pos, package::Package};
 
 const APA: &str = "http://www.zotero.org/styles/apa";
 const CHICAGO: &str = "http://www.zotero.org/styles/chicago-notes-bibliography";
@@ -148,7 +148,7 @@ fn sources_are_kept_in_the_document() {
         all
     };
     assert_eq!(titles(&d), ["First", "Second"]);
-    d.edit(None, |e| e.change_source(&keys[0], &book("Changed")).map(|()| None)).unwrap();
+    d.edit(None, |e| e.change_source(&keys[0], &book("Changed"), &mut Vec::new()).map(|()| None)).unwrap();
     d.edit(None, |e| e.drop_source(&keys[1]).map(|()| None)).unwrap();
 
     let again = Document::open(&d.save().unwrap()).unwrap();
@@ -342,4 +342,285 @@ fn notes_shorten_what_was_cited_before() {
         codes(&d)[0]["properties"]["formattedCitation"],
         long.replace("Journal", "{\\i{}Journal}").replace('“', "\\uc0\\u8220{}").replace('”', "\\uc0\\u8221{}")
     );
+}
+
+fn sources(d: &mut Document, names: &[(&str, u32)]) -> Vec<String> {
+    let mut keys = Vec::new();
+    let add = |e: &mut write_doc::Editor| {
+        for (name, year) in names {
+            keys.push(e.add_source(article(name, *year).as_object().unwrap())?);
+        }
+        Ok(None)
+    };
+    d.edit(None, add).unwrap();
+    keys
+}
+
+fn restyle(d: &mut Document, id: &str, notes: Option<NoteKind>) {
+    let style = style(id, "en-US", notes);
+    d.edit(None, |e| e.change_cite_style(&style, &mut Vec::new()).map(|()| None)).unwrap();
+    freshen(d);
+}
+
+fn put(d: &mut Document, n: usize, place: usize, cites: &[Cite]) {
+    let at = at(d, n, place);
+    d.edit(None, |e| e.insert_citation(at, cites).map(|_| None)).unwrap();
+    freshen(d);
+}
+
+fn put_list(d: &mut Document, n: usize, title: Option<&str>) {
+    let at = at(d, n, 0);
+    d.edit(None, |e| e.insert_source_list(at, title, &mut Vec::new()).map(|()| None)).unwrap();
+    freshen(d);
+}
+
+/// The text itself, without its notes.
+fn main_text(d: &Document) -> String {
+    d.snapshot().body().paras().iter().map(|p| p.plain()).collect::<Vec<_>>().join("|")
+}
+
+/// The text of every note, in the order of the alphabet.
+fn in_notes(d: &Document) -> Vec<String> {
+    let notes = d.snapshot().stories.iter().filter(|s| s.part.contains("notes"));
+    let real =
+        |b: &&write_doc::model::Block| b.find_para(&mut |p| (!p.plain().trim().is_empty()).then_some(())).is_some();
+    let text = |b: &write_doc::model::Block| {
+        let mut out = Vec::new();
+        b.each_para(&mut |p| out.push(p.plain()));
+        out.join("|")
+    };
+    let mut all: Vec<_> = notes.flat_map(|s| s.blocks.iter().filter(real).map(text).collect::<Vec<_>>()).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn sources_are_cited_and_listed() {
+    let mut d = open(&[p(&t("Birds fly .")), p(&t("They sing .")), p(""), p(&t("End"))].concat());
+    let keys = sources(&mut d, &[("Poe", 1845), ("Lee", 1960)]);
+    restyle(&mut d, APA, None);
+    put(&mut d, 0, 10, &[Cite::of(&keys[0])]);
+    let page = Cite { locator: Some("12".into()), label: Some("page".into()), ..Cite::of(&keys[1]) };
+    put(&mut d, 1, 10, &[page, Cite { suffix: " and others".into(), ..Cite::of(&keys[0]) }]);
+    put_list(&mut d, 2, Some("References"));
+    let list = "Lee, A. (1960). About Lee. Journal.|Poe, A. (1845). About Poe. Journal.";
+    let whole = "Birds fly (Poe, 1845).|They sing (Lee, 1960, p. 12; Poe, 1845 and others).|References|LIST||End";
+    assert_eq!(text(&d), whole.replace("LIST", list));
+    // It is what Zotero writes and reads.
+    let code = &codes(&d)[1];
+    let item = &code["citationItems"][0];
+    assert_eq!((&item["uris"], &item["locator"], &item["label"]), (&json!([keys[1]]), &json!("12"), &json!("page")));
+    assert_eq!((&item["itemData"]["title"], &item["itemData"]["id"]), (&json!("About Lee"), &json!(keys[1])));
+    assert_eq!(code["citationID"].as_str().unwrap().len(), 8);
+    assert_eq!(code["schema"], "https://github.com/citation-style-language/schema/raw/master/csl-citation.json");
+    let xml = part(&d, "word/document.xml");
+    assert!(
+        xml.contains("ADDIN ZOTERO_BIBL {&quot;uncited&quot;:[],")
+            || xml.contains("ADDIN ZOTERO_BIBL {\"uncited\":[],")
+    );
+    assert_eq!(xml.matches("<w:pStyle w:val=\"Bibliography\"/>").count(), 2);
+    assert!(part(&d, "word/styles.xml").contains("w:hanging=\"720\""));
+    // The same after it was saved and opened.
+    let d = Document::open(&d.save().unwrap()).unwrap();
+    assert_eq!(d.snapshot().sources().iter().map(|s| s.cited).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(text(&d), whole.replace("LIST", list));
+}
+
+#[test]
+fn citations_can_be_changed() {
+    let body = p(&(t("One ") + &cite(&["Lee"], "(Lee, 2003)") + &t(" two ") + &cite(&["Poe"], "(Poe, 2003)")));
+    let mut d = cited_in(APA, &body);
+    let change = |d: &mut Document, n: usize, cites: &[Cite]| {
+        let c = d.snapshot().citations()[n].clone();
+        d.edit(None, |e| e.change_citation(&c, cites, &mut Vec::new()).map(|()| None)).unwrap();
+        freshen(d);
+    };
+    let (lee, poe) = (Cite::of(&address("Lee")), Cite::of(&address("Poe")));
+    change(&mut d, 0, &[Cite { suppress_author: true, ..lee.clone() }, poe.clone()]);
+    assert_eq!(text(&d), "One (2003; Poe, 2003) two (Poe, 2003)");
+    // What Zotero knows a source by stays with it.
+    assert_eq!(codes(&d)[0]["citationItems"][1]["uris"], json!([address("Poe")]));
+    assert_eq!(codes(&d)[0]["citationItems"][1]["id"], 7);
+    change(&mut d, 0, &[lee]);
+    assert_eq!(codes(&d)[0]["citationItems"][0].get("suppress-author"), None);
+    // One that cites nothing goes, with the blank before it.
+    change(&mut d, 0, &[]);
+    assert_eq!(text(&d), "One two (Poe, 2003)");
+}
+
+#[test]
+fn a_citation_can_have_a_text_of_its_own() {
+    let mut d = cited_in(APA, &(p(&cite(&["Lee"], "(Lee, 2003)")) + &p(&cite(&["Poe"], "(Poe, 2003)"))));
+    let own = |d: &mut Document, words: Option<&str>| {
+        let c = d.snapshot().citations()[0].clone();
+        d.edit(None, |e| e.set_citation_text(&c, words, &mut Vec::new()).map(|()| None)).unwrap();
+        freshen(d);
+    };
+    own(&mut d, Some("Lee says"));
+    assert_eq!(text(&d), "Lee says|(Poe, 2003)");
+    let props = codes(&d)[0]["properties"].clone();
+    assert_eq!((&props["dontUpdate"], &props["plainCitation"]), (&json!(true), &json!("(Lee, 2003)")));
+    d.edit(None, |e| e.renew_citations().map(|_| None)).unwrap();
+    assert_eq!(text(&d), "Lee says|(Poe, 2003)");
+    own(&mut d, None);
+    assert_eq!(text(&d), "(Lee, 2003)|(Poe, 2003)");
+    assert_eq!(codes(&d)[0]["properties"].get("dontUpdate"), None);
+}
+
+#[test]
+fn another_style_moves_citations_into_notes_and_back() {
+    let body = [
+        p(&(t("One ") + &cite(&["Lee"], "(Lee, 2003)") + &t(". Two ") + &cite(&["Poe"], "(Poe, 2003)") + &t(" and."))),
+        list_of(&["Lee, A. (2003). About Lee. Journal.", "Poe, A. (2003). About Poe. Journal."]),
+    ];
+    let mut d = cited_in(APA, &body.concat());
+    let was = main_text(&d);
+    restyle(&mut d, CHICAGO, Some(NoteKind::Foot));
+    let entry = |name: &str| format!("{name}, Ada. “About {name}.” Journal, 2003.");
+    assert_eq!(main_text(&d), format!("One. Two and.|{}|{}|", entry("Lee"), entry("Poe")));
+    assert_eq!(in_notes(&d), [" Ada Lee, “About Lee,” Journal, 2003.", " Ada Poe, “About Poe,” Journal, 2003."]);
+    // The mark stands after the full stop.
+    let first = d.snapshot().body().paras()[0].clone();
+    assert_eq!(first.note_marks().iter().map(|m| first.plain_in(0..m.start)).collect::<Vec<_>>(), ["One.", "One. Two"]);
+    assert_eq!(codes(&d)[1]["properties"]["noteIndex"], 2);
+    restyle(&mut d, CHICAGO, Some(NoteKind::End));
+    assert_eq!(d.snapshot().all_notes().into_keys().map(|n| n.kind).collect::<Vec<_>>(), [NoteKind::End; 2]);
+    restyle(&mut d, APA, None);
+    assert_eq!(main_text(&d), was);
+    assert_eq!(in_notes(&d), [""; 0]);
+    for _ in 0..3 {
+        d.undo().unwrap();
+    }
+    assert_eq!(main_text(&d), was);
+}
+
+#[test]
+fn what_is_known_about_a_source_changes_everywhere() {
+    let mut d =
+        cited_in(APA, &(p(&cite(&["Lee"], "(Lee, 2003)")) + &p(&cite(&["Lee", "Poe"], "(Lee, 2003; Poe, 2003)"))));
+    let mut source = d.snapshot().sources()[0].clone();
+    source.data["issued"] = json!({"date-parts": [[1999]]});
+    d.edit(None, |e| e.change_source(&source.key, &source.data, &mut Vec::new()).map(|()| None)).unwrap();
+    freshen(&mut d);
+    assert_eq!(text(&d), "(Lee, 1999)|(Lee, 1999; Poe, 2003)");
+    assert_eq!(codes(&d)[1]["citationItems"][0]["itemData"]["id"], "Lee");
+}
+
+/// What the style for entries says about its paragraphs.
+fn entry_style(d: &mut Document) -> String {
+    let xml = part(d, "word/styles.xml");
+    let (_, after) = xml.split_once("w:styleId=\"Bibliography\"").unwrap();
+    let style = after.split_once("</w:style>").unwrap().0;
+    style.split_once("<w:pPr>").unwrap().1.split_once("</w:pPr>").unwrap().0.to_string()
+}
+
+#[test]
+fn the_list_stands_as_its_style_wants() {
+    let mut d = cited_in(APA, &(p(&cite(&["Lee", "Poe"], "(Lee, 2003; Poe, 2003)")) + &p("") + &p(&t("End"))));
+    put_list(&mut d, 1, None);
+    let hanging =
+        "<w:spacing w:after=\"0\" w:line=\"480\" w:lineRule=\"auto\"/><w:ind w:left=\"720\" w:hanging=\"720\"/>";
+    assert_eq!(entry_style(&mut d), hanging);
+    restyle(&mut d, IEEE, None);
+    let numbered = "<w:tabs><w:tab w:val=\"left\" w:pos=\"384\"/></w:tabs>\
+                    <w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"384\" w:hanging=\"384\"/>";
+    assert_eq!(entry_style(&mut d), numbered);
+    // The paragraphs of the entries are those of before, with whatever they were given.
+    let first = d.snapshot().body().paras()[1].clone();
+    d.edit(None, |e| e.set_props(first.id, &first.props.with("keepLines", Some("<w:keepLines/>"))).map(|()| None))
+        .unwrap();
+    put(&mut d, 0, 0, &[Cite::of(&address("Poe"))]);
+    assert_eq!(entry_style(&mut d), numbered);
+    let list: Vec<_> = d.snapshot().body().paras()[1..3].to_vec();
+    assert_eq!(
+        list.iter().map(|p| p.plain()).collect::<Vec<_>>(),
+        [POE.replace("[2]", "[1]"), LEE.replace("[1]", "[2]")]
+    );
+    assert!(list.iter().all(|p| p.props.has("keepLines")));
+}
+
+const OWN: &str = r#"<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"><info><title>Mine</title>
+<id>http://example.org/mine</id><updated>2020-01-01T00:00:00Z</updated></info>
+<citation><layout prefix="&lt;" suffix=">" delimiter="; "><text variable="title"/></layout></citation></style>"#;
+
+#[test]
+fn a_document_can_bring_its_own_style() {
+    let mut d = cited_in("http://example.org/mine", &p(&cite(&["Lee"], "(Lee, 2003)")));
+    d.edit(None, |e| e.renew_citations().map(|_| None)).unwrap();
+    // As long as it is not known, all stays as it is.
+    assert_eq!(text(&d), "(Lee, 2003)");
+    assert!(!d.snapshot().knows_cite_style());
+    assert!(d.edit(None, |e| e.add_cite_style("<style/>").map(|_| None)).is_err());
+    d.edit(None, |e| e.add_cite_style(OWN).map(|_| None)).unwrap();
+    let mut d = Document::open(&d.save().unwrap()).unwrap();
+    assert!(d.snapshot().knows_cite_style());
+    assert_eq!(d.snapshot().own_cite_styles().iter().map(|a| &*a.title).collect::<Vec<_>>(), ["Mine"]);
+    d.edit(None, |e| e.renew_citations().map(|_| None)).unwrap();
+    assert_eq!(text(&d), "<About Lee>");
+    assert_eq!(d.snapshot().sources().len(), 1);
+}
+
+#[test]
+fn what_a_citation_says_is_not_for_typing() {
+    let own = cite_with(&code(&["Hall"], "(Hall, 2004)"), "as Hall says");
+    let body = p(&cite(&["Lee"], "(Lee, 2003)")) + &p(&own) + &list_of(&["Lee, A. (2003). About Lee. Journal."]);
+    // Behind so many letters that show.
+    let inside = |d: &Document, n: usize, seen: usize| {
+        let p = d.snapshot().body().paras()[n].clone();
+        Pos { para: p.id, at: p.seen_in(0..p.len())[seen].0 }
+    };
+    let kept = |d: &Document, n: usize, seen: usize| {
+        let formats = write_doc::format::Formats::new(d.snapshot());
+        d.snapshot().kept_at(&formats, inside(d, n, seen)).is_some()
+    };
+    let d = cited_in(APA, &body);
+    assert_eq!([kept(&d, 0, 6), kept(&d, 1, 6), kept(&d, 2, 6)], [true, false, true]);
+    let d = cited_in("http://example.org/mine", &body);
+    assert_eq!([kept(&d, 0, 6), kept(&d, 1, 6), kept(&d, 2, 6)], [false; 3]);
+}
+
+#[test]
+fn a_source_can_be_listed_always_or_never() {
+    let list = list_of(&["Lee, A. (2003). About Lee. Journal.", "Poe, A. (2003). About Poe. Journal."]);
+    let mut d = cited_in(APA, &(p(&cite(&["Lee", "Poe"], "(Lee, 2003; Poe, 2003)")) + &list));
+    let keys = sources(&mut d, &[("Hall", 1990)]);
+    let set = |d: &mut Document, key: &str, listed: Listed| {
+        d.edit(None, |e| e.list_source(key, listed, &mut Vec::new()).map(|()| None)).unwrap();
+        freshen(d);
+    };
+    set(&mut d, &keys[0], Listed::Always);
+    set(&mut d, &address("Lee"), Listed::Never);
+    assert_eq!(
+        text(&d).split_once('|').unwrap().1,
+        "Hall, A. (1990). About Hall. Journal.|Poe, A. (2003). About Poe. Journal.|"
+    );
+    assert_eq!(d.snapshot().listed(&keys[0]), Some(Listed::Always));
+    assert_eq!(d.snapshot().listed(&address("Poe")), Some(Listed::Cited));
+    set(&mut d, &keys[0], Listed::Never);
+    set(&mut d, &address("Lee"), Listed::Cited);
+    assert_eq!(
+        text(&d).split_once('|').unwrap().1,
+        "Lee, A. (2003). About Lee. Journal.|Poe, A. (2003). About Poe. Journal.|"
+    );
+    let xml = part(&d, "word/document.xml").replace("&quot;", "\"");
+    let json = xml.split_once("ZOTERO_BIBL ").unwrap().1.split_once(" CSL").unwrap().0.to_string();
+    assert_eq!(json, format!("{{\"uncited\":[],\"omitted\":[[\"{}\"]],\"custom\":[]}}", keys[0]));
+    assert_eq!(open(&p("")).snapshot().listed("x"), None);
+}
+
+#[test]
+fn one_can_see_beforehand_what_a_citation_says() {
+    let mut d = cited_in(IEEE, &(p(&t("A")) + &p(&cite(&["Lee"], "[1]"))));
+    let keys = sources(&mut d, &[("Hall", 1990)]);
+    let plain = |runs: Option<Vec<write_cite::Run>>| runs.unwrap().iter().map(|r| r.text.as_str()).collect::<String>();
+    let page = Cite { locator: Some("5".into()), ..Cite::of(&keys[0]) };
+    // It has the number that it would get there.
+    let (first, own) = (at(&d, 0, 1), at(&d, 1, 0));
+    assert_eq!(plain(d.preview_citation(first, &[Cite::of(&address("Lee")), page.clone()])), "[1], [2, p. 5]");
+    assert_eq!(plain(d.preview_citation(first, std::slice::from_ref(&page))), "[1, p. 5]");
+    assert_eq!(plain(d.preview_citation(own, &[Cite::of(&address("Lee")), page])), "[1], [2, p. 5]");
+    restyle(&mut d, APA, None);
+    let data = article("Poe", 1845).as_object().unwrap().clone();
+    assert_eq!(plain(d.preview_entry(&data)), "Poe, A. (1845). About Poe. Journal.");
+    assert_eq!(open(&p("")).preview_entry(&data), None);
 }

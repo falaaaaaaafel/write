@@ -34,6 +34,11 @@ fn takes_word(field: &str, switch: char) -> bool {
 impl Code {
     pub fn read(code: &str) -> Code {
         let mut out = Code::default();
+        // What follows this name is for the program that wrote it, and can be long.
+        if code.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("ADDIN")) {
+            out.name = "ADDIN".into();
+            return out;
+        }
         // The switch that waits for its word.
         let mut waits = false;
         for word in split(code) {

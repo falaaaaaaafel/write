@@ -13,7 +13,7 @@ use gpui::{
     prelude::*,
 };
 use write_doc::Selection;
-use write_session::Query;
+use write_session::{Query, Replaced};
 
 pub struct Finder {
     desk: Entity<Desk>,
@@ -140,7 +140,10 @@ impl Finder {
     pub fn replace_all(&mut self, cx: &mut Context<Self>) {
         let (query, with) = (self.query.clone(), self.with.read(cx).text().to_string());
         let n = self.desk.update(cx, |d, cx| d.edit(cx, |s| s.replace_all(&query, &with)));
-        self.said = n.map(|n| format!("{n} replaced").into());
+        self.said = n.map(|n| match n {
+            Replaced { done, all } if done < all => format!("{done} of {all} replaced").into(),
+            Replaced { done, .. } => format!("{done} replaced").into(),
+        });
         cx.notify();
     }
 

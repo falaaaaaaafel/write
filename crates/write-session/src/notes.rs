@@ -12,7 +12,7 @@ impl Session {
     }
 
     /// A note stands behind what is selected.
-    fn note_place(&self) -> Pos {
+    pub(crate) fn note_place(&self) -> Pos {
         let snap = self.snapshot();
         let Some((from, to)) = snap.ordered(self.selection()) else { return self.selection().head };
         match self.neighbour(to.para, false) {

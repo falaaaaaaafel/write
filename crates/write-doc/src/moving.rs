@@ -86,6 +86,11 @@ pub fn between_fields(blocks: &[Block], to: usize) -> bool {
     whole_fields(&blocks[..to]) || !whole_fields(blocks)
 }
 
+/// Whether a part can go elsewhere: no field goes on around it, or begins or ends in it alone.
+pub fn stands_alone(blocks: &[Block], part: Range<usize>) -> bool {
+    between_fields(blocks, part.start) && whole_fields(&blocks[part])
+}
+
 /// The same part with the marks around it that are about nothing else, and without those at its end that are
 /// about what follows.
 fn with_marks(blocks: &[Block], part: Range<usize>) -> Range<usize> {

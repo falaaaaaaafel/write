@@ -14,6 +14,13 @@ pub struct Query {
     pub whole: bool,
 }
 
+/// How many places were replaced, of all that were found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replaced {
+    pub done: usize,
+    pub all: usize,
+}
+
 /// The places that a query was found at, with what they were found in.
 pub(crate) type Hits = (Query, Arc<Snapshot>, Arc<[(Pos, Pos)]>);
 
@@ -141,18 +148,30 @@ impl Session {
     /// Replaces what is selected when it is one of the places, and goes to the next.
     pub fn replace(&mut self, q: &Query, with: &str) -> Result<(), Error> {
         let hits = self.find(q);
-        if let Some(i) = self.found_here(&hits) {
-            self.replace_hits(q, &hits[i..=i], with, true)?;
+        let here = self.found_here(&hits).map(|i| hits[i]);
+        let told = here.is_some_and(|h| self.kept_among(&[h])[0]);
+        if let Some(h) = here.filter(|_| !told) {
+            self.replace_hits(q, &[h], with, true)?;
         }
         self.find_next(q, false);
-        Ok(())
+        if told { Err(Error::Told) } else { Ok(()) }
     }
 
-    /// Replaces every place in one step, and says how many there were.
-    pub fn replace_all(&mut self, q: &Query, with: &str) -> Result<usize, Error> {
-        let hits = self.find(q);
+    /// Replaces every place in one step, except where Write writes what is there itself.
+    pub fn replace_all(&mut self, q: &Query, with: &str) -> Result<Replaced, Error> {
+        let mut hits = self.find(q).to_vec();
+        let all = hits.len();
+        let mut kept = self.kept_among(&hits).into_iter();
+        hits.retain(|_| kept.next() == Some(false));
+        if hits.is_empty() && all > 0 {
+            return Err(Error::Told);
+        }
         self.replace_hits(q, &hits, with, false)?;
-        Ok(hits.len())
+        Ok(Replaced { done: hits.len(), all })
+    }
+
+    fn kept_among(&self, hits: &[(Pos, Pos)]) -> Vec<bool> {
+        self.snapshot().kept_between(&self.layout().formats, hits)
     }
 
     fn replace_hits(&mut self, q: &Query, hits: &[(Pos, Pos)], with: &str, follow: bool) -> Result<(), Error> {

@@ -5,6 +5,7 @@ use write_doc::{
     Editor, Moved, ParaChange, Pos, Selection, StyleDraft, between_fields,
     format::{Formats, Merge},
     model::*,
+    stands_alone,
     table::{CellRange, Grid},
 };
 use write_layout::Layout;
@@ -411,6 +412,9 @@ impl Session {
             }
             None => last,
         };
+        if !stands_alone(blocks, first..last + 1) {
+            return Err(Error::HalfField);
+        }
         let place = |n: usize| if down { last + 1 + n } else { first - 1 - n };
         let room = if down { blocks.len() - last - 1 } else { first };
         let free = |n: &usize| blocks[*n].is_text() && between_fields(blocks, n + usize::from(down));

@@ -4,9 +4,11 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
+use write_cite::Cite;
 use write_doc::{
-    Caption, CaptionNumbers, Chapter, CharChange, Columns, Contents, Document, Edge, Keep, Line, LinkGoal, NoteKind,
-    NoteLine, NoteOptions, NotePlace, PageChange, ParaChange, Pos, Reference, Restart, Start, TargetKind, Wrapping,
+    Caption, CaptionNumbers, Chapter, CharChange, CiteStyle, Columns, Contents, Document, Edge, Keep, Line, LinkGoal,
+    Listed, NoteKind, NoteLine, NoteOptions, NotePlace, PageChange, ParaChange, Pos, Reference, Restart, Start,
+    TargetKind, Wrapping,
     field::Field,
     format::*,
     levels::CHAPTERS,
@@ -574,6 +576,23 @@ enum Op {
     Renew(bool),
     Refer(Refer),
     Note(Noted),
+    Source(Sourced),
+}
+
+/// What is done with citations and lists of sources.
+#[derive(Clone, Debug)]
+enum Sourced {
+    /// Some of the sources, and whether a page is told.
+    Cite(Vec<usize>, bool),
+    /// The citation at the caret has these then.
+    Change(Vec<usize>),
+    Own(bool),
+    List(bool),
+    Style(&'static str, NoteKind),
+    Listed(usize, Listed),
+    Edit(usize),
+    Drop(usize),
+    Renew,
 }
 
 /// What is done with notes, those at the foot of the page or, where it is on, at the end.
@@ -771,7 +790,23 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (scope.clone(), options).prop_map(|(s, (end, o))| Noted::Options(s, end, o)),
         1 => (on(), lines).prop_map(|(end, l)| Noted::Line(end, l)),
     ];
+    let some = || prop::collection::vec(0..4usize, 0..4);
+    let styles = vec!["apa", "ieee", "chicago-notes-bibliography", "nature", "oscola"];
+    let notes = prop::sample::select(NoteKind::ALL.to_vec());
+    let sourced = prop_oneof![
+        6 => (prop::collection::vec(0..4usize, 1..4), on()).prop_map(|(n, page)| Sourced::Cite(n, page)),
+        2 => some().prop_map(Sourced::Change),
+        1 => on().prop_map(Sourced::Own),
+        2 => on().prop_map(Sourced::List),
+        3 => (prop::sample::select(styles), notes).prop_map(|(s, n)| Sourced::Style(s, n)),
+        1 => (0..4usize, prop::sample::select(vec![Listed::Cited, Listed::Always, Listed::Never]))
+            .prop_map(|(n, l)| Sourced::Listed(n, l)),
+        1 => (0..4usize).prop_map(Sourced::Edit),
+        1 => (0..4usize).prop_map(Sourced::Drop),
+        1 => Just(Sourced::Renew),
+    ];
     prop_oneof![
+        12 => sourced.prop_map(Op::Source),
         12 => noted.prop_map(Op::Note),
         2 => (1..4usize, 1..4usize).prop_map(|(r, c)| Op::NewTable(r, c)),
         8 => (any::<usize>(), any::<usize>()).prop_map(|(a, z)| Op::Cells(a, z)),
@@ -868,6 +903,74 @@ fn noted(s: &mut Session, n: Noted) -> Result<(), Error> {
             assert_eq!(s.snapshot().note_line(of(end)), line);
             Ok(())
         }
+    }
+}
+
+const SOURCES: &str = "@book{a, author = {Ada Poe}, title = {The Raven}, year = 1845, publisher = {Wiley}}
+@article{b, author = {Bo Lee and Cy Hall}, title = {On Birds}, journal = {Nature}, year = 1960, volume = 4}
+@book{c, author = {Ada Poe}, title = {The Bells}, year = 1845, publisher = {Wiley}}
+@misc{d, title = {Nobody}}";
+
+fn sourced(s: &mut Session, what: Sourced) -> Result<(), Error> {
+    if !matches!(what, Sourced::Renew | Sourced::Style(..)) {
+        s.import_sources(SOURCES.as_bytes())?;
+    }
+    let mut all = s.sources();
+    all.sort_by_key(|s| s.data["title"].to_string());
+    let cites = |n: Vec<usize>, page: bool| -> Vec<Cite> {
+        let one = |n: usize| Cite { locator: page.then(|| "7".into()), ..Cite::of(&all[n % all.len()].key) };
+        n.into_iter().map(one).collect()
+    };
+    match what {
+        Sourced::Cite(n, page) => {
+            let (can, before) = (s.can_cite(), s.snapshot().citations().len());
+            let done = s.cite(&cites(n, page));
+            assert_eq!(can, done.is_ok(), "{}: {done:?}", see(s));
+            assert_eq!(s.snapshot().citations().len(), before + usize::from(can), "{}", see(s));
+            Ok(())
+        }
+        Sourced::Change(n) => {
+            let Some(c) = s.citation_here() else { return Ok(()) };
+            let before = s.snapshot().citations().len();
+            let gone = usize::from(n.is_empty());
+            s.change_citation(&c, &cites(n, false))?;
+            assert_eq!(s.snapshot().citations().len(), before - gone, "{}", see(s));
+            Ok(())
+        }
+        Sourced::Own(on) => {
+            let Some(c) = s.citation_here() else { return Ok(()) };
+            s.set_citation_text(&c, on.then_some("own words"))?;
+            assert!(s.snapshot().citations().iter().filter(|c| c.own).count() >= usize::from(on));
+            Ok(())
+        }
+        Sourced::List(titled) => {
+            let can = s.takes_contents();
+            s.insert_source_list(titled.then_some("References"))?;
+            assert!(!can || s.has_source_list());
+            Ok(())
+        }
+        Sourced::Style(name, notes) => {
+            let id = format!("http://www.zotero.org/styles/{name}");
+            s.set_cite_style(&CiteStyle { id: id.clone(), language: "en-US".into(), notes: Some(notes) })?;
+            assert_eq!(s.cite_style().unwrap().id, id);
+            Ok(())
+        }
+        Sourced::Listed(n, listed) => {
+            let key = &all[n % all.len()].key;
+            s.list_source(key, listed)?;
+            assert!(s.listed_source(key).is_none_or(|l| l == listed));
+            Ok(())
+        }
+        Sourced::Edit(n) => {
+            let mut one = all[n % all.len()].clone();
+            one.data.insert("edition".into(), "3".into());
+            s.put_source(Some(&one.key), &one.data).map(drop)
+        }
+        Sourced::Drop(n) => match s.remove_source(&all[n % all.len()].key) {
+            Err(Error::Cited) => Ok(()),
+            done => done,
+        },
+        Sourced::Renew => s.renew_citations(),
     }
 }
 
@@ -1190,6 +1293,14 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     let done = s.snapshot().clone();
                     s.renew().unwrap();
                     prop_assert!(std::sync::Arc::ptr_eq(&done, s.snapshot()), "not settled: {}", see(&s));
+                    // Written anew, all citations say the same. Their looks can be other ones.
+                    let said = |s: &Session| {
+                        let all = s.snapshot().stories.iter().flat_map(|t| t.paras());
+                        all.map(|p| p.plain()).collect::<Vec<_>>()
+                    };
+                    let before = said(&s);
+                    s.renew_citations().unwrap();
+                    prop_assert_eq!(before, said(&s), "citations are out of date");
                 }
             }
             Op::Refer(r) => {
@@ -1200,6 +1311,10 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     prop_assert!(was.stories == s.snapshot().stories, "{} left something: {}", what, see(&s));
                     prop_assert_eq!(before, s.selection());
                 }
+            }
+            Op::Source(what) => {
+                let took = sourced(&mut s, what.clone());
+                prop_assert!(matches!(took, Ok(()) | Err(Error::Told)), "{:?}: {:?}: {}", what, took, see(&s));
             }
             Op::Note(n) => {
                 let (was, before) = (s.snapshot().clone(), s.selection());
@@ -1465,8 +1580,14 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
             }
             Op::Replace(text, with) => {
                 let q = Query { text, case: true, whole: false };
-                let hits = s.find(&q);
-                // Every place gets the new text, and nothing else changes.
+                let kept = |(a, z): &(Pos, Pos)| {
+                    let mut all = (a.at..z.at).map(|at| Pos { at, ..*a });
+                    all.any(|p| s.snapshot().kept_at(&s.layout().formats, p).is_some())
+                };
+                let all = s.find(&q);
+                let hits: Vec<_> = all.iter().filter(|h| !kept(h)).collect();
+                let done = hits.len();
+                // Every place gets the new text but those that Write writes itself, and nothing else changes.
                 let paras = |s: &Session| -> Vec<(write_doc::model::NodeId, String)> {
                     let all = s.snapshot().stories.iter().flat_map(|s| s.paras());
                     all.map(|p| (p.id, p.text.clone())).collect()
@@ -1487,7 +1608,10 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
                         out
                     })
                     .collect();
-                s.replace_all(&q, &with).unwrap();
+                match s.replace_all(&q, &with) {
+                    Err(Error::Told) => prop_assert!(done == 0 && !all.is_empty()),
+                    took => prop_assert_eq!(took.unwrap().done, done),
+                }
                 let got: Vec<String> = paras(&s).into_iter().map(|(_, t)| t.replace(OBJECT, "")).collect();
                 prop_assert_eq!(got, want);
             }

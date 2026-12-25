@@ -1,7 +1,7 @@
 //! Finding and replacing text.
 mod util;
 use util::*;
-use write_session::{Query, Session};
+use write_session::{Error, Query, Replaced, Session};
 
 fn q(text: &str) -> Query {
     Query { text: text.into(), ..Query::default() }
@@ -77,16 +77,16 @@ fn replaces_all_in_one_step() {
     let body = "<w:p><w:r><w:t xml:space=\"preserve\">a cat </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>c</w:t></w:r><w:r><w:t>at ca</w:t></w:r></w:p>";
     let mut s = open(&(body.to_string() + &p("cat")));
     select(&mut s, (0, 12), (0, 12));
-    assert_eq!(s.replace_all(&q("cat"), "cat cat").unwrap(), 3);
+    assert_eq!(s.replace_all(&q("cat"), "cat cat").unwrap().done, 3);
     let first = "<p><r><t>a cat cat </t></r><r><rPr><b/></rPr><t>cat cat</t></r><r><t> ca</t></r></p>";
     assert_eq!(saved(&s), format!("{first}<p><r><t>cat cat</t></r></p>"));
     s.undo().unwrap();
     assert!(!s.can_undo());
     assert_eq!(count(&s, &q("cat")), 3);
     // With nothing, it goes. Exact letters stay as they were given.
-    assert_eq!(s.replace_all(&Query { case: true, ..q("cat") }, "").unwrap(), 3);
+    assert_eq!(s.replace_all(&Query { case: true, ..q("cat") }, "").unwrap().done, 3);
     assert_eq!(see(&s), "a   ca|¶");
-    assert_eq!(s.replace_all(&q("cat"), "x").unwrap(), 0);
+    assert_eq!(s.replace_all(&q("cat"), "x").unwrap().done, 0);
 }
 
 /// Some text around a word that something else encloses.
@@ -106,7 +106,7 @@ const WRAPS: [(&str, &str); 4] = [
 fn a_link_keeps_what_replaces_its_word() {
     for (open_, close) in WRAPS {
         let mut s = open(&around(open_, close));
-        assert_eq!(s.replace_all(&q("word"), "whole dog").unwrap(), 1);
+        assert_eq!(s.replace_all(&q("word"), "whole dog").unwrap().done, 1);
         assert_eq!(see(&s).replace('|', ""), "see whole dog now");
         assert_eq!(saved(&s), saved(&open(&around(open_, close).replace(">word<", ">whole dog<"))));
         // One by one it is the same, and the caret goes on behind it.
@@ -154,9 +154,33 @@ fn notes_and_pictures_between_the_letters_stay() {
     let body = "<w:p><w:r><w:t>the en</w:t></w:r><w:commentRangeStart w:id=\"1\"/><w:r><w:t>d</w:t></w:r>\
                 <w:r><w:footnoteReference w:id=\"2\"/></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:t>. The end.</w:t></w:r></w:p>";
     let mut s = open(body);
-    assert_eq!(s.replace_all(&q("end."), "stop!").unwrap(), 2);
+    assert_eq!(s.replace_all(&q("end."), "stop!").unwrap().done, 2);
     assert_eq!(see(&s).replace('|', ""), "the stop! The stop!");
     for kept in ["<footnoteReference id=\"2\"/>", "<commentRangeStart", "<commentRangeEnd"] {
         assert!(saved(&s).contains(kept), "{kept}: {}", saved(&s));
     }
+}
+
+/// What Write works out itself would come back, or be the writer's own from then on.
+#[test]
+fn what_write_keeps_up_to_date_stays() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = "<w:r><w:instrText xml:space=\"preserve\"> REF there </w:instrText></w:r>";
+    let refer = format!("{}{code}{}<w:r><w:t>one two</w:t></w:r>{}", mark("begin"), mark("separate"), mark("end"));
+    let marked = "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"there\"/><w:r><w:t>one two</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
+    let mut s = open(&(marked.to_string() + &p("two").replace("</w:p>", &format!("{refer}</w:p>"))));
+    assert_eq!(s.replace_all(&q("two"), "2").unwrap(), Replaced { done: 2, all: 3 });
+    // It says the same as what it refers to.
+    s.freshen().unwrap();
+    assert_eq!(see(&s).replace('|', ""), "one 2¶2one 2");
+    // One by one it is told, and looking goes on.
+    for _ in 0..3 {
+        s.find_next(&q("2"), false);
+    }
+    assert!(matches!(s.replace(&q("2"), "two"), Err(Error::Told)));
+    assert_eq!(s.found_here(&s.find(&q("2"))), Some(0));
+    let page = "<w:fldSimple w:instr=\"PAGE\"><w:r><w:t>7</w:t></w:r></w:fldSimple></w:p>";
+    let mut s = open(&p("page ").replace("</w:p>", page));
+    assert!(matches!(s.replace_all(&q("7"), "8"), Err(Error::Told)));
+    assert!(!s.can_undo());
 }

@@ -1,10 +1,12 @@
 //! The citations of a document, in the form that Zotero gives them. That way they can be worked on with both.
 use crate::{
     Editor, NoteKind, NoteRef, Pos, Result, Snapshot,
+    citing::LIST,
     field::Field,
     home::PROPERTIES,
     model::Para,
-    sources::{Source, chance},
+    placing::token,
+    sources::Source,
     xml::{El, parse_fragment},
 };
 use serde_json::{Map, Value, json};
@@ -42,18 +44,10 @@ fn piece(n: usize) -> String {
 
 impl Prefs {
     fn new() -> Prefs {
-        const LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-        let mut left = chance();
-        let letter = |_| {
-            let at = left % LETTERS.len() as u64;
-            left /= LETTERS.len() as u64;
-            char::from(LETTERS[at as usize])
-        };
-        let session: String = (0..8).map(letter).collect();
         let field = El::new("pref").with("name", "fieldType").with("value", "Field");
         let data = El::new("data").with("data-version", 3).with("zotero-version", "Write");
         let style = El::new("style").with("hasBibliography", 1).with("bibliographyStyleHasBeenSet", 0);
-        let data = data.child(El::new("session").with("id", session)).child(style);
+        let data = data.child(El::new("session").with("id", token())).child(style);
         Prefs::Xml(data.child(El::new("prefs").child(field)))
     }
 
@@ -173,6 +167,8 @@ pub struct InText {
     pub own: bool,
     /// All that the field says.
     pub(crate) code: Value,
+    /// What it says about each of the sources.
+    pub(crate) items: Vec<Value>,
 }
 
 /// What the codes of citations begin with, and after it their name for what follows.
@@ -184,6 +180,14 @@ pub(crate) fn json_in(code: &str, begins: &[&str]) -> Option<Value> {
     let name = [words.next()?, words.next()?].join(" ");
     begins.iter().find(|b| b.eq_ignore_ascii_case(&name))?;
     serde_json::from_str(code.get(code.find('{')?..=code.rfind('}')?)?).ok().filter(Value::is_object)
+}
+
+/// Whether the text of a citation is the writer's own.
+fn is_own(code: &Value, p: &Para, f: &Field) -> bool {
+    let props = &code["properties"];
+    let changed = |plain: &str| plain != p.plain_in(f.result.clone());
+    let told = props["dontUpdate"] == true || props["custom"].is_string();
+    f.locked || told || props["plainCitation"].as_str().is_some_and(changed)
 }
 
 /// The sources that citations name. One can have several addresses, of which each citation tells some.
@@ -259,6 +263,12 @@ impl Cited {
         addresses.iter().find_map(|a| self.places.get(a)).map(|at| self.sources[*at].key.clone())
     }
 
+    /// All addresses that the citations have for the source with one of them.
+    pub fn addresses_of(&self, address: &str) -> Vec<String> {
+        let Some(at) = self.places.get(address) else { return Vec::new() };
+        self.places.iter().filter(|p| p.1 == at).map(|p| p.0.clone()).collect()
+    }
+
     /// Whether more than the address of a source is known.
     pub fn has_data(&self, key: &str) -> bool {
         self.places.get(key).is_some_and(|at| !self.sources[*at].data.is_empty())
@@ -266,28 +276,45 @@ impl Cited {
 
     fn read(&mut self, named: &mut Named, p: &Para, f: Field, note: u32) {
         let Some(code) = json_in(&f.code, &ITEMS) else { return };
-        let pos = |at| Pos { para: p.id, at };
-        let cites: Vec<Cite> =
-            code["citationItems"].as_array().into_iter().flatten().filter_map(|i| named.read(i)).collect();
+        let all = code["citationItems"].as_array().into_iter().flatten();
+        let (cites, items) = all.filter_map(|i| Some((named.read(i)?, i.clone()))).unzip();
+        let own = is_own(&code, p, &f);
         let props = &code["properties"];
-        let shown = p.plain_in(f.result.clone());
-        let changed = props["plainCitation"].as_str().is_some_and(|plain| plain != shown);
-        let own = f.locked || changed || props["dontUpdate"] == true || props["custom"].is_string();
         self.all.push(InText {
-            field: Field {
-                range: pos(f.range.start)..pos(f.range.end),
-                result: pos(f.result.start)..pos(f.result.end),
-                code: f.code,
-                locked: f.locked,
-            },
+            field: f.of_para(p.id),
             citation: Citation { cites, note, unsorted: props["unsorted"] == true },
             own,
             code,
+            items,
         });
     }
 }
 
 impl Snapshot {
+    /// The citations in a paragraph, as fields.
+    pub fn citations_in(&self, p: &Para) -> Vec<Field<Pos>> {
+        let is_ours = |f: &Field| json_in(&f.code, &ITEMS).is_some();
+        let fields = if p.has_fields() { p.fields() } else { Vec::new() };
+        fields.into_iter().filter(is_ours).map(|f| f.of_para(p.id)).collect()
+    }
+
+    /// The citation around a place or beside it.
+    pub fn citation_at(&self, pos: Pos) -> Option<Field<Pos>> {
+        let p = self.para(pos.para).filter(|_| self.takes_citations(pos))?;
+        self.citations_in(p).into_iter().find(|f| (f.range.start.at..=f.range.end.at).contains(&pos.at))
+    }
+
+    /// Whether a field is a citation or a list of sources whose text Write works out.
+    pub(crate) fn writes_cites(&self, f: &Field<Pos>) -> bool {
+        let is_list = json_in(&f.code, &[LIST]).is_some();
+        let is_citation = || {
+            let code = json_in(&f.code, &ITEMS)?;
+            let p = self.para(f.range.start.para).filter(|p| p.id == f.range.end.para)?;
+            Some(!is_own(&code, p, &f.within()))
+        };
+        (is_list || is_citation() == Some(true)) && self.knows_cite_style()
+    }
+
     /// The citations in the order in which one reads them: those of a note come where the text refers to it.
     pub fn citations(&self) -> Vec<InText> {
         self.cited().all

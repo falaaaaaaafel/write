@@ -131,19 +131,40 @@ impl Snapshot {
             return None;
         }
         let refs = Refs::new(self, formats, &|_| None);
-        let kept = |f: &Field<Pos>| {
-            let code = f.parts();
-            let whole = f.result.start.para == f.result.end.para;
-            match code.name.as_str() {
-                "TOC" => n == 0 && Plan::read(&code).is_some() && self.table_stays(f).is_none(),
-                "PAGE" | "NUMPAGES" | "SECTION" | "SECTIONPAGES" => true,
-                "STYLEREF" if n > 0 => true,
-                "PAGEREF" => whole && code.arg().is_some_and(|a| refs.marked(a).is_some()),
-                _ => whole && refs.tells(f),
-            }
-        };
         // The last one is around all others.
-        around.into_iter().rev().find(kept)
+        around.into_iter().rev().find(|f| self.is_kept(&refs, n, f))
+    }
+
+    /// Whether Write works out what a field in one of the stories shows.
+    fn is_kept(&self, refs: &Refs, story: usize, f: &Field<Pos>) -> bool {
+        let code = f.parts();
+        let whole = f.result.start.para == f.result.end.para;
+        match code.name.as_str() {
+            "TOC" => story == 0 && Plan::read(&code).is_some() && self.table_stays(f).is_none(),
+            "ADDIN" => self.writes_cites(f),
+            "PAGE" | "NUMPAGES" | "SECTION" | "SECTIONPAGES" => true,
+            "STYLEREF" if story > 0 => true,
+            "PAGEREF" => whole && code.arg().is_some_and(|a| refs.marked(a).is_some()),
+            _ => whole && refs.tells(f),
+        }
+    }
+
+    /// Which of these stretches of paragraphs have something in them that Write works out.
+    pub fn kept_between(&self, formats: &Formats, places: &[(Pos, Pos)]) -> Vec<bool> {
+        let refs = Refs::new(self, formats, &|_| None);
+        let mut order: IdMap<(usize, usize)> = IdMap::default();
+        let mut fields = Vec::new();
+        for (n, story) in self.stories.iter().enumerate() {
+            order.extend(story.paras().iter().enumerate().map(|(i, p)| (p.id, (n, i))));
+            fields.extend(story.fields().into_iter().filter(|f| f.locked || self.is_kept(&refs, n, f)));
+        }
+        let place = |pos: Pos| (order.get(&pos.para).copied(), pos.at);
+        let is_kept = |(a, z): &(Pos, Pos)| {
+            let around = |f: &&Field<Pos>| place(f.range.start) < place(*z) && place(*a) < place(f.range.end);
+            let mut found = fields.iter().filter(around).peekable();
+            found.peek().is_some() && found.all(|f| !f.locked)
+        };
+        places.iter().map(is_kept).collect()
     }
 }
 

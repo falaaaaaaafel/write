@@ -57,6 +57,10 @@ pub enum Error {
         match .0 { NoteKind::Foot => "Footnote", NoteKind::End => "Endnote" }
     )]
     EmptyNote(NoteKind),
+    #[error("There is no source in this file. Write reads BibTeX, RIS and CSL-JSON.")]
+    NoSources,
+    #[error("The text still cites this source. Take its citations out first.")]
+    Cited,
     #[error("{}", stays(.0))]
     Stays(write_doc::Stays),
     #[error("The number of level {0} is too long. It can have up to 31 characters, with up to 9 numbers in it.")]

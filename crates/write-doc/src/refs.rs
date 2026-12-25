@@ -110,14 +110,7 @@ impl<'a> Refs<'a> {
         let order: IdMap<usize> = paras.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         let in_boxes = || boxes.keys().map(|place| &paras[*place]);
         for p in in_boxes() {
-            let pos = |at| Pos { para: p.id, at };
-            let place = |f: Field| Field {
-                range: pos(f.range.start)..pos(f.range.end),
-                result: pos(f.result.start)..pos(f.result.end),
-                code: f.code,
-                locked: f.locked,
-            };
-            fields.extend(p.fields().into_iter().map(place));
+            fields.extend(p.fields().into_iter().map(|f| f.of_para(p.id)));
         }
         fields.sort_by_key(|f| (order[&f.range.start.para], f.range.start.at));
         let codes: Vec<Code> = fields.iter().map(Field::parts).collect();
