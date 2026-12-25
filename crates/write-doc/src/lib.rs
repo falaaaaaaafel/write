@@ -43,6 +43,7 @@ pub mod time;
 pub mod toc;
 pub mod xml;
 mod xref;
+mod zotero;
 
 pub use caption::{Caption, CaptionKind, CaptionNumbers};
 pub use change::{Capitals, CharChange, Like, ParaChange, SIZE_RANGE, SIZES};
@@ -69,6 +70,7 @@ pub use store::read_aside;
 pub use styles::{StyleDraft, leads_to};
 pub use template::Paper;
 pub use xref::{Reference, Show, Target, TargetKind};
+pub use zotero::{Answers, Errand, Talk, Turn};
 
 /// Why a document could not be read, written or edited.
 #[derive(Debug, thiserror::Error)]

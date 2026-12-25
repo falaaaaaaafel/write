@@ -7,6 +7,7 @@ mod bib;
 mod case;
 mod date;
 mod files;
+mod html;
 mod item;
 mod label;
 mod list;
@@ -22,6 +23,7 @@ mod tok;
 mod writer;
 
 pub use files::{FromFile, doi_in, read_file};
+pub use html::{entries_from_html, from_html, to_html};
 pub use item::{Date, Day, Item, Name, parse_date};
 pub use list::{Entry, List, Shape};
 pub use rtf::{from_rtf, to_rtf};

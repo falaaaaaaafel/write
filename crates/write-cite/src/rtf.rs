@@ -60,7 +60,10 @@ pub fn from_rtf(rtf: &str) -> Vec<Run> {
     let mut rest = rtf.chars().peekable();
     while let Some(c) = rest.next() {
         match c {
-            '{' => (held.push(now), skip = 0).1,
+            '{' => {
+                held.push(now);
+                skip = 0;
+            }
             '}' => (now, skip) = (held.pop().unwrap_or(now), 0),
             '\r' | '\n' => {}
             '\\' => {

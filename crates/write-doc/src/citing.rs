@@ -167,6 +167,54 @@ impl Citer {
 /// The properties that make letters look as a style wants, and the names under which they are kept.
 const LOOKS: [&str; 7] = ["b", "bCs", "i", "iCs", "smallCaps", "u", "vertAlign"];
 
+/// Where something stands in the order in which one reads a document: the paragraph and the place in it, and for a note
+/// these where the text refers to it, and then those in the note.
+pub(crate) type Place = (usize, usize, Option<(usize, usize)>);
+
+/// The order in which one reads the text and its notes.
+pub(crate) struct Order {
+    paras: IdMap<usize>,
+    notes: HashMap<NoteRef, Place>,
+    /// The notes that paragraphs are in, and which ones of them they are.
+    inside: IdMap<(NoteRef, usize)>,
+}
+
+impl Order {
+    pub fn of(snap: &Snapshot) -> Order {
+        let mut out = Order { paras: IdMap::default(), notes: HashMap::new(), inside: IdMap::default() };
+        for (n, p) in snap.body().paras().into_iter().enumerate() {
+            out.paras.insert(p.id, n);
+            for (at, note, _) in NoteRef::all_in(p) {
+                out.notes.entry(note).or_insert((n, at, None));
+            }
+        }
+        for (note, group) in snap.all_notes() {
+            let paras = group.paras().into_iter().enumerate();
+            out.inside.extend(paras.map(|(n, p)| (p.id, (note.clone(), n))));
+        }
+        out
+    }
+
+    /// Where a place comes. `None` for what is neither in the text nor in a note that it refers to.
+    pub fn place(&self, pos: Pos) -> Option<Place> {
+        if let Some(n) = self.paras.get(&pos.para) {
+            return Some((*n, pos.at, None));
+        }
+        let (note, n) = self.inside.get(&pos.para)?;
+        self.notes.get(note).map(|p| (p.0, p.1, Some((*n, pos.at))))
+    }
+
+    /// The note that a paragraph is in.
+    pub fn note_with(&self, para: NodeId) -> Option<NoteRef> {
+        self.inside.get(&para).map(|n| n.0.clone())
+    }
+
+    /// The notes that the text refers to, with the places where it does.
+    pub fn notes(&self) -> Vec<(Place, NoteRef)> {
+        self.notes.iter().map(|(note, place)| (*place, note.clone())).collect()
+    }
+}
+
 /// How letters look that a style wants to look like this, where the rest of the text looks like `base`.
 fn dressed(base: &Props, l: Looks) -> Props {
     let mut out = base.clone();
@@ -287,14 +335,9 @@ impl Snapshot {
 
     /// How many citations come before a place.
     fn citations_before(&self, at: Pos, cited: &Cited) -> usize {
-        let order: IdMap<usize> = self.body().paras().iter().enumerate().map(|(n, p)| (p.id, n)).collect();
-        // One in a note comes where the text refers to that.
-        let place = |pos: Pos| match self.note_with(pos.para) {
-            Some(note) => self.refers_to(&note).map(|p| (order.get(&p.para).copied(), p.at, Some(pos.at))),
-            None => Some((order.get(&pos.para).copied(), pos.at, None)),
-        };
-        let here = place(at);
-        cited.all.iter().take_while(|c| place(c.field.range.start) < here).count()
+        let order = Order::of(self);
+        let here = order.place(at);
+        cited.all.iter().take_while(|c| order.place(c.field.range.start) < here).count()
     }
 
     /// All addresses that citations have for a source.
@@ -382,19 +425,10 @@ impl Editor<'_> {
     /// Lets a citation show a text, and keeps in it that this is what its style wants.
     fn write_citation(&mut self, c: &InText, text: &[Run], out: &mut Vec<Moved>) -> Result<()> {
         let (field, para) = (&c.field, c.field.range.start.para);
-        let p = self.para(para)?;
-        if p.struck(field.range.start.at) {
+        if self.para(para)?.struck(field.range.start.at) {
             return Ok(());
         }
-        let mark = p.run_at(field.range.start.at).map(|r| r.props.clone()).unwrap_or_default();
-        let range = field.result.start.at..field.result.end.at;
-        let first = p.seen_in(range).first().and_then(|s| p.run_at(s.0)).map(|r| r.props.clone());
-        // It looks like the text around it, and what its style wants comes on top of that.
-        let base = first.map(|first| LOOKS.iter().fold(first, |b, k| b.with(k, mark.get(k)))).unwrap_or(mark);
-        let base = base.with("vertAlign", None);
-        let from = self.room(field, out)?;
-        let len = field.result.end.at - field.result.start.at;
-        self.swap(from, len, &letters(text, &base), out)?;
+        self.say(field, text, out)?;
         let mut code = c.code.clone();
         if !code["properties"].is_object() {
             code["properties"] = json!({});
@@ -404,6 +438,40 @@ impl Editor<'_> {
         code["properties"]["plainCitation"] = json!(plain);
         code["properties"]["noteIndex"] = json!(c.citation.note);
         self.set_code(para, &field.within(), &with_json(&field.code, &code), out)
+    }
+
+    /// Lets a field in one paragraph show a text.
+    pub(crate) fn say(&mut self, field: &Field<Pos>, text: &[Run], out: &mut Vec<Moved>) -> Result<()> {
+        let p = self.para(field.range.start.para)?;
+        let mark = p.run_at(field.range.start.at).map(|r| r.props.clone()).unwrap_or_default();
+        let range = field.result.start.at..field.result.end.at;
+        let first = p.seen_in(range).first().and_then(|s| p.run_at(s.0)).map(|r| r.props.clone());
+        // It looks like the text around it, and what its style wants comes on top of that.
+        let base = first.map(|first| LOOKS.iter().fold(first, |b, k| b.with(k, mark.get(k)))).unwrap_or(mark);
+        let base = base.with("vertAlign", None);
+        let from = self.room(field, out)?;
+        let len = field.result.end.at - field.result.start.at;
+        self.swap(from, len, &letters(text, &base), out)
+    }
+
+    /// Lets a list show entries that Write did not work out. With `anew` their lines stand as `shape` says also if the
+    /// document has a style for them.
+    pub(crate) fn show_entries(
+        &mut self,
+        snap: &Snapshot,
+        field: &Field<Pos>,
+        entries: Vec<Entry>,
+        shape: Shape,
+        anew: bool,
+        out: &mut Vec<Moved>,
+    ) -> Result<()> {
+        let shown = Shown { texts: Vec::new(), lists: vec![entries], shape };
+        if anew {
+            self.list_style(&shown, true)?;
+        }
+        let none = Vec::new;
+        let list = SourceList { field: field.clone(), uncited: none(), omitted: none(), custom: Vec::new() };
+        self.write_list(snap, &list, &shown.lists[0], None, &shown, out)
     }
 
     /// Puts letters in the place of others. What says the same and looks the same stays.

@@ -59,6 +59,10 @@ pub enum Error {
     EmptyNote(NoteKind),
     #[error("There is no source in this file. Write reads BibTeX, RIS and CSL-JSON.")]
     NoSources,
+    #[error(
+        "This document keeps its citations as bookmarks. Switch them to fields in Word first, with the document preferences of Zotero."
+    )]
+    Bookmarks,
     #[error("The text still cites this source. Take its citations out first.")]
     Cited,
     #[error("{}", stays(.0))]

@@ -194,7 +194,7 @@ impl Session {
     }
 
     /// The field of the citation at the caret, or of the only one in the note whose mark is there.
-    fn citation_field(&self) -> Option<Field<write_doc::Pos>> {
+    pub(crate) fn citation_field(&self) -> Option<Field<write_doc::Pos>> {
         let snap = self.snapshot();
         let (from, to) = snap.ordered(self.selection())?;
         if let Some(f) = snap.citation_at(from).filter(|_| from.para == to.para) {

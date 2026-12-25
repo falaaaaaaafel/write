@@ -25,7 +25,8 @@ pub struct CiteStyle {
 }
 
 /// What Zotero keeps in the properties of a document. All that is not about the style stays as it is.
-enum Prefs {
+#[derive(Clone, Debug)]
+pub(crate) enum Prefs {
     /// As Zotero has written it since long.
     Xml(El),
     Json(Value),
@@ -37,6 +38,13 @@ const LONGEST: usize = 255;
 
 /// The numbers that Zotero has for notes.
 const NOTES: [(i64, NoteKind); 2] = [(1, NoteKind::Foot), (2, NoteKind::End)];
+
+impl NoteKind {
+    /// The kind of notes with a number of Zotero. `None` is the text itself.
+    pub(crate) fn of_zotero(number: i64) -> Option<NoteKind> {
+        NOTES.iter().find(|n| n.0 == number).map(|n| n.1)
+    }
+}
 
 fn piece(n: usize) -> String {
     format!("property:{PIECE}{n}")
@@ -51,14 +59,72 @@ impl Prefs {
         Prefs::Xml(data.child(El::new("prefs").child(field)))
     }
 
-    fn read(text: &str) -> Option<Prefs> {
+    pub(crate) fn read(text: &str) -> Option<Prefs> {
         match text.trim_start().starts_with('{') {
             true => serde_json::from_str(text).ok().filter(Value::is_object).map(Prefs::Json),
             false => parse_fragment(text).ok().filter(|e| e.name == "data").map(Prefs::Xml),
         }
     }
 
-    fn style(&self) -> Option<CiteStyle> {
+    /// What citations are in a document, by the name that Zotero has for it.
+    pub(crate) fn field_type(&self) -> Option<String> {
+        match self {
+            Prefs::Xml(data) => {
+                let pref = data.get("prefs")?.els().find(|e| e.attr("name") == Some("fieldType"))?;
+                pref.attr("value").map(str::to_string)
+            }
+            Prefs::Json(data) => data["prefs"]["fieldType"].as_str().map(str::to_string),
+        }
+    }
+
+    pub(crate) fn set_field_type(&mut self, name: &str) {
+        self.set_pref("fieldType", json!(name));
+    }
+
+    fn set_pref(&mut self, name: &str, value: Value) {
+        match self {
+            Prefs::Xml(data) => {
+                if data.get("prefs").is_none() {
+                    *data = std::mem::take(data).child(El::new("prefs"));
+                }
+                let Some(prefs) = data.get_mut("prefs") else { return };
+                let is_it = |e: &El| e.attr("name") == Some(name);
+                if !prefs.els().any(is_it) {
+                    *prefs = std::mem::take(prefs).child(El::new("pref").with("name", name));
+                }
+                let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                prefs.els_mut().filter(|e| is_it(e)).for_each(|e| e.set("value", &value));
+            }
+            Prefs::Json(data) => {
+                if !data["prefs"].is_object() {
+                    data["prefs"] = json!({});
+                }
+                data["prefs"][name] = value;
+            }
+        }
+    }
+
+    /// Whether both say the same about the document. Zotero also keeps there who worked on it last.
+    pub(crate) fn is_like(&self, other: &Prefs) -> bool {
+        let bare = |p: &Prefs| match p.clone() {
+            Prefs::Xml(mut data) => {
+                data.unset("zotero-version");
+                if let Some(e) = data.get_mut("session") {
+                    e.unset("id");
+                }
+                data.to_string()
+            }
+            Prefs::Json(mut data) => {
+                if let Some(data) = data.as_object_mut() {
+                    ["sessionID", "zoteroVersion"].iter().for_each(|n| drop(data.shift_remove(*n)));
+                }
+                data.to_string()
+            }
+        };
+        bare(self) == bare(other)
+    }
+
+    pub(crate) fn style(&self) -> Option<CiteStyle> {
         let (id, language, notes) = match self {
             Prefs::Xml(data) => {
                 let style = data.get("style")?;
@@ -72,7 +138,7 @@ impl Prefs {
                 (style["styleID"].as_str()?, style["locale"].as_str(), notes)
             }
         };
-        let notes = NOTES.iter().find(|n| Some(n.0) == notes).map(|n| n.1);
+        let notes = notes.and_then(NoteKind::of_zotero);
         Some(CiteStyle { id: id.to_string(), language: language.unwrap_or_default().to_string(), notes })
     }
 
@@ -87,28 +153,16 @@ impl Prefs {
                     style.set("id", &s.id);
                     style.set("locale", &s.language);
                 }
-                if data.get("prefs").is_none() {
-                    *data = std::mem::take(data).child(El::new("prefs"));
-                }
-                if let Some(prefs) = data.get_mut("prefs") {
-                    let about_notes = |e: &El| e.attr("name") == Some("noteType");
-                    if !prefs.els().any(about_notes) {
-                        *prefs = std::mem::take(prefs).child(El::new("pref").with("name", "noteType"));
-                    }
-                    prefs.els_mut().filter(|e| about_notes(e)).for_each(|e| e.set("value", notes));
-                }
             }
             Prefs::Json(data) => {
-                for part in ["style", "prefs"] {
-                    if !data[part].is_object() {
-                        data[part] = json!({});
-                    }
+                if !data["style"].is_object() {
+                    data["style"] = json!({});
                 }
                 data["style"]["styleID"] = json!(s.id);
                 data["style"]["locale"] = json!(s.language);
-                data["prefs"]["noteType"] = json!(notes);
             }
         }
+        self.set_pref("noteType", json!(notes));
     }
 }
 
@@ -122,7 +176,7 @@ impl std::fmt::Display for Prefs {
 }
 
 impl Snapshot {
-    fn cite_prefs(&self) -> Option<Prefs> {
+    pub(crate) fn cite_prefs(&self) -> Option<Prefs> {
         let text = |n| self.properties.get(&piece(n)).map(|e| e.text());
         Prefs::read(&(1..).map_while(text).collect::<String>())
     }
@@ -141,7 +195,7 @@ impl Editor<'_> {
         self.keep_prefs(&prefs)
     }
 
-    fn keep_prefs(&mut self, prefs: &Prefs) -> Result<()> {
+    pub(crate) fn keep_prefs(&mut self, prefs: &Prefs) -> Result<()> {
         let letters: Vec<char> = prefs.to_string().chars().collect();
         let pieces: Vec<String> = letters.chunks(LONGEST).map(|c| c.iter().collect()).collect();
         for (n, text) in pieces.iter().enumerate() {

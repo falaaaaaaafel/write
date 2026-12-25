@@ -87,15 +87,17 @@ impl Editor<'_> {
             "citationID": token(), "properties": { "formattedCitation": "", "plainCitation": "", "noteIndex": 0 },
             "citationItems": items, "schema": SCHEMA
         });
-        let code = format!("{CITATION} {code}");
         let notes = self.snapshot().cite_style().and_then(|s| s.notes).filter(|_| self.is_body(at.para));
-        match notes {
-            Some(kind) => self.note_saying(at, kind, &[(code, String::new())]),
-            None => {
-                let look = self.typing_props(at)?;
-                self.insert_items(at, &field_items(&code, "", &look, &look))
-            }
+        self.put_citation(at, &format!("{CITATION} {code}"), notes)
+    }
+
+    /// Puts the field of a citation at a place, in a note of its own if it gets one, and returns where the text goes on.
+    pub(crate) fn put_citation(&mut self, at: Pos, code: &str, note: Option<NoteKind>) -> Result<Pos> {
+        if let Some(kind) = note {
+            return self.note_saying(at, kind, &[(code.to_string(), String::new())]);
         }
+        let look = self.typing_props(at)?;
+        self.insert_items(at, &field_items(code, "", &look, &look))
     }
 
     /// Makes a note with nothing but these fields, by their codes and what they show, and returns the place after its
@@ -183,6 +185,17 @@ impl Editor<'_> {
     /// Puts a list of all that is cited at a place in the text, between paragraphs, below a title if it gets one. Its
     /// entries come when the fields are brought up to date.
     pub fn insert_source_list(&mut self, at: Pos, title: Option<&str>, moved: &mut Vec<Moved>) -> Result<()> {
+        let code = json!({ "uncited": [], "omitted": [], "custom": [] });
+        self.put_source_list(at, title, &format!("{LIST} {code} CSL_BIBLIOGRAPHY"), moved)
+    }
+
+    pub(crate) fn put_source_list(
+        &mut self,
+        at: Pos,
+        title: Option<&str>,
+        code: &str,
+        moved: &mut Vec<Moved>,
+    ) -> Result<()> {
         let room = self.make_room(at, false, moved)?;
         let mut xml = String::new();
         if let Some(title) = title {
@@ -195,9 +208,8 @@ impl Editor<'_> {
         }
         let head = self.insert_xml(at.para, room.after, &(xml + "<w:p/>"))?.pop();
         let Some(head) = head else { return Err(Error::Edit("there is no place for a list".into())) };
-        let code = json!({ "uncited": [], "omitted": [], "custom": [] });
         let look = Props::default();
-        let field = field_items(&format!("{LIST} {code} CSL_BIBLIOGRAPHY"), "", &look, &look);
+        let field = field_items(code, "", &look, &look);
         let end = self.insert_items(Pos { para: head, at: 0 }, &field)?;
         self.fill_room(at, room, end, moved)
     }
@@ -207,8 +219,19 @@ impl Editor<'_> {
         self.set_cite_style(style)?;
         let snap = self.snapshot().clone();
         let all = snap.citations();
-        match style.notes {
-            None => self.cite_in_text(&snap, &all, moved),
+        self.place_citations(&snap, &all, style.notes, moved)
+    }
+
+    /// Moves these citations into notes of a kind, or into the text.
+    pub(crate) fn place_citations(
+        &mut self,
+        snap: &Snapshot,
+        all: &[InText],
+        notes: Option<NoteKind>,
+        moved: &mut Vec<Moved>,
+    ) -> Result<()> {
+        match notes {
+            None => self.cite_in_text(snap, all, moved),
             Some(kind) => {
                 let inside = |c: &InText| snap.note_with(c.field.range.start.para).filter(|n| n.kind != kind);
                 let other: Vec<NoteRef> = all.iter().filter_map(inside).collect();

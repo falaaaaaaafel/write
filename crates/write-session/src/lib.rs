@@ -30,6 +30,7 @@ mod settings;
 mod sort;
 mod tables;
 mod typing;
+mod zotero;
 
 pub use captions::Captioned;
 pub use caret::{Marked, Motion, Unit};
