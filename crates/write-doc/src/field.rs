@@ -195,7 +195,25 @@ impl Obj {
         }
     }
 
+    /// The mark that it is, if it is written as most are. That is told from its text alone, as a document can have
+    /// thousands of them.
+    fn usual_mark(&self) -> Option<Mark> {
+        match &*self.xml {
+            r#"<w:fldChar w:fldCharType="begin"/>"# => return Some(Mark::Begin { locked: false }),
+            r#"<w:fldChar w:fldCharType="separate"/>"# => return Some(Mark::Result),
+            r#"<w:fldChar w:fldCharType="end"/>"# => return Some(Mark::End),
+            _ => {}
+        }
+        let (head, text) = self.xml.strip_suffix("</w:instrText>")?.split_once('>')?;
+        let usual = matches!(head, "<w:instrText" | r#"<w:instrText xml:space="preserve""#);
+        let plain = usual && !text.contains(['<', '\r']);
+        plain.then(|| quick_xml::escape::unescape(text).ok().map(|t| Mark::Code(t.into_owned())))?
+    }
+
     pub(crate) fn mark(&self) -> Option<Mark> {
+        if let Some(usual) = self.usual_mark() {
+            return Some(usual);
+        }
         let locked = |e: &El| e.attr("w:fldLock").is_some_and(|v| matches!(v, "1" | "true" | "on"));
         match (self.name(), self.kind) {
             ("w:fldChar", _) => {

@@ -2,8 +2,9 @@
 use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::{Path, PathBuf};
+use write_cite::Cite;
 use write_doc::{
-    CharChange, Edge, Keep, Line, NoteKind, PageChange, ParaChange, Start, Wrapping,
+    CharChange, Edge, Errand, Keep, Line, NoteKind, PageChange, ParaChange, Start, Wrapping,
     format::{Align, LineHeight, LineStyle, VAlign},
     lists::ListKind,
     table::TableChange,
@@ -114,6 +115,8 @@ pub enum Drop {
     ContentsLevel,
     NextNote,
     ConvertNotes,
+    Bibliography,
+    Zotero,
 }
 
 impl Drop {
@@ -154,6 +157,8 @@ impl Drop {
             Drop::ContentsLevel => "Add Text",
             Drop::NextNote => "Next Footnote",
             Drop::ConvertNotes => "Convert Notes",
+            Drop::Bibliography => "Bibliography",
+            Drop::Zotero => "Zotero",
         }
     }
 }
@@ -385,6 +390,24 @@ pub enum Act {
     DeleteNote,
     /// The dialog for how notes look and are numbered.
     NoteOptions,
+    /// Dialogs for citations. What a citation that is being made has so far goes along with those for the sources, so
+    /// that one can go back to it.
+    Cite(Option<Vec<Cite>>),
+    /// The sources of the document, with one of them chosen.
+    Sources(Option<String>, Option<Vec<Cite>>),
+    /// What is known about one of them, or about a new one.
+    EditSource(Option<String>, Option<Vec<Cite>>),
+    CiteStyle,
+    /// Takes the citation at the caret out of the text.
+    DeleteCitation,
+    /// Puts in a list of all that is cited, with a title or without.
+    SourceList(Option<&'static str>),
+    /// Writes all citations and the lists of sources anew.
+    UpdateCitations,
+    /// Lets a running Zotero do something, answers what it asks, or stops to wait for it.
+    Zotero(Errand),
+    TellZotero(i64),
+    LeaveZotero,
     /// Dialogs: for a caption, for a reference to another place, for bookmarks and for a link.
     Caption,
     CrossReference,

@@ -2,6 +2,7 @@
 use crate::{
     act::{Act, Do, Drop, key_name},
     assets::has_icon,
+    field::Field,
     home::{Spots, spotted},
     keytips::{Does, listing},
     motion::{SPRING, Slide},
@@ -9,10 +10,10 @@ use crate::{
     theme::{between, floating, knob, raised, theme, tile_ground},
 };
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, Bounds, BoxShadow, Context, Corners, Div, ElementId, FontWeight, Global,
-    Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
-    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, Stateful, StyleRefinement, Svg, Task,
-    Toggled, Window, canvas, div, fill, point, prelude::*, size, svg,
+    AnimationExt, AnyElement, App, AppContext, Bounds, BoxShadow, Context, Corners, Div, ElementId, Entity, Focusable,
+    FontWeight, Global, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Render, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, Stateful,
+    StyleRefinement, Svg, Task, Toggled, Window, canvas, div, fill, point, prelude::*, size, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -221,14 +222,21 @@ pub fn small(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: 
         .child(name)
 }
 
-/// The same for one that opens a list.
-pub fn small_opener(image: &'static str, tone: Hsla, of: Drop, on: bool, spots: &Spots, open: bool) -> Div {
+/// Three small buttons are as high together as a group is.
+pub fn stack() -> Div {
+    div().flex().flex_col().justify_center().gap(px(1.))
+}
+
+/// One of those three.
+pub fn low(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: bool) -> Stateful<Div> {
+    small(image, tone, name, act, on).h(px(24.)).gap(px(7.)).pl(px(6.)).pr(px(9.))
+}
+
+/// One of them that opens a list.
+pub fn low_opener(image: &'static str, tone: Hsla, of: Drop, on: bool, spots: &Spots, open: bool) -> Div {
     let t = theme();
-    let button = small(image, tone, of.name(), Act::Drop(of), on)
-        .aria_expanded(open)
-        .child(icon("caret-down", 9., t.quiet))
-        .when(open, |d| d.bg(t.chosen));
-    spotted(button, of, spots)
+    let button = low(image, tone, of.name(), Act::Drop(of), on).aria_expanded(open);
+    spotted(button.child(icon("caret-down", 9., t.quiet)).when(open, |d| d.bg(t.chosen)), of, spots)
 }
 
 /// Makes a round button a little smaller while it is held down, around the same middle.
@@ -334,6 +342,19 @@ pub fn boxed(focused: bool) -> Div {
 pub fn framed(focused: bool) -> Div {
     let t = theme();
     boxed(focused).bg(t.surface).border_color(if focused { t.chosen_edge } else { t.box_edge })
+}
+
+/// A box to type any text in.
+pub fn text_box(field: &Entity<Field>, w: &Window, cx: &App) -> Div {
+    let inside = div().flex_1().min_w_0().child(field.clone());
+    framed(field.focus_handle(cx).is_focused(w)).child(inside)
+}
+
+/// One for the words to look for in a list.
+pub fn search_box(field: &Entity<Field>, w: &Window, cx: &App) -> Div {
+    let inside = div().flex_1().min_w_0().child(field.clone());
+    let sign = icon("magnifying-glass", 14., theme().quiet);
+    framed(field.focus_handle(cx).is_focused(w)).gap(px(8.)).child(sign).child(inside)
 }
 
 /// A button with a small sign, next to a box.

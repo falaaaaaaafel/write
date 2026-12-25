@@ -8007,6 +8007,7 @@ dependencies = [
  "tiny-skia",
  "unicode-segmentation",
  "ureq",
+ "write-cite",
  "write-doc",
  "write-layout",
  "write-session",

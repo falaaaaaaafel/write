@@ -762,6 +762,14 @@ impl Desk {
             Act::UpdateContents => drop(self.edit(cx, Session::renew_contents)),
             Act::RemoveContents => drop(self.edit(cx, Session::remove_contents)),
             Act::ContentsLevel(level) => drop(self.edit(cx, |s| s.set_contents_level(*level))),
+            Act::DeleteCitation => {
+                let here = self.session.borrow().citation_here();
+                if let Some(c) = here {
+                    self.edit(cx, |s| s.change_citation(&c, &[]));
+                }
+            }
+            Act::SourceList(title) => drop(self.edit(cx, |s| s.insert_source_list(*title))),
+            Act::UpdateCitations => drop(self.edit(cx, Session::renew_citations)),
             Act::UpdateAll => drop(self.edit(cx, Session::renew)),
             Act::UpdateFields => drop(self.edit(cx, |s| match s.contents_here() {
                 Some(_) => s.renew_contents(),

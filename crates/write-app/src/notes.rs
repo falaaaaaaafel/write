@@ -2,7 +2,7 @@
 use crate::{
     act::{Act, Drop},
     desk::Desk,
-    kit::{big, group, small},
+    kit::{big, group, low, stack},
     popup::Item,
     size::px,
     theme::theme,
@@ -23,29 +23,26 @@ impl Shell {
             (s.can_note(), NoteKind::ALL.iter().any(|k| s.has_notes(*k)), inside)
         });
         let (can, some, inside) = here.unwrap_or_default();
-        let column = || div().flex().flex_col().justify_center().gap(px(2.0));
         let cross = match inside {
-            false => small("eye", t.violet, "Show Note", Act::CrossNote, some),
-            true => small("eye", t.violet, "Back to Text", Act::CrossNote, true),
+            false => low("eye", t.violet, "Show Note", Act::CrossNote, some),
+            true => low("eye", t.violet, "Back to Text", Act::CrossNote, true),
         };
-        let row =
-            div()
-                .flex()
-                .gap(px(2.0))
-                .child(big("text-superscript", t.rose, "Insert Footnote", Act::Note(NoteKind::Foot), can))
-                .child(
-                    column()
-                        .child(small("article", t.rose, "Insert Endnote", Act::Note(NoteKind::End), can))
-                        .child(small("asterisk", t.rose, "Own Mark…", Act::OwnMark, can)),
-                )
-                .child(column().child(self.small_opener("arrow-down", t.violet, Drop::NextNote, some)).child(cross))
-                .child(column().child(self.small_opener("swap", t.blue, Drop::ConvertNotes, some)).child(small(
-                    "sliders-horizontal",
-                    t.blue,
-                    "Note Options…",
-                    Act::NoteOptions,
-                    true,
-                )));
+        let row = div()
+            .flex()
+            .gap(px(2.0))
+            .child(big("text-superscript", t.rose, "Insert Footnote", Act::Note(NoteKind::Foot), can))
+            .child(
+                stack()
+                    .child(low("article", t.rose, "Insert Endnote", Act::Note(NoteKind::End), can))
+                    .child(low("asterisk", t.rose, "Own Mark…", Act::OwnMark, can))
+                    .child(low("sliders-horizontal", t.blue, "Note Options…", Act::NoteOptions, true)),
+            )
+            .child(
+                stack()
+                    .child(self.low_opener("arrow-down", t.violet, Drop::NextNote, some))
+                    .child(cross)
+                    .child(self.low_opener("swap", t.blue, Drop::ConvertNotes, some)),
+            );
         group("Footnotes", row)
     }
 }

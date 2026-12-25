@@ -10,6 +10,7 @@ fn open(name: &str, body: &str, cx: &mut TestAppContext) -> App {
     let folder = Folder::new(name);
     let file = folder.document("a.docx", body);
     let mut app = start(Some(file), cx);
+    app.widen();
     app.tap("References tab");
     app
 }

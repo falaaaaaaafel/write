@@ -26,6 +26,7 @@ skrifa = "0.50"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 unicode-segmentation = "1"
 ureq = { version = "3.6", default-features = false, features = ["gzip", "platform-verifier", "rustls-no-provider"] }
+write-cite = { path = "../write-cite" }
 write-doc = { path = "../write-doc" }
 write-layout = { path = "../write-layout" }
 write-session = { path = "../write-session" }

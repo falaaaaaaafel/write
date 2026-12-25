@@ -308,11 +308,6 @@ impl Session {
         })
     }
 
-    /// Whether the document has a list of its sources.
-    pub fn has_source_list(&self) -> bool {
-        self.snapshot().has_source_list()
-    }
-
     /// Writes all citations and lists anew, also those that no change had to do with.
     pub fn renew_citations(&mut self) -> Result<(), Error> {
         self.around_text(|e, _, moved| {

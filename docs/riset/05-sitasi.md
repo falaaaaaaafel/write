@@ -58,3 +58,38 @@ Gaya dan bahasa CSL berlisensi CC BY-SA 3.0. Syaratnya: menyebut proyek CSL deng
   pustaka itu berhenti mendadak: tanggal, dan entri yang saling merujuk berputar. **[DIUKUR]**
 - 900.000 berkas yang dirusak secara acak dibaca tanpa ada yang membuat program berhenti. **[DIUKUR]**
 - Satu kesalahan hanya menghilangkan isian yang salah itu, dan nama entrinya disebut kepada pengguna.
+
+## Sitasi di dalam Write
+
+- Sitasi dan daftar pustaka adalah field Zotero, jadi dokumennya bisa diteruskan di Word dengan plugin Zotero.
+  Sumber yang tidak berasal dari pustaka Zotero mendapat alamat sendiri (`urn:uuid:…`). Zotero lalu memakai data
+  yang tertanam di sitasinya. Kode sitasinya diuji terhadap bentuk yang tersimpan di dokumen nyata, belum terhadap
+  Zotero yang berjalan.
+- Sumber yang belum disitasi disimpan di bagian XML milik dokumen, tidak di teksnya. Zotero dan Word mengabaikannya.
+- Sitasi dihitung ulang bila kodenya, gayanya, atau sitasi lain yang memengaruhinya berubah. Teks yang diubah tangan
+  (`dontUpdate`) dan sitasi dengan gaya yang tidak dikenal Write tidak ditulis ulang.
+- Membuka dan menyimpan dokumen tanpa menyuntingnya tidak mengubah satu sitasi pun.
+- Di dokumen berisi 1.500 sitasi dan 95 sumber: satu ketikan 3 ms, menambah satu sitasi 0,3 detik, dan pratinjau di
+  dialog 0,08 detik. **[DIUKUR]**
+
+## Berbicara dengan Zotero yang terbuka
+
+Zotero menyediakan antarmuka HTTP untuk program pengolah kata di `http://127.0.0.1:23119/connector/document/`.
+
+1. Write mengirim satu perintah ke `execCommand`: `addEditCitation`, `addEditBibliography`, `refresh`, atau
+   `setDocPrefs`.
+2. Zotero membalas dengan permintaan, misalnya "daftar semua field" atau "tulis teks ini di field itu". Write
+   menjawab lewat `respond`, dan Zotero membalas dengan permintaan berikutnya sampai `Document.complete`.
+3. Selama itu Write mencatat perubahannya tanpa menyentuh dokumen. Baru di akhir semuanya dipasang sebagai satu
+   langkah, jadi satu Ctrl+Z membatalkannya.
+
+- Dokumen tidak bisa disunting selama percakapan berlangsung. Bila pengguna berhenti menunggu, dokumennya tetap seperti
+  semula. Percakapannya diteruskan di belakang layar sampai selesai, karena Zotero menolak permintaan berikutnya
+  selama satu percakapan masih terbuka.
+- Dokumen yang sitasinya disimpan sebagai bookmark tidak bisa dipakai lewat antarmuka ini, dan Write mengatakannya.
+- Percakapannya diuji dengan tiruan Zotero yang meniru urutan permintaan di kode sumbernya, bukan dengan Zotero asli.
+
+## Internet
+
+Satu-satunya alamat di internet yang dihubungi adalah `https://doi.org/`, dan hanya ketika tombol "Look Up" di dialog
+Sources ditekan. Yang dikirim hanya nomor DOI-nya. Jawabannya diuji dengan server tiruan di komputer sendiri.

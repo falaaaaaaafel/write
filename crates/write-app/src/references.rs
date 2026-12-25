@@ -2,7 +2,8 @@
 //! such a table will look.
 use crate::{
     act::{Act, Drop},
-    kit::{big, group, shelf, small},
+    citations::citation_menu,
+    kit::{big, group, low, shelf, small, stack},
     notes::note_menu,
     popup::{Item, Pick},
     size::px,
@@ -24,7 +25,6 @@ impl Shell {
         let t = theme();
         let here = self.session(cx, |s| (s.contents_here().is_some(), s.captioned().is_some(), s.takes_contents()));
         let (inside, captions, takes) = here.unwrap_or_default();
-        let column = || div().flex().flex_col().justify_center().gap(px(2.0));
         shelf()
             .child(group(
                 "Table of Contents",
@@ -32,21 +32,29 @@ impl Shell {
                     .flex()
                     .gap(px(2.0))
                     .child(self.opener_if(takes || inside, "list-dashes", t.blue, Drop::Contents))
-                    .child(self.opener_if(takes, "text-h", t.blue, Drop::ContentsLevel))
-                    .child(big("arrows-clockwise", t.green, "Update Table", Act::UpdateContents, inside)),
+                    .child(stack().child(self.low_opener("text-h", t.blue, Drop::ContentsLevel, takes)).child(low(
+                        "arrows-clockwise",
+                        t.green,
+                        "Update Table",
+                        Act::UpdateContents,
+                        inside,
+                    ))),
             ))
             .child(self.footnotes(cx))
+            .child(self.citations(cx))
             .child(group(
                 "Captions",
                 div()
                     .flex()
                     .gap(px(2.0))
                     .child(big("subtitles", t.amber, "Insert Caption…", Act::Caption, captions))
-                    .child(
-                        column().child(small("images", t.amber, "Table of Figures…", Act::Figures, takes)).child(
-                            small("arrow-bend-up-right", t.violet, "Cross-reference…", Act::CrossReference, true),
-                        ),
-                    ),
+                    .child(stack().child(low("images", t.amber, "Table of Figures…", Act::Figures, takes)).child(low(
+                        "arrow-bend-up-right",
+                        t.violet,
+                        "Cross-reference…",
+                        Act::CrossReference,
+                        true,
+                    ))),
             ))
             .into_any_element()
     }
@@ -115,7 +123,8 @@ pub fn level_items(s: &Session) -> Vec<Item> {
 /// What can be done with the note, the table of contents and the link at the caret.
 pub fn reference_menu(s: &Session) -> Vec<Item> {
     let t = theme();
-    let mut items = note_menu(s);
+    let mut items = citation_menu(s);
+    items.extend(note_menu(s));
     if s.contents_here().is_some() {
         items.extend([
             Item::act("arrows-clockwise", t.green, "Update Table", Act::UpdateContents, true),

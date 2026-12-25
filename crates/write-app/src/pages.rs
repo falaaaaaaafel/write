@@ -4,7 +4,7 @@ use crate::{
     amount::{Amount, Confirmed, Measure, Moved},
     desk::Desk,
     files::paper,
-    kit::{bare, big, flag, group, icon, opener, shelf, small, small_opener},
+    kit::{bare, big, flag, group, icon, low_opener, opener, shelf, small},
     page_form::paper_name,
     popup::{Item, Pick},
     sections::{break_items, column_items, orientation_items, page_choice, turned},
@@ -162,8 +162,8 @@ impl Shell {
     }
 
     /// A small button that opens a list, which has nothing to offer at times.
-    pub(crate) fn small_opener(&self, image: &'static str, tone: gpui::Hsla, of: Drop, on: bool) -> Div {
-        small_opener(image, tone, of, on, &self.home.spots, self.is_open(of))
+    pub(crate) fn low_opener(&self, image: &'static str, tone: gpui::Hsla, of: Drop, on: bool) -> Div {
+        low_opener(image, tone, of, on, &self.home.spots, self.is_open(of))
     }
 
     pub(crate) fn insert_tab(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -39,6 +39,8 @@ icons! {
     "list-dashes" "list-dashes-fill" "text-h" "text-h-fill" "link" "link-fill" "link-break" "bookmark-simple" "bookmark-simple-fill"
     "article" "article-fill" "arrows-clockwise-fill" "subtitles-fill" "arrow-bend-up-right" "arrow-bend-up-right-fill"
     "arrow-square-out" "globe-simple" "asterisk" "eye" "text-superscript-fill"
+    "quotes" "quotes-fill" "books" "books-fill" "plugs-connected" "plugs-connected-fill" "book" "book-open" "newspaper"
+    "graduation-cap" "scales" "file-text" "chats-circle"
 }
 
 /// Whether there is an icon with this name.

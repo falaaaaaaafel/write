@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use util::*;
 use write_app::{
     keytips::Controls,
+    net::Places,
     spread::Zoom,
     theme::{on_page, theme},
     window::Shell,
@@ -544,6 +545,14 @@ const REFERENCES: &[Case] = &[
     ("Insert Caption…", "?Label"),
     ("Table of Figures…", "?Captions with the label"),
     ("Cross-reference…", "?Refer to"),
+    ("Insert Citation…", "?Find a source"),
+    ("Sources…", "?New Source…"),
+    ("Citation Style…", "?Load Style File…"),
+    ("Bibliography > References", "<t>References</t>"),
+    ("Bibliography > Bibliography", "<t>Bibliography</t>"),
+    ("Bibliography > Works Cited", "<t>Works Cited</t>"),
+    ("Bibliography > Daftar Pustaka", "<t>Daftar Pustaka</t>"),
+    ("Bibliography > Without a Title", "ADDIN ZOTERO_BIBL"),
 ];
 
 #[gpui::test]
@@ -568,6 +577,7 @@ fn insert(cx: &mut TestAppContext) {
 #[gpui::test]
 fn references(cx: &mut TestAppContext) {
     let mut h = Hands::new("References tab", written(cx));
+    h.app.widen();
     h.all(REFERENCES.iter().copied());
     // The rest is for a table that is there.
     h.press("Add Text > Level 1");
@@ -622,6 +632,38 @@ fn references(cx: &mut TestAppContext) {
         h.press(step);
         assert_eq!(count(&mut h), want, "{step}");
     }
+    // And about citations. No Zotero is open here.
+    h.app.cx.update(|_, cx| cx.set_global(Places { zotero: "http://127.0.0.1:9".into(), doi: String::new() }));
+    for step in [
+        "Zotero > Add or Edit Citation…",
+        "Zotero > Add or Edit Bibliography…",
+        "Zotero > Refresh",
+        "Zotero > Document Preferences…",
+    ] {
+        h.app.keys("ctrl-home");
+        h.press(step);
+        while h.app.shows("zotero") {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            h.app.cx.run_until_parked();
+        }
+        assert!(h.app.problem().is_some_and(|p| p.starts_with("Zotero is not open")), "{step}");
+    }
+    let bib = b"@book{poe, author = {Edgar Allan Poe}, title = {The Raven}, year = 1845}";
+    h.app.desk(|d| {
+        let mut s = d.session().borrow_mut();
+        s.import_sources(bib).unwrap();
+        let key = s.sources()[0].key.clone();
+        s.cite(&[write_cite::Cite::of(&key)]).unwrap();
+        let mut poe = s.sources().remove(0);
+        poe.data.insert("issued".into(), serde_json::json!({ "date-parts": [[1846]] }));
+        s.put_source(Some(&poe.key), &poe.data).unwrap();
+    });
+    h.press("Bibliography > Update Citations and Lists");
+    assert!(h.app.text().contains("(Poe, 1846)"), "{:?}", h.app.text());
+    h.app.keys("ctrl-home ctrl-right");
+    h.press("Edit Citation…");
+    assert!(h.app.shows("Change"));
+    h.app.keys("escape");
     h.nothing_is_left();
 }
 

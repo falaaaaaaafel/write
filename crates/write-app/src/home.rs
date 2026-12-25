@@ -5,10 +5,11 @@ use crate::{
     assets::known_as,
     borders::{EDGES, Pen, alike, border_items, frames, turn},
     choices::settings,
+    citations::{bibliography_items, zotero_items},
     combo::{Combo, Face, Leaving, Picked},
     desk::Desk,
     field::{Field, Typed},
-    kit::{bare, big, group, group_with, icon, mark, press, shelf, small, split, unfolder},
+    kit::{bare, big, group, group_with, icon, low, mark, press, shelf, small, split, unfolder},
     notes::{convert_items, next_items},
     paint::stroke,
     picture_tab::picture_items,
@@ -461,7 +462,7 @@ impl Shell {
             );
         let styles = self.gallery(&s, cards);
         let edit = |image, name, act| match matches!(fits, Fits::All | Fits::Editing) {
-            true => small(image, t.violet, name, act, true).h(px(24.0)).gap(px(7.0)).pl(px(6.0)).pr(px(9.0)),
+            true => low(image, t.violet, name, act, true),
             false => bare(image, t.violet, name, act, true).h(px(24.0)),
         };
         let editing = column()
@@ -678,6 +679,8 @@ impl Shell {
             Drop::ContentsLevel => level_items(s),
             Drop::NextNote => next_items(s),
             Drop::ConvertNotes => convert_items(s),
+            Drop::Bibliography => bibliography_items(s),
+            Drop::Zotero => zotero_items(s),
             Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::Table
             | Drop::SelectCells

@@ -62,6 +62,14 @@ pub trait Form {
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString>;
     /// Keeps what was chosen for the next time, once that is done.
     fn keep(&self, _cx: &mut App) {}
+    /// Whether it does everything at once, so that there is nothing to give up.
+    fn at_once(&self) -> bool {
+        false
+    }
+    /// The dialog that it was opened from, which comes back after it.
+    fn back(&self, _cx: &App) -> Option<Act> {
+        None
+    }
 }
 
 /// What a dialog shows below its title, one at a time.
@@ -216,12 +224,17 @@ impl Dialog {
         }
     }
 
+    /// The dialog that comes back after this one.
+    pub fn back(&self, cx: &App) -> Option<Act> {
+        self.form.as_ref()?.back(cx)
+    }
+
     /// Does what the form says and closes it, or tells what is wrong.
     fn done(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.apply(cx) {
             Ok(then) => {
                 self.form.iter().for_each(|f| f.keep(cx));
-                cx.emit(Closed { done: true, then })
+                cx.emit(Closed { done: true, then: then.or_else(|| self.back(cx)) })
             }
             Err(wrong) => self.wrong = Some(wrong),
         }
@@ -346,8 +359,10 @@ impl Render for Dialog {
             }
         };
         let side = || div().flex_1().flex();
-        let cancel =
-            button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed { done: false, then: None })));
+        let cancel = (!form.is_some_and(|f| f.at_once())).then(|| {
+            button("Cancel", false)
+                .on_click(cx.listener(|d, _, _, cx| cx.emit(Closed { done: false, then: d.back(cx) })))
+        });
         let done = button(form.map_or("Done", |f| f.verb(cx)), true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()
@@ -371,7 +386,7 @@ impl Render for Dialog {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(side().child(cancel))
+                    .child(side().children(cancel))
                     .child(strong(div()).text_size(px(16.0)).line_height(px(22.0)).truncate().child(self.title.clone()))
                     .child(side().justify_end().child(done)),
             )

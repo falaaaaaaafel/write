@@ -183,3 +183,20 @@ fn bookmarks_are_found_by_name() {
     assert_eq!((marks["word"].clone(), marks["long"].clone()), (at(1, 0, 4), at(1, 0, 5)));
     assert_eq!(marks["endless"], at(1, 0, 0).start..at(3, 0, 0).end);
 }
+
+/// Codes that are written as usual are read without a parser. It has to come to the same.
+#[test]
+fn a_code_is_the_same_however_it_is_written() {
+    let code = "X \\t &quot;a &amp;amp; b&quot; &lt;c&gt; &#x2014;&#233; &apos;\t\n  d";
+    let read = |head: &str, code: &str| {
+        let xml = field("X", &t("9")).replace("<w:instrText xml:space=\"preserve\">X<", &format!("{head}{code}<"));
+        let d = open(&format!("<w:p>{xml}</w:p>"));
+        d.snapshot().body().fields().remove(0).code
+    };
+    let want = "X \\t \"a &amp; b\" <c> —é '\t\n  d";
+    for head in ["<w:instrText xml:space=\"preserve\">", "<w:instrText>", "<w:instrText w:rsid=\"a>b\">"] {
+        assert_eq!(read(head, code), want, "{head}");
+    }
+    // What is only said to be text is that as well.
+    assert_eq!(read("<w:instrText>", "<![CDATA[a &amp; <b>]]>"), "a &amp; <b>");
+}

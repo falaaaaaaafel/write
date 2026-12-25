@@ -127,6 +127,12 @@ impl Field {
         }
     }
 
+    /// Gives it another name, as when it is about something else now.
+    pub fn call(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        self.name = name;
+        cx.notify();
+    }
+
     pub fn name(&self) -> &SharedString {
         &self.name
     }

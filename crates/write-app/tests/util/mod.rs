@@ -160,6 +160,11 @@ impl App {
         });
         serde_json::from_str(&tree).unwrap()
     }
+    /// Makes the window wide enough for all groups of a tab. Letters are wider here than they are on a screen.
+    pub fn widen(&mut self) {
+        self.cx.simulate_resize(gpui::size(gpui::px(2400.0), gpui::px(1300.0)));
+        self.cx.run_until_parked();
+    }
     pub fn windows(&self) -> usize {
         self.cx.windows().len()
     }

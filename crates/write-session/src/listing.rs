@@ -21,6 +21,8 @@ pub(crate) struct TableHere {
     begins: Option<Pos>,
     /// Whether one can be put there.
     takes: bool,
+    /// Whether there is a list of sources anywhere.
+    lists_sources: bool,
 }
 
 impl Session {
@@ -32,7 +34,8 @@ impl Session {
         }
         let begins = snap.table_at(selection.head).map(|f| f.range.start);
         let takes = begins.is_none() && snap.takes_contents(selection);
-        tell(known.insert(TableHere { snap: snap.clone(), selection, begins, takes }))
+        let lists_sources = snap.has_source_list();
+        tell(known.insert(TableHere { snap: snap.clone(), selection, begins, takes, lists_sources }))
     }
 
     /// Where the table of contents or the list of figures begins that the caret is in.
@@ -52,6 +55,11 @@ impl Session {
     /// The table that the caret is in, as it was asked for.
     pub fn contents(&self) -> Option<Contents> {
         self.snapshot().contents_at(&self.layout().formats, self.selection.head)
+    }
+
+    /// Whether the document has a list of its sources.
+    pub fn has_source_list(&self) -> bool {
+        self.table_here(|a| a.lists_sources)
     }
 
     /// Whether a table can be put where the caret is.

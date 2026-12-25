@@ -6,10 +6,13 @@ use crate::{
     border_form::BorderForm,
     caption_form::CaptionForm,
     choices::{self, Chosen, choose, settings},
+    cite_form::CiteForm,
+    cite_style_form::CiteStyleForm,
     column_form::ColumnForm,
     contents_form::ContentsForm,
     desk::{Desk, Event},
     dialog::{Closed, Dialog, StartForm},
+    edit_source_form::EditSourceForm,
     export::{ExportForm, Exported, Exporting},
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
@@ -36,9 +39,11 @@ use crate::{
     rulers::{ROOM, Rulers},
     size::{self, px},
     sort_form::SortForm,
+    source_form::SourceForm,
     spread::{LEAST, MOST},
     table_tab::{CountForm, Making, table_menu},
     theme::{between, ground, theme},
+    zotero::Talking,
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, Div, Entity,
@@ -123,6 +128,8 @@ pub struct Shell {
     pub(crate) home: Home,
     pub(crate) boxes: Boxes,
     pub(crate) finder: Option<Entity<Finder>>,
+    /// Set while Zotero works on the document.
+    pub(crate) zotero: Option<Talking>,
     /// The save that is under way, and the one that waits for it.
     pub(crate) saving: Option<Task<()>>,
     pub(crate) next: Option<Request>,
@@ -205,6 +212,7 @@ impl Shell {
             tips: None,
             alt: false,
             dialog: None,
+            zotero: None,
             section: (0, 0, 0),
             saving: None,
             next: None,
@@ -245,7 +253,7 @@ impl Shell {
 
     /// Whether something lies over the window that has to go first.
     pub(crate) fn covered(&self) -> bool {
-        self.question.is_some() || self.dialog.is_some() || self.menu.is_some()
+        self.question.is_some() || self.dialog.is_some() || self.menu.is_some() || self.zotero.is_some()
     }
 
     /// What went wrong last, as shown to the user.
@@ -279,6 +287,18 @@ impl Shell {
                 return m.step(turn, w, cx);
             }
         }
+        // The document waits until Zotero is through.
+        if self.zotero.is_some() {
+            let asked = self.question.take().is_some();
+            match act {
+                Act::TellZotero(answer) => self.tell_zotero(*answer, w, cx),
+                // To close a question of Zotero is to say no, or that it was read.
+                Act::Escape if asked => self.tell_zotero(0, w, cx),
+                Act::Escape | Act::LeaveZotero => self.leave_zotero(w, cx),
+                _ => {}
+            }
+            return;
+        }
         let asked = self.question.is_some();
         if let Some(q) = &self.question {
             if *act != Act::Escape && !q.answers.iter().any(|a| a.1 == *act) {
@@ -296,8 +316,12 @@ impl Shell {
                 Act::FocusNext => Dialog::step(d, false, w, cx),
                 Act::FocusPrevious => Dialog::step(d, true, w, cx),
                 Act::Escape if !asked => {
+                    let back = d.read(cx).back(cx);
                     self.dialog = None;
                     self.leave(w, cx);
+                    if let Some(act) = back {
+                        return self.run(&Do(act), w, cx);
+                    }
                 }
                 _ => {}
             }
@@ -432,7 +456,11 @@ impl Shell {
             Act::MoreContents | Act::Figures | Act::ChangeContents => self.ask(act, w, cx),
             Act::Link | Act::Bookmark | Act::CrossReference => self.ask(act, w, cx),
             Act::OwnMark if self.session(cx, |s| s.can_note()) == Some(true) => self.ask(act, w, cx),
-            Act::NoteOptions => self.ask(act, w, cx),
+            Act::NoteOptions | Act::Sources(..) | Act::EditSource(..) | Act::CiteStyle => self.ask(act, w, cx),
+            Act::Zotero(errand) => self.ask_zotero(*errand, w, cx),
+            Act::Cite(_) if self.session(cx, |s| s.can_cite() || s.is_at_citation()) == Some(true) => {
+                self.ask(act, w, cx)
+            }
             // In headers and notes there is nothing that a caption could be for.
             Act::Caption if self.session(cx, |s| s.captioned().is_some()) == Some(true) => self.ask(act, w, cx),
             Act::SectionMenu(first, last) => self.section_menu(*first..=*last, w, cx),
@@ -452,7 +480,7 @@ impl Shell {
             }
         }
         // The text has the caret again, whatever was pressed.
-        if self.question.is_none() && self.menu.is_none() && self.dialog.is_none() {
+        if !self.covered() {
             self.leave(w, cx);
         }
         cx.notify();
@@ -557,6 +585,23 @@ impl Shell {
                 let kind = session.borrow().note_here().map_or(NoteKind::Foot, |n| n.kind);
                 let form = cx.new(|cx| NoteForm::new(&session.borrow(), w, cx));
                 Dialog::of("Footnotes and Endnotes", form, usize::from(kind == NoteKind::End), desk, w, cx)
+            }
+            Act::Cite(begun) => {
+                let form = cx.new(|cx| CiteForm::new(desk.clone(), begun.clone(), w, cx));
+                let title = if session.borrow().is_at_citation() { "Edit Citation" } else { "Insert Citation" };
+                Dialog::of(title, form, 0, desk, w, cx)
+            }
+            Act::Sources(on, cites) => {
+                let form = cx.new(|cx| SourceForm::new(desk.clone(), on.as_deref(), cites.clone(), w, cx));
+                Dialog::of("Sources", form, 0, desk, w, cx)
+            }
+            Act::EditSource(key, cites) => {
+                let form = cx.new(|cx| EditSourceForm::new(desk.clone(), key.as_deref(), cites.clone(), w, cx));
+                Dialog::of(if key.is_some() { "Edit Source" } else { "New Source" }, form, 0, desk, w, cx)
+            }
+            Act::CiteStyle => {
+                let form = cx.new(|cx| CiteStyleForm::new(desk.clone(), w, cx));
+                Dialog::of("Citation Style", form, 0, desk, w, cx)
             }
             Act::Bookmark => {
                 let form = cx.new(|cx| BookmarkForm::new(desk.clone(), w, cx));
@@ -1048,7 +1093,7 @@ impl Render for Shell {
             self.pulled = None;
             cx.defer(|cx| choose(cx, |_| ()));
         }
-        cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some()));
+        cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some() || self.zotero.is_some()));
         let t = theme();
         let fill = |v: gpui::StyleRefinement| v.size_full();
         // Nothing of the old document shows while the next one is on its way.
@@ -1105,7 +1150,8 @@ impl Render for Shell {
             }
         });
         let menu = self.menu.as_ref().map(|m| m.show(window, close));
-        let dialog = self.dialog.as_ref().map(|(d, _)| {
+        let dialog = self.dialog.as_ref().map(|(d, _)| d.clone().into_any_element());
+        let over = dialog.or_else(|| self.waiting().map(IntoElement::into_any_element)).map(|sheet| {
             let shade = rounded(div().id("shade"), window)
                 .absolute()
                 .inset_0()
@@ -1113,7 +1159,7 @@ impl Render for Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(appear("sheet", From::Below, div().child(d.clone())));
+                .child(appear("sheet", From::Below, div().child(sheet)));
             dim(shade)
         });
         let inside = div()
@@ -1149,7 +1195,7 @@ impl Render for Shell {
             .child(work)
             .children(self.tips.as_ref().map(|t| t.show(self.tab_strip.at.clone(), self.strip.at.clone())))
             .children(menu)
-            .children(dialog)
+            .children(over)
             .children(self.question.as_ref().map(|q| q.show(rounded(div().id("veil"), window))));
         framed(inside, window)
     }
