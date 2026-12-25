@@ -433,7 +433,7 @@ pub(crate) fn meet_all(all: Toks, inside: bool) -> Toks {
                 }
                 continue;
             }
-            // The space before a sign that has none goes.
+            // Two signs that meet are one.
             if let Some(m) = meet(p, c) {
                 if m.starts_with(c) && "!?".contains(c) && inside {
                     // It can belong within the quotation before it.

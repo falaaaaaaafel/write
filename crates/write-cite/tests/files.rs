@@ -3,8 +3,12 @@ use serde_json::{Map, Value, json};
 use write_cite::{Citation, Cite, FromFile, Item, Shelf, Works, doi_in, read_file};
 
 fn one(text: &str) -> Value {
-    let FromFile { mut sources, bad, partly } = read_file(text.as_bytes());
-    assert_eq!((sources.len(), bad.len(), partly.len()), (1, 0, 0), "{text}");
+    one_of(text.as_bytes())
+}
+
+fn one_of(text: &[u8]) -> Value {
+    let FromFile { mut sources, bad, partly } = read_file(text);
+    assert_eq!((sources.len(), bad.len(), partly.len()), (1, 0, 0), "{}", String::from_utf8_lossy(text));
     Value::Object(sources.remove(0))
 }
 
@@ -42,6 +46,7 @@ fn an_article_in_bibtex() {
             { "family": "Khan", "given": "Shabbir" },
             { "family": "Müller", "given": "Jörg" },
             { "family": "Berg", "given": "Ludo", "non-dropping-particle": "van der" },
+            { "literal": "others" },
         ],
         "container-title": "Plant Biology", "volume": "12", "page": "101-119",
         "issued": { "date-parts": [[2019, 3]] }, "DOI": "10.1000/ab.c(12)34", "ISSN": "1234-5678",
@@ -346,4 +351,50 @@ fn what_doi_services_send() {
     ] {
         assert_eq!(one(&format!(r#"{{"type":"{theirs}","title":"x"}}"#))["type"], ours);
     }
+}
+
+#[test]
+fn commands_that_go_on_until_the_end() {
+    assert_eq!(one("@book{a, title = {Of \\it mice \\bf and men}}")["title"], "Of <i>mice <b>and men</b></i>");
+    // So many of them are no more work than letters.
+    let many = format!("@book{{a, title = {{{}x}}}}", "\\it ".repeat(50_000));
+    let read = read_file(many.as_bytes());
+    assert_eq!(read.sources.len() + read.bad.len(), 1);
+}
+
+#[test]
+fn an_abbreviation_can_use_others() {
+    let text = "@string{jan1 = {January}} @string{J = {Journal of } # what} @string{what = {Birds}} @string{bad = }\n\
+                @article{a, title = {T}, journal = J, publisher = {jan1}}";
+    let v = one(text);
+    assert_eq!(v["container-title"], "Journal of Birds");
+}
+
+#[test]
+fn a_quote_in_braces_does_not_end_a_value() {
+    let quoted = r#"@book{a, title="Quoted {"}in{"} title", edition={2nd}, publisher = "Wiley", year=2001}"#;
+    let v = one(quoted);
+    assert_eq!(v["title"], "Quoted \"in\" title");
+    assert_eq!((&v["publisher"], &v["edition"]), (&json!("Wiley"), &json!("2")));
+    assert_eq!(v["issued"], json!({ "date-parts": [[2001]] }));
+    assert_eq!(read_file(quoted.as_bytes()).partly, [""; 0]);
+}
+
+#[test]
+fn authors_who_are_not_named_are_et_al() {
+    let v = one("@book{a, author = {Khan, Shabbir and Berg, Ludo and others}, title = {Birds}, year = 2001}");
+    assert_eq!(v["author"][2], json!({ "literal": "others" }));
+    assert_eq!(entry(&v, "apa"), "Khan, S., Berg, L., et al. (2001). Birds.");
+    assert_eq!(entry(&v, "ieee"), "[1]S. Khan, L. Berg, et al., Birds. 2001.");
+    // Nobody but them says nothing.
+    assert!(one("@book{a, author = {others}, title = {Birds}}").get("author").is_none());
+}
+
+#[test]
+fn files_of_old_programs_on_windows() {
+    let v = one_of(b"@book{a, author = {M\xfcller, J.}, title = {\x93Birds\x94 \x96 it\x92s \x80 5}}");
+    assert_eq!(
+        (&v["author"][0]["family"], &v["title"]),
+        (&json!("M\u{fc}ller"), &json!("\u{201c}Birds\u{201d} \u{2013} it\u{2019}s \u{20ac} 5"))
+    );
 }

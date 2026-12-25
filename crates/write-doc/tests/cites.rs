@@ -208,7 +208,19 @@ const LIST: &str = "ADDIN ZOTERO_BIBL {\"uncited\":[],\"omitted\":[],\"custom\":
 
 /// A document whose citations are written in a style.
 fn cited_in(id: &str, body: &str) -> Document {
+    cited_with(id, files(body))
+}
+
+/// The same with footnotes.
+fn noted_in(id: &str, body: &str, notes: &[&str]) -> Document {
     let mut files = files(body);
+    let note = |(n, text): (usize, &&str)| format!("<w:footnote w:id=\"{}\">{text}</w:footnote>", n + 1);
+    let notes: String = notes.iter().enumerate().map(note).collect();
+    add(&mut files, "footnotes", format!("<w:footnotes{}>{notes}</w:footnotes>", ns()));
+    cited_with(id, files)
+}
+
+fn cited_with(id: &str, mut files: Package) -> Document {
     let notes = if id == CHICAGO { 1 } else { 0 };
     let prefs = format!(
         "<data data-version=\"3\" zotero-version=\"7\"><session id=\"a\"/><style id=\"{id}\" locale=\"en-US\"/>\
@@ -450,19 +462,18 @@ fn citations_can_be_changed() {
 
 #[test]
 fn a_citation_can_have_a_text_of_its_own() {
-    let mut d = cited_in(APA, &(p(&cite(&["Lee"], "(Lee, 2003)")) + &p(&cite(&["Poe"], "(Poe, 2003)"))));
-    let own = |d: &mut Document, words: Option<&str>| {
-        let c = d.snapshot().citations()[0].clone();
-        d.edit(None, |e| e.set_citation_text(&c, words, &mut Vec::new()).map(|()| None)).unwrap();
-        freshen(d);
-    };
-    own(&mut d, Some("Lee says"));
+    // Zotero tells so when it was asked to keep what somebody typed.
+    let mut kept = code(&["Lee"], "(Lee, 2003)");
+    kept["properties"]["dontUpdate"] = json!(true);
+    let mut d = cited_in(APA, &(p(&cite_with(&kept, "Lee says")) + &p(&cite(&["Poe"], "(Poe, 2003)"))));
+    d.edit(None, |e| e.renew_citations().map(|_| None)).unwrap();
     assert_eq!(text(&d), "Lee says|(Poe, 2003)");
     let props = codes(&d)[0]["properties"].clone();
     assert_eq!((&props["dontUpdate"], &props["plainCitation"]), (&json!(true), &json!("(Lee, 2003)")));
-    d.edit(None, |e| e.renew_citations().map(|_| None)).unwrap();
-    assert_eq!(text(&d), "Lee says|(Poe, 2003)");
-    own(&mut d, None);
+    // Changed on purpose, it says again what the style wants.
+    let c = d.snapshot().citations()[0].clone();
+    d.edit(None, |e| e.change_citation(&c, &[Cite::of(&address("Lee"))], &mut Vec::new()).map(|()| None)).unwrap();
+    freshen(&mut d);
     assert_eq!(text(&d), "(Lee, 2003)|(Poe, 2003)");
     assert_eq!(codes(&d)[0]["properties"].get("dontUpdate"), None);
 }
@@ -633,4 +644,241 @@ fn one_can_see_beforehand_what_a_citation_says() {
     assert_eq!(plain(Some(sample.citation)), "[1], [2]");
     assert_eq!(plain(sample.entries.last().cloned()), "[2]\tA. Lee, “About Lee,” Journal, 2003.");
     assert_eq!(StyleSample::of(&unknown, None, &both), None);
+}
+
+#[test]
+fn a_damaged_style_of_a_document_leaves_what_the_citations_say() {
+    let mut d = cited_in("http://example.org/mine", &(p(&cite(&["Lee"], "(Lee, 2003)")) + &p(&t("A"))));
+    d.edit(None, |e| e.add_cite_style(OWN).map(|_| None)).unwrap();
+    let mut package = Package::read(&d.save().unwrap()).unwrap();
+    let read = |name: &str| String::from_utf8_lossy(package.get(name).unwrap()).into_owned();
+    let has_it = |name: &&str| read(name).contains("&lt;layout");
+    let name = package.names().find(has_it).unwrap().to_string();
+    let damaged = read(&name).replace("&lt;layout", "&lt;layout prefix=x");
+    package.set(&name, damaged.into_bytes());
+    let mut d = Document::open(&package.write().unwrap()).unwrap();
+    assert!(!d.snapshot().knows_cite_style());
+    assert!(d.snapshot().own_cite_styles().is_empty());
+    d.edit(None, |e| e.renew_citations().map(|_| None)).unwrap();
+    assert_eq!(text(&d), "(Lee, 2003)|A");
+}
+
+/// All parts of the document that hold text, as they would be saved.
+fn all_xml(d: &Document) -> String {
+    let saved = Package::read(&d.save().unwrap()).unwrap();
+    let parts = saved.names().filter(|n| n.contains("note") || n.contains("document.xml"));
+    parts.map(|n| String::from_utf8(saved.get(n).unwrap().to_vec()).unwrap()).collect()
+}
+
+const IN_NOTE: &str = "Ada Lee, “About Lee,” Journal, 2003.";
+const PICTURE: &str = "<w:r><w:pict><x/></w:pict></w:r>";
+const SIGN: &str = "<w:r><w:sym w:font=\"Symbol\" w:char=\"F061\"/></w:r>";
+
+#[test]
+fn a_note_that_says_more_than_its_citation_stays() {
+    let struck = "<w:del w:id=\"5\" w:author=\"A\"><w:r><w:delText>struck</w:delText></w:r></w:del>";
+    let kept = [
+        (t("mine"), "mine"),
+        (PICTURE.into(), "w:pict"),
+        (SIGN.into(), "F061"),
+        ("<w:r><w:commentReference w:id=\"3\"/></w:r>".into(), "commentReference"),
+        ("<w:bookmarkStart w:id=\"1\" w:name=\"here\"/><w:bookmarkEnd w:id=\"1\"/>".into(), "here"),
+        (struck.into(), "struck"),
+        (format!("</w:p><w:p>{PICTURE}"), "w:pict"),
+        (format!("</w:p><w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl><w:p>", p("")), "w:tbl"),
+        // A tab and a full stop say nothing on their own.
+        ("<w:r><w:tab/></w:r>".to_string() + &t(". "), ""),
+    ];
+    let mark = t("A") + "<w:r><w:footnoteReference w:id=\"1\"/></w:r>" + &t(" b.");
+    for (more, sign) in kept {
+        let note = p(&("<w:r><w:footnoteRef/></w:r>".to_string() + &t(" ") + &cite(&["Lee"], IN_NOTE) + &more));
+        let mut d = noted_in(CHICAGO, &p(&mark), &[&note]);
+        restyle(&mut d, APA, None);
+        if sign.is_empty() {
+            assert_eq!((main_text(&d).as_str(), in_notes(&d).len()), ("A (Lee, 2003) b.", 0));
+        } else {
+            assert!(all_xml(&d).contains(sign), "{sign}");
+            assert!(main_text(&d).starts_with("A") && !main_text(&d).contains("Lee"), "{sign}");
+        }
+    }
+}
+
+#[test]
+fn a_text_of_ones_own_moves_with_all_that_is_in_it() {
+    let slanted = "<w:r><w:rPr><w:i/><w:sz w:val=\"40\"/></w:rPr><w:t>The Raven</w:t></w:r>";
+    let own = t("see ") + slanted + SIGN;
+    let one = |shown: &str| cite_with(&code(&["Lee"], "(Lee, 2003)"), "|").replace(&t("|"), shown);
+    let mut d = cited_in(APA, &(p(&(t("One ") + &one(&own) + &t(" end."))) + &p(&t("End"))));
+    restyle(&mut d, CHICAGO, Some(NoteKind::Foot));
+    assert_eq!((main_text(&d).as_str(), in_notes(&d)), ("One end.|End", vec![" see The Raven".to_string()]));
+    let xml = all_xml(&d);
+    // It looks like the note around it but for what makes it stand out.
+    assert!(xml.contains("<w:rPr><w:i/></w:rPr><w:t>The Raven</w:t>"), "{xml}");
+    assert!(xml.contains("F061"), "{xml}");
+    restyle(&mut d, APA, None);
+    assert_eq!((main_text(&d).as_str(), in_notes(&d).len()), ("One see The Raven end.|End", 0));
+    let xml = all_xml(&d);
+    assert!(xml.contains("<w:rPr><w:i/></w:rPr>") && xml.contains("F061"), "{xml}");
+    // What belongs to the part of the file that it is in stays there with the citation.
+    let own = t("see ")
+        + "<w:r><w:pict xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><x r:id=\"rId1\"/></w:pict></w:r>";
+    let mut d = cited_in(APA, &(p(&(t("One ") + &one(&own) + &t(" end."))) + &p(&t("End"))));
+    restyle(&mut d, CHICAGO, Some(NoteKind::Foot));
+    assert_eq!((main_text(&d).as_str(), in_notes(&d).len()), ("One see  end.|End", 0));
+    assert!(all_xml(&d).contains("rId1"));
+}
+
+#[test]
+fn a_list_in_another_order_loses_the_right_entry() {
+    let entry = |name: &str| format!("{name}, A. (2003). About {name}. Journal.");
+    let rows = ["Lee", "Poe", "Ash"].map(entry);
+    let body = p(&cite(&["Lee"], "(Lee, 2003)"))
+        + &p(&cite(&["Poe"], "(Poe, 2003)"))
+        + &p(&cite(&["Ash"], "(Ash, 2003)"))
+        + &list_of(&rows.each_ref().map(String::as_str))
+        + &p(&t("End"));
+    // What says the same in another order than here is left alone.
+    let mut d = cited_in(APA, &body);
+    put(&mut d, 7, 0, &[Cite::of(&address("Lee"))]);
+    assert!(main_text(&d).contains(&rows.join("|")), "{}", main_text(&d));
+    let mut d = cited_in(APA, &body);
+    remove(&mut d, 0);
+    freshen(&mut d);
+    let left = main_text(&d);
+    assert!(left.contains(&rows[1]) && left.contains(&rows[2]) && !left.contains(&rows[0]), "{left}");
+    // The same where numbers stand in the margin.
+    let rows = [LEE, POE, "[3]\tA. Ash, “About Ash,” Journal, 2003."];
+    let body = p(&cite(&["Lee"], "[1]")) + &p(&cite(&["Poe"], "[2]")) + &p(&cite(&["Ash"], "[3]")) + &list_of(&rows);
+    let mut d = cited_in(IEEE, &body);
+    remove(&mut d, 1);
+    freshen(&mut d);
+    let left = "[1]|[2]|[1]\tA. Lee, “About Lee,” Journal, 2003.|[2]\tA. Ash, “About Ash,” Journal, 2003.|";
+    assert_eq!(main_text(&d), left);
+}
+
+/// Something with text in a box, for new programs and once more for old ones.
+fn boxed(content: &str) -> String {
+    let content = format!("<w:txbxContent>{content}</w:txbxContent>");
+    let ns = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"";
+    format!(
+        "<w:r><mc:AlternateContent {ns}><mc:Choice Requires=\"wps\"><w:drawing>{content}</w:drawing></mc:Choice>\
+         <mc:Fallback><w:pict>{content}</w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+    )
+}
+
+#[test]
+fn citations_in_boxes_count_too() {
+    let in_box = boxed(&p(&(t("See ") + &cite(&["Poe"], "[2]") + &t("."))));
+    let body = p(&cite(&["Lee"], "[1]"))
+        + &p(&(t("Box") + &in_box))
+        + &p(&cite(&["Ash"], "[3]"))
+        + &list_of(&[LEE, POE, "[3]\tA. Ash, “About Ash,” Journal, 2003."]);
+    let mut d = cited_in(IEEE, &body);
+    assert_eq!(d.snapshot().sources().len(), 3);
+    remove(&mut d, 0);
+    freshen(&mut d);
+    assert_eq!(
+        main_text(&d),
+        "Box|[2]|[1]\tA. Poe, “About Poe,” Journal, 2003.|[2]\tA. Ash, “About Ash,” Journal, 2003.|"
+    );
+    let xml = part(&d, "word/document.xml");
+    // Both copies say so and the list, the code as well.
+    assert_eq!(xml.matches("<w:t>[1]</w:t>").count(), 3, "{xml}");
+    assert_eq!(xml.matches("\"plainCitation\":\"[1]\"").count(), 2, "{xml}");
+    let mut other = Document::open(&d.save().unwrap()).unwrap();
+    assert_eq!(other.snapshot().citations().len(), 2);
+    // A style with notes leaves it where it is, as a box has none.
+    restyle(&mut other, CHICAGO, Some(NoteKind::Foot));
+    assert_eq!(in_notes(&other), [" Ada Ash, “About Ash,” Journal, 2003."]);
+    assert!(part(&other, "word/document.xml").contains("About Poe,” "));
+    // What is known about a source changes there too.
+    let mut data = article("Poe", 1845);
+    data["title"] = json!("Of Ravens");
+    d.edit(None, |e| e.change_source(&address("Poe"), data.as_object().unwrap(), &mut Vec::new()).map(|()| None))
+        .unwrap();
+    freshen(&mut d);
+    assert_eq!(part(&d, "word/document.xml").matches("\"title\":\"Of Ravens\"").count(), 2);
+    // Without the box it is gone from the list.
+    remove(&mut d, 0);
+    freshen(&mut d);
+    assert_eq!(main_text(&d), "[1]|[1]\tA. Ash, “About Ash,” Journal, 2003.|");
+}
+
+/// A citation that tells nothing about its source, as Zotero writes it when it is not to keep that in documents.
+fn cite_bare(name: &str, shown: &str) -> String {
+    let mut code = code(&[name], shown);
+    code["citationItems"][0].as_object_mut().unwrap().remove("itemData");
+    cite_with(&code, shown)
+}
+
+#[test]
+fn a_source_that_nothing_is_known_about_keeps_its_entry() {
+    let ash = "[3]\tA. Ash, “About Ash,” Journal, 2003.";
+    let body = p(&cite(&["Lee"], "[1]"))
+        + &p(&cite_bare("Poe", "[2]"))
+        + &p(&cite(&["Ash"], "[3]"))
+        + &list_of(&[LEE, POE, ash])
+        + &p(&t("End"));
+    let mut d = cited_in(IEEE, &body);
+    // A new one comes after it.
+    let keys = sources(&mut d, &[("Kay", 1999)]);
+    put(&mut d, 7, 0, &[Cite::of(&keys[0])]);
+    assert_eq!(
+        main_text(&d),
+        format!("[1]|[2]|[3]|{LEE}|{POE}|{ash}|[4]\tA. Kay, “About Kay,” Journal, 1999.||[4]End")
+    );
+    // Its number is known all the same, and the rest of its entry stays.
+    remove(&mut d, 0);
+    freshen(&mut d);
+    let left = "[1]|[2]|[1]\tA. Poe, “About Poe,” Journal, 2003.|[2]\tA. Ash, “About Ash,” Journal, 2003.|\
+                [3]\tA. Kay, “About Kay,” Journal, 1999.||[3]End";
+    assert_eq!(main_text(&d), left);
+    // It goes with its last citation.
+    remove(&mut d, 0);
+    freshen(&mut d);
+    let left = "[1]|[1]\tA. Ash, “About Ash,” Journal, 2003.|[2]\tA. Kay, “About Kay,” Journal, 1999.||[2]End";
+    assert_eq!(main_text(&d), left);
+}
+
+#[test]
+fn names_that_are_not_known_leave_the_list_alone() {
+    let entry = |name: &str| format!("{name}, A. (2003). About {name}. Journal.");
+    let rows = ["Ash", "Lee", "Poe"].map(entry);
+    let body = |lee: String| {
+        p(&cite_bare("Poe", "(Poe, 2003)"))
+            + &p(&lee)
+            + &p(&cite(&["Ash"], "(Ash, 2003)"))
+            + &list_of(&rows.each_ref().map(String::as_str))
+            + &p(&t("End"))
+    };
+    // The only one is what is left over.
+    let mut d = cited_in(APA, &body(cite(&["Lee"], "(Lee, 2003)")));
+    remove(&mut d, 1);
+    freshen(&mut d);
+    assert_eq!(main_text(&d), format!("(Poe, 2003)|(Ash, 2003)|{}|{}||End", rows[0], rows[2]));
+    remove(&mut d, 0);
+    freshen(&mut d);
+    assert_eq!(main_text(&d), format!("(Ash, 2003)|{}||End", rows[0]));
+    // Which one of two goes cannot be told.
+    let mut d = cited_in(APA, &body(cite_bare("Lee", "(Lee, 2003)")));
+    remove(&mut d, 1);
+    freshen(&mut d);
+    assert_eq!(main_text(&d), format!("(Poe, 2003)|(Ash, 2003)|{}||End", rows.join("|")));
+}
+
+#[test]
+fn a_source_without_an_address_stays_in_its_citation() {
+    let mut two = code(&["Poe", "Lee"], "(Lee, 2003; Poe, 2003)");
+    let bare = two["citationItems"][1].as_object_mut().unwrap();
+    bare.remove("uris");
+    bare.remove("id");
+    let mut d = cited_in(APA, &format!("<w:p>{}</w:p>", cite_with(&two, "(Lee, 2003; Poe, 2003)")));
+    let c = d.snapshot().citations().remove(0);
+    let cites: Vec<Cite> = c.citation.cites.iter().map(|c| Cite { locator: Some("5".into()), ..c.clone() }).collect();
+    assert_eq!(cites.len(), 2);
+    d.edit(None, |e| e.change_citation(&c, &cites, &mut Vec::new()).map(|()| None)).unwrap();
+    freshen(&mut d);
+    assert_eq!(text(&d), "(Lee, 2003, p. 5; Poe, 2003, p. 5)");
+    let said = codes(&d)[0].to_string();
+    assert!(said.contains("About Lee") && said.contains("About Poe"), "{said}");
 }

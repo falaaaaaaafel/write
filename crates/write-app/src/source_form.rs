@@ -5,7 +5,7 @@ use crate::{
     amount::Confirmed,
     citations::{Shown, long_name, sign},
     desk::Desk,
-    dialog::{Deed, Form},
+    dialog::{Deed, Form, ask_for_file},
     field::{Field, Typed},
     kit::{button, card, line, radio, search_box, segments, text_box},
     net::{self, Fault, Places},
@@ -15,14 +15,14 @@ use crate::{
     theme::theme,
 };
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, PathPromptOptions,
-    Render, Role, SharedString, Subscription, Task, Window, div, prelude::*,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role,
+    SharedString, Subscription, Task, Window, div, prelude::*,
 };
 use write_cite::{Cite, Run, doi_in};
 use write_doc::{Listed, Source};
 use write_session::{Error, Imported, Session};
 
-/// When the list has a source.
+/// When the bibliography has a source.
 const WHEN: [(&str, Listed); 3] = [("When Cited", Listed::Cited), ("Always", Listed::Always), ("Never", Listed::Never)];
 
 pub struct SourceForm {
@@ -39,6 +39,8 @@ pub struct SourceForm {
     asking: Option<Task<()>>,
     /// The chosen source as the list has it.
     entry: Vec<Run>,
+    /// When the bibliography has it, if there is one.
+    listed: Option<Listed>,
     then: Option<Act>,
     _watch: Vec<Subscription>,
 }
@@ -59,6 +61,7 @@ fn count(n: usize, one: &str, more: &str) -> String {
 /// What came of a file, or of a DOI.
 fn told(all: &Imported) -> String {
     let mut out = vec![match (all.new, all.known) {
+        (0, 0) => "No source could be added.".to_string(),
         (0, 1) => "The document has this source already.".to_string(),
         (0, known) => format!("The document has all of these {known} sources already."),
         (new, _) => count(new, "Added a source.", "Added {n} sources."),
@@ -83,9 +86,9 @@ fn told(all: &Imported) -> String {
 /// Why nothing came from doi.org.
 fn why(fault: Fault, doi: &str) -> String {
     match fault {
-        Fault::Unknown => format!("Nobody has the DOI {doi}. Look whether it is written right."),
+        Fault::Unknown => format!("Nobody has the DOI {doi}. Check that it is written right."),
         Fault::Untold => format!("doi.org does not say what is behind {doi}. Type the source in with New Source."),
-        _ => "doi.org could not be reached. Look whether this computer is on the internet, and try again.".into(),
+        _ => "doi.org could not be reached. Check that this computer is on the internet, and try again.".into(),
     }
 }
 
@@ -114,9 +117,21 @@ impl SourceForm {
                 _ => cx.notify(),
             }),
         ];
-        let (told, asking, entry, then) = (None, None, vec![], None);
         let sources = Shown::new(vec![]);
-        let mut form = SourceForm { desk, cites, sources, find, rows, doi, told, asking, entry, then, _watch: watch };
+        let mut form = SourceForm {
+            desk,
+            cites,
+            sources,
+            find,
+            rows,
+            doi,
+            told: None,
+            asking: None,
+            entry: vec![],
+            listed: None,
+            then: None,
+            _watch: watch,
+        };
         form.list(on, cx);
         form
     }
@@ -160,9 +175,10 @@ impl SourceForm {
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
-        let data = self.chosen(cx).map(|s| s.data.clone());
+        let on = self.chosen(cx).map(|s| (s.key.clone(), s.data.clone()));
         let session = self.desk.read(cx).session().clone();
-        self.entry = data.map(|d| session.borrow_mut().preview_source(&d)).unwrap_or_default();
+        self.listed = on.as_ref().and_then(|(key, _)| session.borrow().listed_source(key));
+        self.entry = on.map(|(_, data)| session.borrow_mut().preview_source(&data)).unwrap_or_default();
         cx.notify();
     }
 
@@ -200,25 +216,10 @@ impl SourceForm {
     }
 
     fn ask_for_file(&mut self, cx: &mut Context<Self>) {
-        let wants =
-            PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import".into()) };
-        let answer = cx.prompt_for_paths(wants);
-        cx.spawn(async move |me, cx| {
-            let answer = answer.await;
-            let _ = me.update(cx, |me, cx| match answer {
-                Ok(Ok(Some(paths))) => match paths.first().map(std::fs::read) {
-                    Some(Ok(file)) => me.import(&file, cx),
-                    Some(Err(e)) => me.tell(format!("The file could not be read: {e}."), cx),
-                    None => {}
-                },
-                Ok(Err(e)) => {
-                    log::error!("no window for choosing a file: {e:#}");
-                    me.tell("The window for choosing a file could not be shown.".into(), cx);
-                }
-                _ => {}
-            });
-        })
-        .detach();
+        ask_for_file("Import", cx, |me: &mut Self, file, cx| match file {
+            Ok(file) => me.import(&file, cx),
+            Err(why) => me.tell(why, cx),
+        });
     }
 
     /// Tells that something went wrong.
@@ -270,25 +271,27 @@ impl SourceForm {
     fn about(&self, w: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.chosen(cx)?;
         let (key, cited, t) = (s.key.clone(), s.cited > 0, theme());
-        let paper = sheet(13.0).id("entry").role(Role::Note).aria_label(plain(&self.entry));
+        const NONE: &str = "The citation style of this document has no bibliography.";
+        let says = if self.entry.is_empty() { NONE.into() } else { plain(&self.entry) };
+        let paper = sheet(13.0).id("entry").role(Role::Note).aria_label(says);
         let paper = paper.debug_selector(|| "entry".into()).p(px(13.0)).rounded(px(16.0));
         let paper = paper.child(match self.entry.is_empty() {
-            true => div().text_color(t.quiet).child("The citation style of this document has no list of sources."),
+            true => div().text_color(t.quiet).child(NONE),
             false => entries(std::slice::from_ref(&self.entry), 13.0),
         });
-        let now = self.desk.read(cx).session().borrow().listed_source(&key);
-        let when = now.map(|now| {
+        let when = self.listed.map(|now| {
             let at = WHEN.iter().position(|(_, l)| *l == now);
             let parts = WHEN.iter().map(|(name, listed)| {
                 let key = key.clone();
-                radio(name, now == *listed)
-                    .h(px(26.0))
-                    .px(px(13.0))
-                    .child(*name)
-                    .on_click(cx.listener(move |f, _, _, cx| _ = f.change(cx, |s| s.list_source(&key, *listed))))
+                radio(name, now == *listed).h(px(26.0)).px(px(13.0)).child(*name).on_click(cx.listener(
+                    move |f, _, _, cx| {
+                        f.change(cx, |s| s.list_source(&key, *listed));
+                        f.look(cx);
+                    },
+                ))
             });
             let parts = segments("source-listed", at, parts.collect(), w, cx).role(Role::RadioGroup);
-            line("In the list of sources", parts.aria_label("In the list of sources")).into_any_element()
+            line("In the bibliography", parts.aria_label("In the bibliography")).into_any_element()
         });
         let edit = {
             let act = Act::EditSource(Some(key), self.cites.clone());

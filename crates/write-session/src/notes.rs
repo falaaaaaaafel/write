@@ -5,14 +5,19 @@ use write_doc::{Moved, NoteKind, NoteLine, NoteOptions, NoteRef, PageChange, Pos
 use write_layout::Rect;
 
 impl Session {
-    /// Whether a note can be made at the caret. Only the text itself has notes.
+    /// Whether a note can be made at the caret. Only the text itself has notes, and what lists something is written anew
+    /// without them.
     pub fn can_note(&self) -> bool {
         let at = self.note_place();
-        self.snapshot().body().para(at.para).is_some() && self.check_told(&[at]).is_ok()
+        let text = self.snapshot().body().para(at.para).is_some();
+        text && self.table_here(|a| a.cites) && self.check_told(&[at]).is_ok()
     }
 
-    /// A note stands behind what is selected.
+    /// A note stands behind what is selected, or where a picture is held that is not in the text.
     pub(crate) fn note_place(&self) -> Pos {
+        if let Some(p) = self.picture().filter(|p| p.floats) {
+            return self.snap(p.at);
+        }
         let snap = self.snapshot();
         let Some((from, to)) = snap.ordered(self.selection()) else { return self.selection().head };
         match self.neighbour(to.para, false) {
@@ -25,12 +30,12 @@ impl Session {
     /// Makes a note, and goes there to write it. `own` is its mark in place of a number.
     pub fn insert_note(&mut self, kind: NoteKind, own: Option<&str>) -> Result<(), Error> {
         self.end_composing();
-        // Where there can be none, all stays as it is.
-        if self.can_note() {
-            self.let_go();
+        self.check_told(&[self.note_place()])?;
+        if !self.can_note() {
+            return Err(Error::NoNote);
         }
+        self.let_go();
         let at = self.note_place();
-        self.check_told(&[at])?;
         self.around_text(|e, _, _| e.insert_note(at, kind, own).map(|p| Some(Selection::caret(p))))
     }
 

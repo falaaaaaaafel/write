@@ -46,7 +46,8 @@ impl Zotero<'_> {
             assert!(data.contains(r#"<pref name="fieldType" value="Http"/>"#), "{data}");
             let after = |name: &str| data.split_once(name)?.1.split_once('"').map(|r| r.0.to_string());
             let notes = after(r#"name="noteType" value=""#).map_or(0, |n| n.parse().unwrap());
-            z.style = Some((after(r#"<style id=""#).unwrap(), notes));
+            let style = data.split_once("<style").and_then(|s| s.1.split_once(" id=\"")).map(|s| s.1);
+            z.style = Some((style.and_then(|s| s.split_once('"')).unwrap().0.into(), notes));
         }
         let _ = doing(&mut z);
         let (style, notes) = z.style.clone().unwrap_or_default();

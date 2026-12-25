@@ -522,3 +522,15 @@ fn letters_beside_a_mark_or_a_link_look_as_asked() {
     assert_eq!(bold(&mut s), 1);
     assert!(saved(&s).contains("<t>X</t>"), "{}", saved(&s));
 }
+
+#[test]
+fn a_table_of_contents_takes_no_notes() {
+    let mut s = open(&(p("Text") + "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"));
+    s.insert_contents(&write_doc::Contents::headings(3), false).unwrap();
+    let inside = s.snapshot().body().paras().iter().find(|p| p.text.contains('\t')).unwrap().id;
+    s.select(Pos { para: inside, at: 1 }, Pos { para: inside, at: 1 });
+    assert!(!s.can_note());
+    let before = s.snapshot().clone();
+    assert!(s.insert_note(FOOT, None).is_err());
+    assert!(before.same(s.snapshot()));
+}

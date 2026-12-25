@@ -206,3 +206,51 @@ FN-17, EN-01 sampai EN-05, PG-10). Aturan lama yang hanya bersandar pada dokumen
 - Tanda buatan sendiri seperti \* pada sebuah judul ikut tertulis di daftar isi dan panel judul. Belum dipastikan apakah Word juga begitu.
 - Garis di atas lanjutan catatan tidak bisa diatur terpisah dari garis di atas catatannya.
 - Di PDF, tanda catatan belum menjadi tautan ke catatannya.
+
+## Tahap 6: sitasi dan daftar pustaka
+
+Bentuk simpanan Zotero, mesin sitasi, dan percakapan dengan Zotero dijelaskan di `riset/05-sitasi.md`.
+
+| Temuan | Sekarang |
+| --- | --- |
+| Berpindah ke gaya bercatatan kaki memindahkan catatan yang juga berisi teks lain, dan kalimat di depan sitasinya terlepas | Yang dipindahkan hanya catatan yang isinya sitasi saja |
+| Satu sumber baru di daftar pustaka membuat format yang dipasang tangan pindah ke entri lain | Baris lama dikenali dari isinya, jadi formatnya tetap di entrinya |
+| Sitasi di kotak teks tidak ikut dihitung: nomornya melompat dan sumbernya hilang dari daftar pustaka | Ikut dihitung dan ditulis ulang |
+| Sitasi yang datanya hanya ada di pustaka Zotero mengosongkan entrinya di daftar pustaka | Entri lamanya dipertahankan. Bila barisnya tidak bisa dibedakan, daftarnya dibiarkan |
+| Teks yang ditempel dari dokumen lain membuat satu buku tercatat sebagai dua sumber | Dikenali sebagai sumber yang sama |
+| Zotero menjawab setelah dokumennya disegarkan, dan sitasinya masuk di tempat yang salah | Dokumen disegarkan sebelum percakapan dimulai dan diam selama dialognya terbuka |
+| Sitasi baru ditulis sebagai field di dokumen yang sitasinya disimpan sebagai bookmark, sehingga ada dua sistem berdampingan | Ditolak, dengan pesan cara mengubahnya di Zotero |
+| Sumber atau gaya yang diubah tidak selalu mengubah sitasi yang sudah ada | Langsung terlihat |
+| `and others` di BibTeX menjadi nama orang, tanda kutip di dalam kurung kurawal memotong judul, dan berkas Windows salah huruf | Menjadi "et al.", utuh, dan terbaca |
+| Gaya sitasi yang merujuk dirinya sendiri menghentikan program, dan berkas gaya yang rusak ditolak tanpa sebab | Ditolak dengan pesan yang menyebut sebabnya |
+| Jendela tidak bisa ditutup selama Zotero bekerja | Percakapannya dilepas dulu, lalu ditanya seperti biasa |
+| Setelah dibatalkan (Ctrl+Z), sitasi yang belum sempat disegarkan tetap basi | Disegarkan terhadap keadaan terakhir yang benar |
+| Sitasi pertama setelah menempel teks bersitasi bisa masuk ke tengah sitasi lain | Masuk di tempat kursor |
+| Sitasi, catatan, dan daftar pustaka bisa disisipkan di dalam daftar isi atau daftar pustaka, lalu hilang ketika daftarnya ditulis ulang. Untuk catatan sudah ada sejak tahap 5 | Ditolak, dengan pesan yang menyebut sebabnya |
+| Klik tiga kali pada paragraf di bawah daftar isi lalu menyisipkan daftar menaruhnya di dalam daftar isi, dan hilang bersamanya. Sudah ada sejak tahap 4 | Berada di bawahnya |
+| Gambar besar di catatan kaki tidak tampil bila ada gambar berlilit teks di paragraf yang sama. Sudah ada sejak tahap 5 | Tampil di halaman berikutnya |
+| Isi satu halaman tidak tampil bila section-nya berkolom dan catatan akhirnya berisi gambar yang menempel di tepi atas halaman. Sudah ada sejak tahap 5 | Tampil |
+| Gambar di sebuah judul tidak lagi terpilih setelah daftar isi disegarkan. Sudah ada sejak tahap 4 | Tetap terpilih |
+| Daftar isi atau daftar pustaka yang disisipkan di tengah teks sitasi membelah sitasinya | Ditolak |
+| Daftar isi yang memuat pemisah section boleh disunting. Tempelan yang ikut menghapus pemisah itu lalu hilang. Sudah ada sejak tahap 4 | Ditolak |
+| Dengan gambar berlilit teks terpilih di samping daftar pustaka, tombol sitasi menyala padahal sitasinya ditolak | Tombolnya mati |
+
+Sepuluh baris terakhir ditemukan oleh uji acak, bukan oleh peninjau.
+
+### Ukuran
+
+- **Uji resmi CSL:** 828 dari 845 lolos. Yang 17 tercatat dengan sebabnya.
+- **Dokumen nyata buatan Zotero:** 190 dari 190 sitasi sama dengan yang disimpan Zotero.
+- **Halaman sama dengan Word** tidak berubah dari tahap 5: 97,1 % dan 91,5 % di kumpulan utama, 78,8 % dan 75,5 % di kumpulan kedua.
+- **Buka lalu simpan** 10.573 berkas: 10.453 tanpa kehilangan, 0 dengan kehilangan, 89 bukan dokumen Word, 31 rusak sejak semula.
+- **Kecepatan** per ketukan: 21 ms di 200 halaman, 3 ms di dokumen berisi 1.500 sitasi. Menambah satu sitasi di sana 0,3 detik.
+- **Uji acak** 48.000 rangkaian perintah lolos setelah perbaikan terakhir.
+
+### Belum
+
+- **Zotero yang berjalan belum pernah dicoba.** Percakapannya diuji dengan tiruan, dan kode sitasinya dibandingkan dengan yang tersimpan di dokumen nyata.
+- **Pencarian DOI diuji dengan server tiruan.** Alamat doi.org tidak bisa dijangkau dari mesin tempat Write dibuat.
+- Sitasi di kotak teks tidak bisa menjadi catatan kaki, dan tidak bisa dihapus satu per satu dari Zotero.
+- Teks sitasi yang diubah tangan di Word dihormati, tetapi di Write sendiri belum ada cara mengubahnya. Yang diketik di dalam sitasi ditolak.
+- Dokumen dengan sitasi berbentuk bookmark hanya bisa dibaca.
+- Pratinjau di dialog dihitung pada setiap ketikan: 0,08 detik di dokumen berisi 1.500 sitasi.

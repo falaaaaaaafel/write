@@ -37,14 +37,18 @@ impl Session {
         f: impl FnOnce(&mut Editor, Pos) -> write_doc::Result<Pos>,
     ) -> Result<(), Error> {
         let selection = self.whole_kept(self.selection)?;
-        if step != self.last {
+        let over = selection.anchor.para != selection.head.para;
+        if step != self.last || over {
             self.doc.break_typing();
         }
         self.last = step;
         let crossing = self.crossing(selection);
+        let mut put = None;
         let run = |e: &mut Editor| -> write_doc::Result<Option<Selection>> {
             let at = crossing.delete(e, selection)?;
-            f(e, at).map(|p| Some(Selection::caret(p)))
+            let to = f(e, at)?;
+            put = (to != at).then_some(to);
+            Ok(Some(Selection::caret(to)))
         };
         let after = match step {
             Step::Other => self.doc.edit(Some(before), run),
@@ -53,7 +57,13 @@ impl Session {
         if step != Step::Typing {
             self.typed = 0;
         }
-        self.show(after.map_err(Error::Edit)?);
+        let after = after.map_err(Error::Edit)?;
+        // A table that holds the end of a section can be edited. Without that it is written anew, and this would go.
+        if over && put.is_some_and(|to| self.kept(to).is_some()) {
+            self.doc.withdraw().map_err(Error::Edit)?;
+            return Err(Error::Told);
+        }
+        self.show(after);
         Ok(())
     }
 
@@ -429,12 +439,19 @@ impl Session {
 
     pub fn paste(&mut self, clip: &Clip) -> Result<(), Error> {
         self.let_go();
-        if clip.table().is_some()
-            && let Some(range) = self.cells()
-        {
-            return self.paste_cells(&range, clip);
+        let cells = clip.table().and_then(|_| self.cells());
+        let paste = |s: &mut Session| match cells {
+            Some(range) => s.paste_cells(&range, clip),
+            None => s.change(|e, at| e.paste(at, clip)),
+        };
+        if !clip.may_cite() {
+            return paste(self);
         }
-        self.change(|e, at| e.paste(at, clip))
+        let known = self.sources();
+        self.as_one(|s| {
+            paste(s)?;
+            s.unite_sources(&known)
+        })
     }
 
     /// Takes the selected text to another place, or a copy of it. There it is selected.

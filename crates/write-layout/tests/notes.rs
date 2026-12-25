@@ -481,3 +481,40 @@ fn fn08_a_note_on_a_line_that_stays_alone_in_its_column_is_there() {
         }
     }
 }
+
+/// Text goes around this shape. Its place is counted down from here.
+fn shape(from: &str) -> String {
+    let at = |axis: &str, from: &str| {
+        format!("<wp:position{axis} relativeFrom=\"{from}\"><wp:posOffset>0</wp:posOffset></wp:position{axis}>")
+    };
+    format!(
+        "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" relativeHeight=\"1\" behindDoc=\"0\">{}{}\
+         <wp:extent cx=\"635000\" cy=\"635000\"/><wp:wrapSquare wrapText=\"bothSides\"/><wp:docPr id=\"1\" name=\"x\"/>\
+         <a:graphic><a:graphicData uri=\"u\"><wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/></wps:spPr></wps:wsp>\
+         </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>",
+        at("H", "column"),
+        at("V", from)
+    )
+}
+
+/// A page with nothing but what hangs from the line itself is as good as an empty one.
+#[test]
+fn fn05_a_note_that_no_page_has_room_for_is_there_beside_a_shape() {
+    let tall = "<w:p><w:r><w:rPr><w:sz w:val=\"1600\"/></w:rPr><w:t>T</w:t></w:r></w:p>";
+    let mark = "<w:r><w:t>see</w:t><w:footnoteReference w:id=\"1\"/></w:r>";
+    let body = format!("<w:p>{}{mark}</w:p>", shape("paragraph")) + &p("", "next");
+    let l = lay(&open_with(&[notes("footnote", &[(1, tall.into())]), settings("")], &body));
+    // The text stays, and the note is on the next page.
+    assert_eq!((find(&l, "next").page, find(&l, "T").page, l.pages.len()), (0, 1, 2));
+}
+
+/// The page begins again for the shape, after it was tried how high the columns have to be.
+#[test]
+fn en02_text_stays_when_a_shape_in_the_endnotes_goes_to_the_top() {
+    let note = format!("<w:p>{}<w:r><w:t>note</w:t></w:r></w:p>", shape("margin"));
+    let part = notes("endnote", &[(2, note)]);
+    let text = some("line", 19) + &end(2) + &ends("nextPage", "", 2, "");
+    let l = lay(&open_with(&[part], &text));
+    assert_eq!(whole(&l, "line", 19), [19]);
+    assert_eq!(find(&l, "note").page, 0);
+}

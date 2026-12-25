@@ -1,6 +1,7 @@
 //! Copying a piece of a document, and pasting it there or in another document.
 use crate::{
     Document, Editor, NoteKind, NoteRef, Pos, Result, Selection, Snapshot,
+    cites::{Met, met_in, of_zotero},
     edit::deletable,
     format::Merge,
     lists::free_number,
@@ -49,6 +50,14 @@ impl Clip {
     /// The same as plain text: paragraphs on lines of their own, cells separated by tabs.
     pub fn text(&self) -> &str {
         &self.text
+    }
+    /// Whether there can be citations in it.
+    pub fn may_cite(&self) -> bool {
+        let of_it = |m: &(usize, Met)| match &m.1 {
+            Met::Field(f) => of_zotero(&f.code).is_some(),
+            Met::Box(_) | Met::Note(_) => true,
+        };
+        self.blocks.iter().any(|b| b.find_para(&mut |p| met_in(p).iter().any(of_it).then_some(())).is_some())
     }
     /// The table, when it holds cells and nothing else.
     pub fn table(&self) -> Option<&Arc<Group>> {

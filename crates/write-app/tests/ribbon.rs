@@ -658,7 +658,7 @@ fn references(cx: &mut TestAppContext) {
         poe.data.insert("issued".into(), serde_json::json!({ "date-parts": [[1846]] }));
         s.put_source(Some(&poe.key), &poe.data).unwrap();
     });
-    h.press("Bibliography > Update Citations and Lists");
+    h.press("Bibliography > Update Citations and Bibliography");
     assert!(h.app.text().contains("(Poe, 1846)"), "{:?}", h.app.text());
     h.app.keys("ctrl-home ctrl-right");
     h.press("Edit Citation…");

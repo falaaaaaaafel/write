@@ -7,6 +7,7 @@ impl Session {
     pub fn talk_with_zotero(&mut self, errand: Errand) -> Result<Talk, Error> {
         self.end_composing();
         self.settle_typing();
+        self.freshen()?;
         if self.snapshot().cites_with_bookmarks() {
             return Err(Error::Bookmarks);
         }

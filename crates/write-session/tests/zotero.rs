@@ -252,10 +252,16 @@ fn a_text_of_the_writer_can_go() {
         z.cite(&raven, apa, apa);
         Ok(())
     });
-    select(&mut s, (0, 14), (0, 14));
-    let here = s.citation_here().unwrap();
-    s.set_citation_text(&here, Some("see Poe")).unwrap();
+    // It kept what somebody typed in another program.
+    let typed = citation(&raven, apa, apa).replace("\"noteIndex\":0", "\"noteIndex\":0,\"dontUpdate\":true");
+    ask(&mut s, Errand::Refresh, &mut |z| {
+        let field = z.fields().remove(0);
+        z.set(&field["id"], "see Poe", &typed);
+        Ok(())
+    });
     assert_eq!(text(&s), "Birds fly see Poe.");
+    select(&mut s, (0, 14), (0, 14));
+    assert!(s.citation_here().unwrap().own);
     // Zotero asks whether to keep it. This writer does not want to.
     ask(&mut s, Errand::Refresh, &mut |z| {
         let field = z.fields().remove(0);
@@ -323,4 +329,52 @@ fn what_write_can_not_do_is_told() {
         new
     });
     assert!(matches!(s.talk_with_zotero(Errand::Cite), Err(Error::Bookmarks)));
+}
+
+#[test]
+fn citations_in_boxes_are_told_and_changed() {
+    let poe = |year: u32| {
+        let shown = format!("(Poe, {year})");
+        (citation(&[item(1, "Poe", "The Raven", year)], &shown, &shown), shown)
+    };
+    let field = |(code, shown): (String, String)| {
+        let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+        let code = format!("<w:r><w:instrText xml:space=\"preserve\"> ADDIN ZOTERO_{code} </w:instrText></w:r>");
+        let shown = format!("<w:r><w:t>{shown}</w:t></w:r>");
+        format!("{}{code}{}{shown}{}", mark("begin"), mark("separate"), mark("end"))
+    };
+    let content = format!("<w:txbxContent><w:p>{}</w:p></w:txbxContent>", field(poe(1845)));
+    let boxed = format!("<w:r><w:pict><v:rect><v:textbox>{content}</v:textbox></v:rect></w:pict></w:r>");
+    let body = format!("<w:p>{boxed}<w:r><w:t xml:space=\"preserve\">Birds </w:t></w:r></w:p>") + &p("End");
+    let mut s = open(&body);
+    go(&mut s, 0, 7);
+    ask(&mut s, Errand::Cite, &mut |z| {
+        z.with_style(APA, 0);
+        z.cite(&[item(1, "Poe", "The Raven", 1845)], "(Poe, 1845)", "(Poe, 1845)");
+        Ok(())
+    });
+    assert_eq!((text(&s).as_str(), codes(&s).len()), ("Birds (Poe, 1845)|End", 2));
+    ask(&mut s, Errand::Refresh, &mut |z| {
+        let fields = z.fields();
+        assert_eq!(fields.iter().map(|f| f["text"].clone()).collect::<Vec<_>>(), ["(Poe, 1845)", "(Poe, 1845)"]);
+        for f in fields {
+            z.set(&f["id"], &poe(1846).1, &poe(1846).0);
+        }
+        Ok(())
+    });
+    assert_eq!(text(&s), "Birds (Poe, 1846)|End");
+    assert_eq!(part(&s, "word/document.xml").matches("<w:t>(Poe, 1846)</w:t>").count(), 2);
+    assert!(codes(&s).iter().all(|c| c.contains("[[1846]]")), "{:?}", codes(&s));
+    // It cannot go into a note, and it goes only with its box.
+    ask(&mut s, Errand::Style, &mut |z| {
+        z.style = Some((NOTES.into(), 1));
+        let ids: Vec<Value> = z.fields().iter().map(|f| f["id"].clone()).collect();
+        z.say("Field.delete", &["write".into(), ids[0].clone()]);
+        z.say("Document.convert", &["write".into(), ids.into(), "Http".into(), json!([1, 1]), 2.into()]);
+        assert_eq!(z.fields().iter().map(|f| f["noteIndex"].clone()).collect::<Vec<_>>(), [0, 1]);
+        Ok(())
+    });
+    assert_eq!(text(&s), "Birds|End");
+    assert_eq!(part(&s, "word/document.xml").matches("ZOTERO_ITEM").count(), 1);
+    assert_eq!(s.notes(NoteKind::Foot).len(), 1);
 }

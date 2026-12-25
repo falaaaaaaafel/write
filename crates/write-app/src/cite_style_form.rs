@@ -3,7 +3,7 @@ use crate::{
     amount::Confirmed,
     combo::{Combo, Leaving, Picked},
     desk::Desk,
-    dialog::{Deed, Form},
+    dialog::{Deed, Form, ask_for_file},
     field::{Field, Typed},
     kit::{button, card, line, radio, search_box, segments},
     rows::{Chose, Row, Rows},
@@ -12,10 +12,10 @@ use crate::{
     theme::theme,
 };
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, PathPromptOptions,
-    Render, Role, SharedString, Subscription, Window, div, prelude::*,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role,
+    SharedString, Subscription, Window, div, prelude::*,
 };
-use write_cite::{About, Shelf, Way};
+use write_cite::{About, Shelf, Way, dialect};
 use write_doc::{CiteStyle, NoteKind, StyleSample};
 
 /// The styles that most people look for.
@@ -42,6 +42,7 @@ const COMMON: [&str; 16] = [
 const LANGUAGES: &[(&str, &str)] = &[
     ("af-ZA", "Afrikaans"),
     ("ar", "Arabic"),
+    ("hy-AM", "Armenian"),
     ("bal-PK", "Balochi"),
     ("eu", "Basque"),
     ("brh-PK", "Brahui"),
@@ -57,19 +58,18 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("en-US", "English (US)"),
     ("et-EE", "Estonian"),
     ("fi-FI", "Finnish"),
-    ("fr-CA", "French (Canada)"),
     ("fr-FR", "French"),
+    ("fr-CA", "French (Canada)"),
     ("gl-ES", "Galician"),
+    ("de-DE", "German"),
     ("de-AT", "German (Austria)"),
     ("de-CH", "German (Switzerland)"),
-    ("de-DE", "German"),
     ("el-GR", "Greek"),
     ("he-IL", "Hebrew"),
     ("hi-IN", "Hindi"),
     ("hu-HU", "Hungarian"),
-    ("hy-AM", "Armenian"),
-    ("id-ID", "Indonesian"),
     ("is-IS", "Icelandic"),
+    ("id-ID", "Indonesian"),
     ("it-IT", "Italian"),
     ("ja-JP", "Japanese"),
     ("km-KH", "Khmer"),
@@ -84,8 +84,8 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("nn-NO", "Norwegian (Nynorsk)"),
     ("fa-IR", "Persian"),
     ("pl-PL", "Polish"),
-    ("pt-BR", "Portuguese (Brazil)"),
     ("pt-PT", "Portuguese"),
+    ("pt-BR", "Portuguese (Brazil)"),
     ("pa-PK", "Punjabi"),
     ("ro-RO", "Romanian"),
     ("ru-RU", "Russian"),
@@ -93,8 +93,8 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("sr-Latn-RS", "Serbian (Latin)"),
     ("sk-SK", "Slovak"),
     ("sl-SI", "Slovenian"),
-    ("es-CL", "Spanish (Chile)"),
     ("es-ES", "Spanish"),
+    ("es-CL", "Spanish (Chile)"),
     ("es-MX", "Spanish (Mexico)"),
     ("sv-SE", "Swedish"),
     ("tl-PH", "Tagalog"),
@@ -118,8 +118,8 @@ struct Offer {
     own: bool,
     /// It is one of those that most people look for.
     common: bool,
-    /// The language that it is always in.
-    language: Option<String>,
+    /// The language that it is always in, if it has one. `None` as long as nobody looked.
+    language: Option<Option<String>>,
 }
 
 /// A style from a file that is not in the document yet.
@@ -177,16 +177,14 @@ impl Offer {
             twin: false,
             own: true,
             common: true,
-            language: a.language,
+            language: Some(a.language),
         }
     }
 }
 
 fn language_name(code: &str) -> SharedString {
-    let known = LANGUAGES.iter().find(|l| l.0.eq_ignore_ascii_case(code));
-    // “en” is “en-US”, as styles have it.
-    let near = || LANGUAGES.iter().find(|l| l.0.split('-').next() == Some(code));
-    known.or_else(near).map_or_else(|| code.to_string().into(), |l| l.1.into())
+    let find = |code: &str| LANGUAGES.iter().find(|l| l.0.eq_ignore_ascii_case(code));
+    find(code).or_else(|| find(dialect(code))).map_or_else(|| code.to_string().into(), |l| l.1.into())
 }
 
 impl CiteStyleForm {
@@ -213,8 +211,7 @@ impl CiteStyleForm {
         let find = cx.new(|cx| Field::new("Find a style", "APA, IEEE, or the name of a journal", w, cx));
         let rows = cx.new(|cx| Rows::new("Styles", cx));
         let language = cx.new(|cx| {
-            let mut names: Vec<SharedString> = LANGUAGES.iter().map(|l| l.1.into()).collect();
-            names.sort();
+            let names = LANGUAGES.iter().map(|l| l.1.into()).collect();
             let mut c = Combo::new("Language", names, false, Leaving::Keeps, w, cx);
             c.put(language_name(&now.language), cx);
             c
@@ -317,7 +314,7 @@ impl CiteStyleForm {
         if let Some(o) = self.on.map(|i| &mut self.offers[i])
             && o.language.is_none()
         {
-            o.language = Shelf::get().style(&o.id).and_then(|s| s.about().language);
+            o.language = Some(Shelf::get().style(&o.id).and_then(|s| s.about().language));
         }
         cx.notify();
     }
@@ -333,7 +330,7 @@ impl CiteStyleForm {
                 self.find.update(cx, |f, cx| f.set("", cx));
                 self.sift(cx);
             }
-            Err(e) => self.tell(format!("This file has no citation style that Write can read: {e}."), cx),
+            Err(e) => self.tell(format!("{e}."), cx),
         }
     }
 
@@ -343,24 +340,10 @@ impl CiteStyleForm {
     }
 
     fn ask_for_file(&mut self, cx: &mut Context<Self>) {
-        let wants = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Load".into()) };
-        let answer = cx.prompt_for_paths(wants);
-        cx.spawn(async move |me, cx| {
-            let answer = answer.await;
-            let _ = me.update(cx, |me, cx| match answer {
-                Ok(Ok(Some(paths))) => match paths.first().map(std::fs::read) {
-                    Some(Ok(file)) => me.load(String::from_utf8_lossy(&file).into_owned(), cx),
-                    Some(Err(e)) => me.tell(format!("The file could not be read: {e}."), cx),
-                    None => {}
-                },
-                Ok(Err(e)) => {
-                    log::error!("no window for choosing a file: {e:#}");
-                    me.tell("The window for choosing a file could not be shown.".into(), cx);
-                }
-                _ => {}
-            });
-        })
-        .detach();
+        ask_for_file("Load", cx, |me: &mut Self, file, cx| match file {
+            Ok(file) => me.load(String::from_utf8_lossy(&file).into_owned(), cx),
+            Err(why) => me.tell(why, cx),
+        });
     }
 
     // --- Drawing --------------------------------------------------------------------------------
@@ -372,6 +355,7 @@ impl CiteStyleForm {
         let paper = paper.w_full().h(px(196.0)).overflow_hidden().p(px(14.0)).rounded(px(16.0));
         let Some(s) = &self.sample else {
             return paper
+                .aria_label("Choose a style to see how it writes.")
                 .child(div().text_color(t.quiet).child("Choose a style to see how it writes."))
                 .into_any_element();
         };
@@ -396,7 +380,7 @@ impl Render for CiteStyleForm {
         let load =
             button("Load Style File…", false).h(px(30.0)).on_click(cx.listener(|f, _, _, cx| f.ask_for_file(cx)));
         let offer = self.on.map(|i| &self.offers[i]);
-        let mut lines = vec![match offer.and_then(|o| o.language.as_deref()) {
+        let mut lines = vec![match offer.and_then(|o| o.language.as_ref()?.as_deref()) {
             Some(own) => line("Language", div().pr(px(8.0)).text_color(t.quiet).child(language_name(own))),
             None => line("Language", div().w(px(240.0)).child(self.language.clone())),
         }];
@@ -415,23 +399,29 @@ impl Render for CiteStyleForm {
             lines.push(line("Citations in", parts.role(Role::RadioGroup).aria_label("Citations in")));
         }
         let unknown = self.unknown.as_ref().map(|name| {
-            quiet().id("unknown").role(Role::Note).child(format!(
+            let text = SharedString::from(format!(
                 "This document asks for the style “{name}”, which Write does not have. Its citations stay as they are \
-                 until you choose another one here, or load the file of that style."
-            ))
+                 until you choose another one here, or load its style file."
+            ));
+            quiet().id("unknown").role(Role::Note).aria_label(text.clone()).child(text)
         });
-        let wrong = self.wrong.clone().map(|text| {
-            let line = div().id("told").role(Role::Alert).aria_label(text.clone()).debug_selector(|| "told".into());
-            line.px(px(14.0)).text_color(t.danger).child(text)
-        });
+        // It is there before it says something, so that a screen reader hears of that.
+        let wrong = self.wrong.clone().unwrap_or_default();
+        let wrong = div()
+            .id("told")
+            .role(Role::Alert)
+            .aria_label(wrong.clone())
+            .debug_selector(|| "told".into())
+            .when(!wrong.is_empty(), |d| d.px(px(14.0)))
+            .text_color(t.danger)
+            .child(wrong);
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
             .children(unknown)
             .child(div().flex().gap(px(8.0)).child(search_box(&self.find, w, cx).flex_1()).child(load))
-            .child(div().h(px(174.0)).child(self.rows.clone()))
-            .children(wrong)
+            .child(div().child(div().h(px(174.0)).child(self.rows.clone())).child(wrong))
             .child(self.preview())
             .child(card(None, lines.into_iter().map(IntoElement::into_any_element).collect()))
     }
@@ -448,10 +438,7 @@ impl Form for Entity<CiteStyleForm> {
         let f = self.read(cx);
         let Some(style) = f.asked(cx) else { return Err("Choose a style.".into()) };
         if let Some(xml) = f.own().map(str::to_string) {
-            return Ok(Some(Deed::change(move |s| {
-                s.use_own_cite_style(&xml, &style.language)?;
-                s.set_cite_style(&style)
-            })));
+            return Ok(Some(Deed::change(move |s| s.use_own_cite_style(&xml, &style))));
         }
         // Without a choice of the writer's own, the document keeps none.
         if f.desk.read(cx).session().borrow().cite_style().as_ref() == Some(&style) {

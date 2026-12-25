@@ -10,12 +10,45 @@ pub(crate) struct El {
     pub text: String,
 }
 
+/// How deep elements can stand in others, with the macros that they use, and how many there can be when each macro
+/// counts anew wherever it is used. The styles that Write brings have up to 72 and 1.7 million.
+const DEEPEST: usize = 200;
+const MOST: usize = 5_000_000;
+
 impl El {
-    fn read(n: roxmltree::Node) -> El {
+    /// `None` when it goes too deep. `at` is how deep it is itself.
+    fn read(n: roxmltree::Node, at: usize) -> Option<El> {
+        if at > DEEPEST {
+            return None;
+        }
         let attrs = n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect();
-        let kids = n.children().filter(|k| k.is_element()).map(El::read).collect();
+        let kids = n.children().filter(|k| k.is_element()).map(|k| El::read(k, at + 1)).collect::<Option<_>>()?;
         let text = n.children().filter_map(|k| k.is_text().then(|| k.text()).flatten()).collect();
-        El { name: n.tag_name().name().to_string(), attrs, kids, text }
+        Some(El { name: n.tag_name().name().to_string(), attrs, kids, text })
+    }
+
+    /// How deep it goes and how many elements it has, with the macros that it uses. `None` when that never ends or is
+    /// too much. `known` has the macros that were looked at, without an answer for those on the way.
+    fn extent<'a>(
+        &'a self,
+        macros: &'a HashMap<String, El>,
+        known: &mut HashMap<&'a str, Option<(usize, usize)>>,
+        at: usize,
+    ) -> Option<(usize, usize)> {
+        let (mut deep, mut all) = (0, 1);
+        let mut add = |of: (usize, usize)| (deep, all) = (of.0.max(deep), of.1 + all);
+        for k in &self.kids {
+            add(k.extent(macros, known, at + 1).filter(|_| at < DEEPEST)?);
+        }
+        if let Some((name, used)) = self.get("macro").and_then(|m| macros.get_key_value(m)) {
+            if !known.contains_key(name.as_str()) {
+                known.insert(name, None);
+                let of = used.extent(macros, known, at + 1).filter(|_| at < DEEPEST)?;
+                known.insert(name, Some(of));
+            }
+            add(known[name.as_str()]?);
+        }
+        (at + deep <= DEEPEST && all <= MOST).then_some((deep + 1, all))
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -43,20 +76,26 @@ impl El {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Fault {
     /// It is not XML, with where it goes wrong.
-    #[error("The style can’t be read: {0}")]
+    #[error("This file has no citation style that can be read. Choose one whose name ends in .csl")]
     NotXml(String),
     /// It is XML, but not a citation style.
-    #[error("This isn’t a citation style")]
+    #[error("This file has no citation style. Choose one whose name ends in .csl")]
     NotStyle,
     /// The style only names another one that it is the same as.
     #[error("This style needs the style {0}, which Write doesn’t have")]
     NeedsParent(String),
+    /// Its parts use themselves, or go deeper than any style that is meant to be used.
+    #[error("The parts of this style refer to each other without end. Get the file again from where it came")]
+    Endless,
+    /// Documents name a style by its `id`, and this one has none.
+    #[error("This style has no id, so no document can name it. Get the file again from where it came")]
+    NoId,
 }
 
 fn tree(xml: &str) -> Result<El, Fault> {
     let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}').trim())
         .map_err(|e| Fault::NotXml(e.to_string()))?;
-    Ok(El::read(doc.root_element()))
+    El::read(doc.root_element(), 0).ok_or(Fault::Endless)
 }
 
 /// How citations and the list of sources are written.
@@ -131,6 +170,10 @@ impl Style {
         let bibliography = root.kid("bibliography").cloned();
         let named = |m: &El| Some((m.get("name")?.to_string(), m.clone()));
         let macros = root.all("macro").filter_map(named).collect();
+        let mut known = HashMap::new();
+        if !bibliography.iter().chain([&citation]).all(|e| e.extent(&macros, &mut known, 0).is_some()) {
+            return Err(Fault::Endless);
+        }
         Ok(Style { root, macros, citation, bibliography })
     }
 
@@ -213,7 +256,7 @@ pub struct Locale {
 }
 
 /// The dialect that a language is written in when none is said.
-fn dialect(language: &str) -> &str {
+pub fn dialect(language: &str) -> &str {
     const USUAL: [(&str, &str); 40] = [
         ("af", "af-ZA"),
         ("ar", "ar"),

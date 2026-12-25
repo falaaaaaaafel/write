@@ -8,8 +8,9 @@ use serde_json::{Map, Value};
 use std::{
     collections::HashSet,
     hash::{BuildHasher, Hasher, RandomState},
+    sync::{Mutex, PoisonError},
 };
-use write_cite::{About, Shelf, Style};
+use write_cite::{About, Shelf};
 
 /// A source, with what is known about it.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,16 +64,36 @@ fn style_entry(id: &str) -> String {
     format!("style:{id}")
 }
 
+/// Whether Write can write in a style that came with a document. To read one takes long and this is asked at every key,
+/// so the last answer is kept.
+fn is_usable(csl: &str) -> bool {
+    static LAST: Mutex<(String, bool)> = Mutex::new((String::new(), false));
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.0 != csl {
+        *last = (csl.to_string(), Shelf::get().read_own(csl).is_ok());
+    }
+    last.1
+}
+
 impl Snapshot {
-    /// The text of a style for citations that came with the document.
+    /// The text of a style for citations that came with the document, unless it is damaged.
     pub fn own_cite_style(&self, id: &str) -> Option<String> {
-        self.sources.get(&style_entry(id)).map(|e| e.text())
+        self.sources.get(&style_entry(id)).map(|e| e.text()).filter(|csl| is_usable(csl))
     }
 
     /// The styles for citations that came with the document, and are not among those that Write has.
     pub fn own_cite_styles(&self) -> Vec<About> {
         let kept = self.sources.entries.iter().filter_map(|(_, xml)| parse_fragment(xml).ok());
-        kept.filter(|e| e.local() == "style").filter_map(|e| Style::about_xml(&e.text()).ok()).collect()
+        let read = |e: El| Some(Shelf::get().read_own(&e.text()).ok()?.0);
+        kept.filter(|e| e.local() == "style").filter_map(read).collect()
+    }
+
+    /// Whether the citations of another state of the document are in another style.
+    pub(crate) fn cites_unlike(&self, other: &Snapshot) -> bool {
+        let style = self.cite_style();
+        // One of one's own can say something else than before.
+        let own = |snap: &Snapshot, s: &CiteStyle| snap.sources.get(&style_entry(&s.id));
+        style != other.cite_style() || style.is_some_and(|s| own(self, &s) != own(other, &s))
     }
 
     /// Whether the citations of the document are in a style that Write can write.

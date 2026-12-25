@@ -1,30 +1,31 @@
 //! Writes citations and lists of sources as the style of the document says.
 use crate::{
     Document, Editor, Error, NoteRef, Pos, Result, Snapshot, StyleDraft,
-    cites::{CiteStyle, Cited, InText, json_in},
-    field::Field,
+    cites::{CiteStyle, Cited, InText, cite_boxes, json_in, of_zotero},
+    field::{Field, field_items},
     format::Formats,
     fresh::Moved,
     model::{Block, IdMap, NodeId, Para, Props},
+    refs::Host,
     rows::{Rows, around, holds_section, rising},
     sources::Source,
-    store::{Item, write_para},
+    store::{Item, items_of, write_para},
     xml::El,
 };
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     sync::Arc,
 };
 use write_cite::{
-    Citation, Cite, Display, Entry, Item as SourceItem, Locale, Looks, Run, Shape, Shelf, Style, Works, from_rtf,
+    Citation, Cite, Display, Entry, Item as SourceItem, Locale, Looks, Run, Shape, Shelf, Style, Way, Works, from_rtf,
     to_rtf,
 };
 
 /// The name of the style for the entries of a list.
 const LIST_STYLE: &str = "Bibliography";
-pub(crate) const LIST: &str = "ADDIN ZOTERO_BIBL";
+pub(crate) const LIST: &str = "BIBL";
 /// What a list says that has no entries.
 const NOTHING: &str = "There are no sources in this document.";
 
@@ -56,11 +57,55 @@ pub enum Listed {
     Never,
 }
 
+/// A line of a list of sources.
+#[derive(Clone, Debug, PartialEq)]
+struct Line {
+    /// The key of its source.
+    id: String,
+    text: Vec<Run>,
+    /// Nothing is known about its source, so that its text is only the number that it has, if the style gives it one.
+    bare: bool,
+}
+
+impl Line {
+    fn of(e: &Entry, aligned: bool) -> Line {
+        Line { id: e.id.clone(), text: joined(e, aligned), bare: false }
+    }
+
+    /// Its letters as a paragraph has them, where tabs are none.
+    fn letters(&self) -> String {
+        self.text.iter().flat_map(|r| r.text.chars()).filter(|c| !matches!(c, '\t' | '\n')).collect()
+    }
+
+    /// Whether a text begins with its number.
+    fn numbers(&self, text: &str) -> bool {
+        let number = self.letters();
+        let rest = text.strip_prefix(&number).filter(|_| self.bare && !number.is_empty());
+        rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    }
+
+    /// The same with nothing but its number.
+    fn stripped(mut self) -> Line {
+        let all: Vec<char> = self.text.iter().flat_map(|r| r.text.chars()).collect();
+        let from = all.iter().position(char::is_ascii_digit);
+        let mut left = from.map_or(0, |from| from + all[from..].iter().take_while(|c| c.is_ascii_digit()).count());
+        for r in &mut self.text {
+            r.text = r.text.chars().take(left).collect();
+            left -= r.text.chars().count();
+        }
+        self.text.retain(|r| !r.text.is_empty());
+        self.bare = true;
+        self
+    }
+}
+
 /// What a style makes of the citations of a document.
 struct Shown {
     texts: Vec<Vec<Run>>,
-    lists: Vec<Vec<Entry>>,
+    lists: Vec<Vec<Line>>,
     shape: Shape,
+    /// The sources about which nothing is known, but whose texts say something else than their numbers.
+    unknown: HashSet<String>,
 }
 
 /// What the text of a citation depends on.
@@ -76,8 +121,9 @@ fn signs(blocks: &[Block]) -> Vec<Sign> {
         let mut here: Vec<(usize, Sign)> = NoteRef::all_in(p).map(|(at, note, _)| (at, Sign::Note(note))).collect();
         if p.has_fields() {
             // A list begins in one paragraph and ends in another.
-            let ours = |f: &Field| f.code.contains("ZOTERO_");
+            let ours = |f: &Field| of_zotero(&f.code).is_some();
             here.extend(p.fields_begun().into_iter().filter(ours).map(|f| (f.range.start, Sign::Cite(f.code))));
+            here.extend(cite_boxes(p).map(|(at, o)| (at, Sign::Cite(o.xml.to_string()))));
             here.sort_by_key(|s| s.0);
         }
         out.extend(here.into_iter().map(|s| s.1));
@@ -90,6 +136,7 @@ fn signs(blocks: &[Block]) -> Vec<Sign> {
 fn is_apart(was: &Snapshot, now: &Snapshot) -> bool {
     let none = Vec::new();
     Arc::ptr_eq(&was.properties, &now.properties)
+        && Arc::ptr_eq(&was.sources, &now.sources)
         && now.stories.iter().enumerate().all(|(n, new)| {
             let (old, new) = (was.stories.get(n).map_or(&none, |s| &s.blocks), &new.blocks);
             let head = old.iter().zip(new).take_while(|(a, b)| a.same(b)).count();
@@ -104,6 +151,11 @@ fn addresses(v: &Value) -> Vec<String> {
         Value::String(one) => vec![one.clone()],
         _ => Vec::new(),
     }
+}
+
+/// Whether the code of a field is that of a list of sources.
+pub(crate) fn is_source_list(code: &str) -> bool {
+    of_zotero(code).is_some_and(|c| c.split_whitespace().next() == Some(LIST))
 }
 
 impl Snapshot {
@@ -132,7 +184,13 @@ fn item(key: &str, data: &Map<String, Value>) -> Option<SourceItem> {
 
 /// All sources of a document. What a citation says about one goes before what is kept about it.
 fn items(kept: &[Source], cited: &Cited) -> Vec<SourceItem> {
-    kept.iter().chain(&cited.sources).filter_map(|s| item(&s.key, &s.data)).collect()
+    let told = cited.sources.iter().filter(|s| !s.data.is_empty() || is_bare(s, kept));
+    kept.iter().chain(told).filter_map(|s| item(&s.key, &s.data)).collect()
+}
+
+/// Whether nothing but its address is known about a source that is cited.
+fn is_bare(s: &Source, kept: &[Source]) -> bool {
+    s.data.is_empty() && !kept.iter().any(|k| k.key == s.key)
 }
 
 /// What a style makes of a few sources.
@@ -184,25 +242,36 @@ impl Citer {
         let citations: Vec<_> = cited.all.iter().map(|c| c.citation.clone()).collect();
         let others: Vec<String> = lists.iter().flat_map(|l| &l.uncited).filter_map(key).collect();
         let all = works.list(&citations, &others);
+        let numbered = self.style.about().way == Way::Number;
+        let bare: Vec<&String> = cited.sources.iter().filter(|s| is_bare(s, &kept)).map(|s| &s.key).collect();
+        let aligned = all.shape().aligned;
         let entries = |l: &SourceList| {
             let without: Vec<String> = l.omitted.iter().filter_map(key).collect();
-            let mut out = all.entries(&without);
+            let mut entries = all.entries(&without);
             for (addresses, text) in &l.custom {
                 let key = key(addresses);
-                out.iter_mut().filter(|e| Some(&e.id) == key.as_ref()).for_each(|e| e.runs = from_rtf(text));
+                entries.iter_mut().filter(|e| Some(&e.id) == key.as_ref()).for_each(|e| e.runs = from_rtf(text));
             }
+            let mut out: Vec<Line> = entries.iter().map(|e| Line::of(e, aligned)).collect();
+            if numbered {
+                return out.into_iter().map(|l| if bare.contains(&&l.id) { l.stripped() } else { l }).collect();
+            }
+            out.retain(|l| !bare.contains(&&l.id));
+            let left = bare.iter().filter(|k| !without.contains(k));
+            out.extend(left.map(|k| Line { id: k.to_string(), text: Vec::new(), bare: true }));
             out
         };
         Shown {
             texts: (0..citations.len()).map(|n| all.citation(n)).collect(),
             lists: lists.iter().map(entries).collect(),
             shape: all.shape(),
+            unknown: if numbered { HashSet::new() } else { bare.iter().map(|k| k.to_string()).collect() },
         }
     }
 }
 
 /// The properties that make letters look as a style wants, and the names under which they are kept.
-const LOOKS: [&str; 7] = ["b", "bCs", "i", "iCs", "smallCaps", "u", "vertAlign"];
+pub(crate) const LOOKS: [&str; 7] = ["b", "bCs", "i", "iCs", "smallCaps", "u", "vertAlign"];
 
 /// Where something stands in the order in which one reads a document: the paragraph and the place in it, and for a note
 /// these where the text refers to it, and then those in the note.
@@ -267,6 +336,15 @@ fn dressed(base: &Props, l: Looks) -> Props {
     put(l.raised, &["vertAlign"], " w:val=\"superscript\"");
     put(l.lowered, &["vertAlign"], " w:val=\"subscript\"");
     out
+}
+
+/// How the letters of a citation look without what its style wants: like the text around it.
+fn base_of(p: &Para, field: &Field<Pos>) -> Props {
+    let mark = p.run_at(field.range.start.at).map(|r| r.props.clone()).unwrap_or_default();
+    let range = field.result.start.at..field.result.end.at;
+    let first = p.seen_in(range).first().and_then(|s| p.run_at(s.0)).map(|r| r.props.clone());
+    let base = first.map(|first| LOOKS.iter().fold(first, |b, k| b.with(k, mark.get(k)))).unwrap_or(mark);
+    base.with("vertAlign", None)
 }
 
 /// Whether two letters look the same in all that a style can ask for.
@@ -372,7 +450,7 @@ impl Snapshot {
     fn citations_before(&self, at: Pos, cited: &Cited) -> usize {
         let order = Order::of(self);
         let here = order.place(at);
-        cited.all.iter().take_while(|c| order.place(c.field.range.start) < here).count()
+        cited.all.iter().take_while(|c| order.place(c.start()) < here).count()
     }
 
     /// All addresses that citations have for a source.
@@ -417,7 +495,7 @@ impl Editor<'_> {
         if was.is_some_and(|was| is_apart(was, &snap)) {
             return Ok(out);
         }
-        let other_style = was.is_some_and(|was| was.cite_style() != snap.cite_style());
+        let other_style = was.is_some_and(|was| was.cites_unlike(&snap));
         let was = was.filter(|_| !other_style);
         let Some(citer) = self.citer() else { return Ok(out) };
         let work_out = |snap: &Snapshot| {
@@ -437,7 +515,7 @@ impl Editor<'_> {
         let mut stale = Vec::new();
         for (c, text) in cited.all.iter().zip(&shown.texts) {
             let was = said.get_mut(c.field.code.as_str()).and_then(VecDeque::pop_front);
-            let known = c.citation.cites.iter().all(|cite| cited.has_data(&cite.id));
+            let known = c.citation.cites.iter().all(|cite| !shown.unknown.contains(&cite.id));
             if was != Some(text) && !c.own && known && !c.citation.cites.is_empty() {
                 stale.push((c, text));
             }
@@ -460,10 +538,12 @@ impl Editor<'_> {
     /// Lets a citation show a text, and keeps in it that this is what its style wants.
     fn write_citation(&mut self, c: &InText, text: &[Run], out: &mut Vec<Moved>) -> Result<()> {
         let (field, para) = (&c.field, c.field.range.start.para);
-        if self.para(para)?.struck(field.range.start.at) {
-            return Ok(());
+        if c.host.is_none() {
+            if self.para(para)?.struck(field.range.start.at) {
+                return Ok(());
+            }
+            self.say(field, text, out)?;
         }
-        self.say(field, text, out)?;
         let mut code = c.code.clone();
         if !code["properties"].is_object() {
             code["properties"] = json!({});
@@ -472,18 +552,49 @@ impl Editor<'_> {
         code["properties"]["formattedCitation"] = json!(to_rtf(text));
         code["properties"]["plainCitation"] = json!(plain);
         code["properties"]["noteIndex"] = json!(c.citation.note);
-        self.set_code(para, &field.within(), &with_json(&field.code, &code), out)
+        let code = with_json(&field.code, &code);
+        match c.host {
+            Some(host) => self.tell_in_box(host, field, Some(&code), Some(text)),
+            None => self.set_code(para, &field.within(), &code, out),
+        }
+    }
+
+    /// Gives a field in a box another code, and lets it show another text.
+    pub(crate) fn tell_in_box(
+        &mut self,
+        host: Host,
+        field: &Field<Pos>,
+        code: Option<&str>,
+        text: Option<&[Run]>,
+    ) -> Result<()> {
+        let change = |mut p: Para| {
+            let f = field.within();
+            if p.run_at(f.range.start).and_then(|r| r.obj.as_ref()).is_none_or(|o| o.name() != "w:fldChar") {
+                return p;
+            }
+            if let Some(text) = text {
+                let base = base_of(&p, field);
+                p = p.with_letters(f.result.clone(), |_| letters(text, &base));
+            }
+            match code {
+                Some(code) => {
+                    let look = p.run_at(f.range.start).map(|r| r.props.clone()).unwrap_or_default();
+                    let text = field_items(code, "", &look, &look).swap_remove(1);
+                    p.spliced(f.range.start + 1..f.result.start - 1, [text])
+                }
+                None => p,
+            }
+        };
+        let obj = self.para(host.at.para)?.run_at(host.at.at).and_then(|r| r.obj.clone());
+        match obj.and_then(|o| o.with_change(host.nth, change)) {
+            Some(xml) => self.replace_object(host.at, &xml),
+            None => Ok(()),
+        }
     }
 
     /// Lets a field in one paragraph show a text.
     pub(crate) fn say(&mut self, field: &Field<Pos>, text: &[Run], out: &mut Vec<Moved>) -> Result<()> {
-        let p = self.para(field.range.start.para)?;
-        let mark = p.run_at(field.range.start.at).map(|r| r.props.clone()).unwrap_or_default();
-        let range = field.result.start.at..field.result.end.at;
-        let first = p.seen_in(range).first().and_then(|s| p.run_at(s.0)).map(|r| r.props.clone());
-        // It looks like the text around it, and what its style wants comes on top of that.
-        let base = first.map(|first| LOOKS.iter().fold(first, |b, k| b.with(k, mark.get(k)))).unwrap_or(mark);
-        let base = base.with("vertAlign", None);
+        let base = base_of(&self.para(field.range.start.para)?, field);
         let from = self.room(field, out)?;
         let len = field.result.end.at - field.result.start.at;
         self.swap(from, len, &letters(text, &base), out)
@@ -500,7 +611,8 @@ impl Editor<'_> {
         anew: bool,
         out: &mut Vec<Moved>,
     ) -> Result<()> {
-        let shown = Shown { texts: Vec::new(), lists: vec![entries], shape };
+        let lines = entries.iter().map(|e| Line::of(e, shape.aligned)).collect();
+        let shown = Shown { texts: Vec::new(), lists: vec![lines], shape, unknown: HashSet::new() };
         if anew {
             self.list_style(&shown, true)?;
         }
@@ -534,14 +646,14 @@ impl Editor<'_> {
         Ok(())
     }
 
-    /// Brings a list up to date. `before` are the entries that it had before the change: those that say the same now
+    /// Brings a list up to date. `before` are the lines that it had before the change: those that say the same now
     /// stay as they are.
     fn write_list(
         &mut self,
         snap: &Snapshot,
         list: &SourceList,
-        entries: &[Entry],
-        before: Option<&Vec<Entry>>,
+        lines: &[Line],
+        before: Option<&Vec<Line>>,
         shown: &Shown,
         out: &mut Vec<Moved>,
     ) -> Result<()> {
@@ -553,7 +665,6 @@ impl Editor<'_> {
         if field.locked || field.result.start.para != head || !blocks.iter().all(|b| matches!(b, Block::Para(_))) {
             return Ok(());
         }
-        let texts: Vec<Vec<Run>> = entries.iter().map(|e| joined(e, shown.shape.aligned)).collect();
         // The paragraphs that show something of it.
         let mut rows: Vec<(NodeId, String)> = Vec::new();
         for b in blocks {
@@ -564,24 +675,35 @@ impl Editor<'_> {
                 rows.push((p.id, text));
             }
         }
-        // Each entry belongs to the row that said it before, or that says it now.
+        // Each line belongs to the row that said it before, or that says it now.
         let old = before.filter(|b| b.len() == rows.len());
-        let says = |row: usize, n: usize| match old {
-            Some(old) => old[row] == entries[n],
-            None => rows[row].1.chars().eq(texts[n].iter().flat_map(|r| r.text.chars())),
+        if old.is_some_and(|b| b == lines) {
+            return Ok(());
+        }
+        let was = old.and_then(|b| said_by(&rows, b, lines));
+        let is_empty = rows.is_empty() || rows.len() == 1 && rows[0].1 == NOTHING;
+        if was.is_none() && !is_empty && lines.iter().chain(old.into_iter().flatten()).any(|l| l.bare) {
+            // Which rows are those of sources about which nothing is known cannot be told.
+            return Ok(());
+        }
+        let row_of = |l: &Line| was.as_ref()?.iter().position(|w| w.id == l.id);
+        let lines = arranged(lines, &rows, &row_of);
+        let says = |row: usize, n: usize| match &was {
+            Some(was) => was[row] == lines[n],
+            None => rows[row].1 == lines[n].letters(),
         };
         let mut pairs = Vec::new();
         let mut free = 0..rows.len();
         // The first row holds the beginning of the field, so that it can only be that of the first entry.
         let slot = usize::from(rows.first().is_some_and(|r| r.0 == head));
-        let mut kept = vec![None; entries.len()];
+        let mut kept = vec![None; lines.len()];
         if slot == 1 {
             free.start = 1;
-            if !entries.is_empty() && says(0, 0) {
+            if !lines.is_empty() && says(0, 0) {
                 kept[0] = Some(0);
             }
         }
-        for n in slot..entries.len() {
+        for n in slot..lines.len() {
             if let Some(row) = free.clone().find(|row| says(*row, n)) {
                 pairs.push((n, row));
             }
@@ -589,13 +711,13 @@ impl Editor<'_> {
         for n in rising(&pairs) {
             kept[pairs[n].0] = Some(pairs[n].1);
         }
-        if entries.len() == rows.len() && kept.iter().all(Option::is_some) {
+        if lines.len() == rows.len() && kept.iter().all(Option::is_some) {
             return Ok(());
         }
         let ids: Vec<NodeId> = rows.iter().map(|r| r.0).collect();
         let base = first.seen_in(part_in(field, first)).first().and_then(|s| first.run_at(s.0));
         let base = base.map(|r| LOOKS.iter().fold(r.props.clone(), |p, k| p.with(k, None))).unwrap_or_default();
-        if entries.is_empty() {
+        if lines.is_empty() {
             return match rows.len() == 1 && rows[0].1 == NOTHING {
                 true => Ok(()),
                 false => self.write_no_rows(field, &ids, NOTHING, &base, out),
@@ -608,10 +730,27 @@ impl Editor<'_> {
             true => first.props.with("sectPr", None),
             false => Props::default().with("pStyle", Some(&format!("<w:pStyle w:val=\"{id}\"/>"))),
         };
-        let row = |text: &Vec<Run>| {
-            let empty = Para { id: NodeId::NONE, attrs: "".into(), props: look.clone(), text: "".into(), runs: vec![] };
+        let row = |l: &&Line| {
+            // All that is known of some sources is what their rows say.
+            let old = Some(l).filter(|l| l.bare).and_then(|l| {
+                let row = row_of(l)?;
+                let p = snap.para(rows[row].0)?;
+                let was = was.as_ref()?[row].letters().chars().count();
+                let own =
+                    Para { id: NodeId::NONE, attrs: "".into(), props: p.props.with("sectPr", None), ..(**p).clone() };
+                let own = own.with(items_of(p, 0).drain(part_in(field, p)).collect());
+                let seen: Vec<usize> = own.seen_in(0..own.len()).iter().map(|s| s.0).take(was).collect();
+                let number = seen.first().map_or(0, |from| *from)..seen.last().map_or(0, |last| last + 1);
+                let plain = |props: &Props| l.letters().chars().map(|c| Item::letter(c, props)).collect();
+                Some(if was > 0 { own.with_letters(number, plain) } else { own })
+            });
+            let new = || {
+                let props = look.clone();
+                let empty = Para { id: NodeId::NONE, attrs: "".into(), props, text: "".into(), runs: vec![] };
+                empty.with(letters(&l.text, &base))
+            };
             let mut out = String::new();
-            write_para(&empty.spliced(0..0, letters(text, &base)), &mut out);
+            write_para(&old.unwrap_or_else(new), &mut out);
             out
         };
         let formats = Formats::new(snap);
@@ -619,7 +758,7 @@ impl Editor<'_> {
             let style = formats.info(&formats.style_of(&p.props));
             style.is_some_and(|s| s.name.eq_ignore_ascii_case(LIST_STYLE))
         };
-        let rows = Rows { old: ids, new: texts.iter().map(row).collect(), kept: &kept };
+        let rows = Rows { old: ids, new: lines.iter().map(row).collect(), kept: &kept };
         self.write_rows(field, &rows, &is_row, out)
     }
 
@@ -627,7 +766,7 @@ impl Editor<'_> {
     /// style of citations wants them also if it is there already.
     fn list_style(&mut self, shown: &Shown, anew: bool) -> Result<Arc<str>> {
         let shape = shown.shape;
-        let first = |e: &Entry| e.runs.first().map_or(0, |r| r.text.chars().count() as u32);
+        let first = |l: &Line| l.text.first().map_or(0, |r| r.text.chars().count() as u32);
         let margin = shown.lists.iter().flatten().map(first).max().unwrap_or(0);
         let formats = Formats::new(self.snapshot());
         let known = formats.named(LIST_STYLE).map(|s| s.id.clone());
@@ -659,6 +798,51 @@ impl Editor<'_> {
         d.para = d.para.with("ind", ind.as_deref()).with("tabs", tabs.as_deref());
         self.keep_style(&d)
     }
+}
+
+/// The line of `old` that each row of a list has said so far. The rows need not stand in the order that Write gives
+/// them. `None` if it is not certain which of those are to go that are not among the lines now.
+fn said_by<'a>(rows: &[(NodeId, String)], old: &'a [Line], now: &[Line]) -> Option<Vec<&'a Line>> {
+    let mut free: HashMap<String, VecDeque<usize>> = HashMap::new();
+    for (n, l) in old.iter().enumerate().filter(|l| !l.1.bare) {
+        free.entry(l.letters()).or_default().push_back(n);
+    }
+    let mut found: Vec<Option<usize>> = rows.iter().map(|r| free.get_mut(&r.1)?.pop_front()).collect();
+    for (n, l) in old.iter().enumerate().filter(|l| l.1.bare) {
+        if let Some(row) = (0..rows.len()).find(|row| found[*row].is_none() && l.numbers(&rows[*row].1)) {
+            found[row] = Some(n);
+        }
+    }
+    let taken: HashSet<usize> = found.iter().flatten().copied().collect();
+    let left: Vec<usize> = (0..old.len()).filter(|n| !taken.contains(n)).collect();
+    // The writer changed others by hand. They have the order in which they came.
+    let stays = |n: &usize| now.iter().any(|l| l.id == old[*n].id);
+    let mixed = left.iter().any(|n| old[*n].bare) && left.iter().any(stays) && !left.iter().all(stays);
+    let mut left = left.into_iter();
+    let line = |f: Option<usize>| &old[f.or_else(|| left.next()).expect("there is a row for each")];
+    (!mixed).then(|| found.into_iter().map(line).collect())
+}
+
+/// The lines of a list in their order. Nothing tells where one belongs about whose source nothing is known, except
+/// where its row is now. Without one it is left out.
+fn arranged<'a>(
+    lines: &'a [Line],
+    rows: &[(NodeId, String)],
+    row_of: &dyn Fn(&Line) -> Option<usize>,
+) -> Vec<&'a Line> {
+    let (loose, mut out): (Vec<&Line>, Vec<&Line>) = lines.iter().partition(|l| l.bare && l.text.is_empty());
+    let mut loose: Vec<(usize, &Line)> = loose.into_iter().filter_map(|l| Some((row_of(l)?, l))).collect();
+    loose.sort_by_key(|l| l.0);
+    for (row, line) in loose {
+        let mut at = out.iter().rposition(|l| row_of(l).is_some_and(|r| r < row)).map_or(0, |at| at + 1);
+        // Among new ones it comes by its letters.
+        let small = rows[row].1.to_lowercase();
+        while out.get(at).is_some_and(|l| row_of(l).is_none() && l.letters().to_lowercase() < small) {
+            at += 1;
+        }
+        out.insert(at, line);
+    }
+    out
 }
 
 /// The part of what a field shows that is in a paragraph.

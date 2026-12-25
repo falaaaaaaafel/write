@@ -6,9 +6,9 @@ use std::{
 };
 use write_cite::Cite;
 use write_doc::{
-    Caption, CaptionNumbers, Chapter, CharChange, CiteStyle, Columns, Contents, Document, Edge, Keep, Line, LinkGoal,
-    Listed, NoteKind, NoteLine, NoteOptions, NotePlace, PageChange, ParaChange, Pos, Reference, Restart, Start,
-    TargetKind, Wrapping,
+    Caption, CaptionNumbers, Chapter, CharChange, CiteStyle, Clip, Columns, Contents, Document, Edge, Keep, Line,
+    LinkGoal, Listed, NoteKind, NoteLine, NoteOptions, NotePlace, PageChange, ParaChange, Pos, Reference, Restart,
+    Start, TargetKind, Wrapping,
     field::Field,
     format::*,
     levels::CHAPTERS,
@@ -586,13 +586,14 @@ enum Sourced {
     Cite(Vec<usize>, bool),
     /// The citation at the caret has these then.
     Change(Vec<usize>),
-    Own(bool),
     List(bool),
     Style(&'static str, NoteKind),
     Listed(usize, Listed),
     Edit(usize),
     Drop(usize),
     Renew,
+    /// Text of Zotero from another document, see [`from_zotero`].
+    Paste(usize),
 }
 
 /// What is done with notes, those at the foot of the page or, where it is on, at the end.
@@ -796,7 +797,6 @@ fn op() -> impl Strategy<Value = Op> {
     let sourced = prop_oneof![
         6 => (prop::collection::vec(0..4usize, 1..4), on()).prop_map(|(n, page)| Sourced::Cite(n, page)),
         2 => some().prop_map(Sourced::Change),
-        1 => on().prop_map(Sourced::Own),
         2 => on().prop_map(Sourced::List),
         3 => (prop::sample::select(styles), notes).prop_map(|(s, n)| Sourced::Style(s, n)),
         1 => (0..4usize, prop::sample::select(vec![Listed::Cited, Listed::Always, Listed::Never]))
@@ -804,6 +804,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..4usize).prop_map(Sourced::Edit),
         1 => (0..4usize).prop_map(Sourced::Drop),
         1 => Just(Sourced::Renew),
+        2 => (0..3usize).prop_map(Sourced::Paste),
     ];
     prop_oneof![
         12 => sourced.prop_map(Op::Source),
@@ -911,12 +912,32 @@ const SOURCES: &str = "@book{a, author = {Ada Poe}, title = {The Raven}, year = 
 @book{c, author = {Ada Poe}, title = {The Bells}, year = 1845, publisher = {Wiley}}
 @misc{d, title = {Nobody}}";
 
+/// A paragraph with a citation that Zotero wrote: of a book that others know as well, one of whose sources nothing is
+/// known, or one in a box.
+fn from_zotero(which: usize) -> Clip {
+    let raven = r#"{"id":1,"uris":["http://zotero.org/1"],"itemData":{"id":1,"type":"book","title":"The Raven","author":[{"family":"Poe","given":"Ada"}],"issued":{"date-parts":[[1845]]}}}"#;
+    let items = if which == 1 { format!(r#"{{"id":2,"uris":["http://zotero.org/2"]}},{raven}"#) } else { raven.into() };
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let cite = format!(
+        "{}<w:r><w:instrText> ADDIN ZOTERO_ITEM CSL_CITATION {{\"citationID\":\"a\",\"properties\":{{\
+         \"plainCitation\":\"(Poe)\",\"noteIndex\":0}},\"citationItems\":[{items}]}} </w:instrText></w:r>{}\
+         <w:r><w:t>(Poe)</w:t></w:r>{}",
+        mark("begin"),
+        mark("separate"),
+        mark("end")
+    );
+    let there = if which == 2 { text_in_shape(&format!("<w:p>{cite}</w:p>")) } else { cite };
+    let mut s = open(&format!("<w:p><w:r><w:t>cited</w:t></w:r>{there}</w:p>"));
+    s.select_all();
+    s.copy().expect("there is something")
+}
+
 fn sourced(s: &mut Session, what: Sourced) -> Result<(), Error> {
     if !matches!(what, Sourced::Renew | Sourced::Style(..)) {
         s.import_sources(SOURCES.as_bytes())?;
     }
     let mut all = s.sources();
-    all.sort_by_key(|s| s.data["title"].to_string());
+    all.sort_by_key(|s| s.data.get("title").map(|t| t.to_string()));
     let cites = |n: Vec<usize>, page: bool| -> Vec<Cite> {
         let one = |n: usize| Cite { locator: page.then(|| "7".into()), ..Cite::of(&all[n % all.len()].key) };
         n.into_iter().map(one).collect()
@@ -935,12 +956,6 @@ fn sourced(s: &mut Session, what: Sourced) -> Result<(), Error> {
             let gone = usize::from(n.is_empty());
             s.change_citation(&c, &cites(n, false))?;
             assert_eq!(s.snapshot().citations().len(), before - gone, "{}", see(s));
-            Ok(())
-        }
-        Sourced::Own(on) => {
-            let Some(c) = s.citation_here() else { return Ok(()) };
-            s.set_citation_text(&c, on.then_some("own words"))?;
-            assert!(s.snapshot().citations().iter().filter(|c| c.own).count() >= usize::from(on));
             Ok(())
         }
         Sourced::List(titled) => {
@@ -971,6 +986,7 @@ fn sourced(s: &mut Session, what: Sourced) -> Result<(), Error> {
             done => done,
         },
         Sourced::Renew => s.renew_citations(),
+        Sourced::Paste(which) => s.paste(&from_zotero(which)),
     }
 }
 

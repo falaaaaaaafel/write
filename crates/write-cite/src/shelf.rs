@@ -144,6 +144,9 @@ impl Shelf {
             }
             other => other?,
         };
+        if about.id.is_empty() {
+            return Err(Fault::NoId);
+        }
         Ok((about, style))
     }
 

@@ -1,7 +1,7 @@
 //! How names are written.
 use crate::Place;
 use crate::case;
-use crate::item::Name;
+use crate::item::{Name, OTHERS};
 use crate::style::El;
 use crate::tok::{Part, Toks, Wrap, rich};
 use crate::writer::{Area, Listed, Seen, Writer, affix, dress};
@@ -281,6 +281,11 @@ impl<'a> Writer<'a> {
     }
 
     fn list(&mut self, names: &[Name], name: Option<&'a El>, et_al: Option<&'a El>, o: &Options) -> Toks {
+        // Some sources do not name all of them.
+        let (names, more) = match names {
+            [known @ .., last] if !known.is_empty() && last.whole == OTHERS => (known, true),
+            _ => (names, false),
+        };
         let total = names.len();
         let (shown, use_last) = self.shown(total, o);
         let at = self.lists.len();
@@ -314,7 +319,7 @@ impl<'a> Writer<'a> {
         };
         for n in 0..shown {
             if n > 0 {
-                let last = n + 1 == total;
+                let last = n + 1 == total && !more;
                 match and.as_ref().filter(|_| last) {
                     Some(and) => {
                         let comma = sign(o.get("delimiter-precedes-last"), n - 1, 2);
@@ -327,10 +332,10 @@ impl<'a> Writer<'a> {
             }
             out.push(one(n));
         }
-        if shown == total {
+        if shown == total && !more {
             return self.whole_list(out, name);
         }
-        if use_last {
+        if use_last && !more {
             out.push(Toks::text(format!("{by}… ")));
             out.push(one(total - 1));
             return self.whole_list(out, name);

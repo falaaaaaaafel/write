@@ -1,5 +1,5 @@
 //! The styles and languages that come with the program.
-use write_cite::{Fault, Shelf, Way};
+use write_cite::{Fault, Shelf, Style, Way};
 
 #[test]
 fn a_style_is_found_by_the_name_that_a_document_has_for_it() {
@@ -36,10 +36,12 @@ fn every_style_can_be_read() {
         assert!(own.is_some_and(|o| o.parent.is_none()), "{} has no style to be read from", k.name);
         assert!(!k.title.is_empty(), "{} has no title", k.name);
     }
-    // One of each block at least; reading all of them takes long.
-    for k in s.styles.iter().filter(|k| k.parent.is_none()).step_by(97) {
-        assert!(s.style(k.name).is_some(), "{} cannot be read", k.name);
-    }
+    let own: Vec<&str> = s.styles.iter().filter(|k| k.parent.is_none()).map(|k| k.name).collect();
+    std::thread::scope(|all| {
+        for some in own.chunks(own.len() / 8 + 1) {
+            all.spawn(move || some.iter().for_each(|n| assert!(s.style(n).is_some(), "{n} cannot be read")));
+        }
+    });
 }
 
 #[test]
@@ -73,4 +75,42 @@ fn a_style_of_ones_own_can_be_one_from_the_shelf_under_another_name() {
     });
     assert_eq!(s.read_own("<note/>").unwrap_err(), Fault::NotStyle);
     assert!(matches!(s.read_own("not a style").unwrap_err(), Fault::NotXml(_)));
+}
+
+fn with_macros(macros: &str, uses: &str) -> String {
+    format!(
+        "<style xmlns=\"http://purl.org/net/xbiblio/csl\" class=\"in-text\" version=\"1.0\"><info><title>Mine</title>\
+         <id>http://example.org/mine</id></info>{macros}<citation><layout><text macro=\"{uses}\"/></layout></citation></style>"
+    )
+}
+
+#[test]
+fn a_style_that_never_ends_is_refused() {
+    let read = |xml: &str| Style::read(xml).map(|_| ());
+    let name = "<macro name=\"a\"><text variable=\"title\"/></macro>";
+    assert_eq!(read(&with_macros(name, "a")), Ok(()));
+    // Macros that lead back to themselves, at once or by way of others.
+    let own = "<macro name=\"a\"><group><text macro=\"a\"/></group></macro>";
+    assert_eq!(read(&with_macros(own, "a")), Err(Fault::Endless));
+    let round = "<macro name=\"a\"><text macro=\"b\"/></macro><macro name=\"b\"><text macro=\"a\"/></macro>";
+    assert_eq!(read(&with_macros(round, "a")), Err(Fault::Endless));
+    // Each of these uses the next one twice.
+    let twice = |n: usize| format!("<macro name=\"m{n}\"><text macro=\"m{0}\"/><text macro=\"m{0}\"/></macro>", n + 1);
+    let doubling: String = (0..40).map(twice).collect();
+    assert_eq!(read(&with_macros(&doubling, "m0")), Err(Fault::Endless));
+    // Elements in elements.
+    let deep = |n: usize| format!("<macro name=\"a\">{}{}</macro>", "<group>".repeat(n), "</group>".repeat(n));
+    assert_eq!(read(&with_macros(&deep(40), "a")), Ok(()));
+    for n in [2_000, 200_000] {
+        assert_eq!(read(&with_macros(&deep(n), "a")), Err(Fault::Endless));
+    }
+}
+
+#[test]
+fn a_style_from_a_file_needs_a_name() {
+    let name = "<macro name=\"a\"><text variable=\"title\"/></macro>";
+    let xml = with_macros(name, "a");
+    assert!(Shelf::get().read_own(&xml).is_ok());
+    let nameless = xml.replace("<id>http://example.org/mine</id>", "<id> </id>");
+    assert_eq!(Shelf::get().read_own(&nameless).map(|_| ()), Err(Fault::NoId));
 }

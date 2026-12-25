@@ -2,8 +2,8 @@
 mod util;
 use util::*;
 use write_cite::Cite;
-use write_doc::{CiteStyle, NoteKind};
-use write_session::{Error, Motion, Session};
+use write_doc::{CiteStyle, Contents, Listed, NoteKind, Pos, Wrapping};
+use write_session::{Error, Motion, NewPicture, Session};
 
 const BIB: &str = r#"
 @book{poe, author = {Edgar Allan Poe}, title = {The Raven}, year = 1845, publisher = {Wiley}}
@@ -41,8 +41,9 @@ fn sources_from_a_file_come_once() {
     s.undo().unwrap();
     assert_eq!(s.sources().len(), 2);
     assert!(matches!(s.import_sources(b"nothing here"), Err(Error::NoSources)));
-    let missing = s.import_sources(b"@book{x, title = ");
-    assert!(matches!(missing, Err(Error::NoSources)));
+    // One that has only what cannot be read tells what that is.
+    let told = s.import_sources(b"@book{x, title = ").unwrap();
+    assert_eq!((told.new, told.known, told.bad), (0, 0, vec!["x".to_string()]));
 }
 
 #[test]
@@ -164,9 +165,16 @@ fn another_style_is_used_at_once() {
     s.cite(&[Cite::of(&key(&s, "The Raven"))]).unwrap();
     s.set_cite_style(&style("ieee", None)).unwrap();
     assert_eq!(text(&s), "Birds [1]");
-    s.use_own_cite_style(MINE, "en-US").unwrap();
+    let mine = style("whatever", None);
+    s.use_own_cite_style(MINE, &mine).unwrap();
     assert_eq!(text(&s), "Birds [The Raven]");
-    assert!(matches!(s.use_own_cite_style("<x/>", "en-US"), Err(Error::Edit(_))));
+    assert!(matches!(s.use_own_cite_style("<x/>", &mine), Err(Error::Edit(_))));
+    s.undo().unwrap();
+    assert_eq!(text(&s), "Birds [1]");
+    // One for notes puts them where one wants them, all in one step.
+    let notes = MINE.replace("in-text", "note");
+    s.use_own_cite_style(&notes, &style("whatever", Some(NoteKind::End))).unwrap();
+    assert_eq!((s.notes(NoteKind::Foot).len(), s.notes(NoteKind::End).len()), (0, 1));
     s.undo().unwrap();
     assert_eq!(text(&s), "Birds [1]");
 }
@@ -226,4 +234,211 @@ fn styles_can_be_tried_and_may_be_unknown() {
     assert!(matches!(s.insert_source_list(None), Err(Error::NoStyle(_))));
     assert_eq!(text(&s), "Birds fly .");
     assert!(s.preview_citation(&[page]).is_empty());
+}
+
+#[test]
+fn text_from_another_document_cites_the_same_works() {
+    let other = |bib: &str| {
+        let mut s = open(&p("They fly "));
+        s.import_sources(bib.as_bytes()).unwrap();
+        go(&mut s, 0, 9);
+        s.cite(&[Cite::of(&s.sources()[0].key)]).unwrap();
+        select(&mut s, (0, 0), (0, usize::MAX));
+        s.copy().unwrap()
+    };
+    let mut s = open(&(p("Birds ") + &p("") + &p("") + &p("End")));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    go(&mut s, 0, 6);
+    s.cite(&[Cite::of(&key(&s, "The Raven"))]).unwrap();
+    go(&mut s, 2, 0);
+    s.insert_source_list(None).unwrap();
+    // The same one, as somebody else wrote it down.
+    go(&mut s, 1, 0);
+    s.paste(&other("@book{p, author = {Poe, E. A.}, title = {The raven}, year = 1845}")).unwrap();
+    s.freshen().unwrap();
+    let list = "|Poe, E. A. (1845). The Raven. Wiley.|";
+    assert_eq!(text(&s), format!("Birds (Poe, 1845)|They fly (Poe, 1845){list}|End"));
+    assert_eq!(s.sources().iter().filter(|k| k.cited > 0).map(|k| k.cited).collect::<Vec<_>>(), [2]);
+    s.undo().unwrap();
+    assert_eq!(text(&s), format!("Birds (Poe, 1845)|{list}|End"));
+    // Another one of the same author stays another one.
+    go(&mut s, 1, 0);
+    s.paste(&other("@book{p, author = {Poe, E. A.}, title = {The Bells}, year = 1849}")).unwrap();
+    s.freshen().unwrap();
+    assert!(text(&s).starts_with("Birds (Poe, 1845)|They fly (Poe, 1849)|Poe"), "{}", text(&s));
+}
+
+#[test]
+fn sources_and_styles_that_change_are_seen_at_once() {
+    let mut s = open(&(p("Birds ") + &p("") + &p("End")));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    go(&mut s, 0, 6);
+    s.cite(&[Cite::of(&key(&s, "The Raven"))]).unwrap();
+    // One that nothing cites stands in the list as well, if the writer wants that.
+    let birds = key(&s, "On Birds");
+    go(&mut s, 1, 0);
+    s.insert_source_list(None).unwrap();
+    s.list_source(&birds, Listed::Always).unwrap();
+    s.freshen().unwrap();
+    let mut data = s.sources().into_iter().find(|k| k.key == birds).unwrap().data;
+    data.insert("title".into(), "On Fish".into());
+    s.put_source(Some(&birds), &data).unwrap();
+    s.freshen().unwrap();
+    assert!(text(&s).contains("On Fish") && !text(&s).contains("On Birds"), "{}", text(&s));
+    // A style of one's own that is loaded again after it was changed.
+    let mine = style("mine", None);
+    s.use_own_cite_style(MINE, &mine).unwrap();
+    s.freshen().unwrap();
+    let before = text(&s);
+    let other = MINE.replacen("prefix=\"[\"", "prefix=\"{\"", 1);
+    assert_ne!(other, MINE);
+    s.use_own_cite_style(&other, &mine).unwrap();
+    s.freshen().unwrap();
+    assert_eq!(text(&s), before.replacen('[', "{", 1));
+}
+
+#[test]
+fn bookmarks_get_no_fields_beside_them() {
+    let mut s = open(&p("Birds "));
+    s.set_cite_style(&style("apa", None)).unwrap();
+    s.import_sources(BIB.as_bytes()).unwrap();
+    let mut s = changed(&s, "docProps/custom.xml", |xml, _| {
+        xml.replace("value=\"Field", "value=\"Bookmark").replace("value=&quot;Field", "value=&quot;Bookmark")
+    });
+    go(&mut s, 0, 6);
+    let raven = key(&s, "The Raven");
+    assert!(matches!(s.cite(&[Cite::of(&raven)]), Err(Error::Bookmarks)));
+    assert!(matches!(s.insert_source_list(None), Err(Error::Bookmarks)));
+    assert_eq!(text(&s), "Birds ");
+}
+
+#[test]
+fn what_follows_later_also_does_after_undo() {
+    let mut s = open(&(p("Birds ") + &p("Fish ") + &p("End")));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    s.set_cite_style(&style("ieee", None)).unwrap();
+    for (para, title) in [(0, "The Raven"), (1, "On Birds")] {
+        let at = s.snapshot().body().paras()[para].len();
+        go(&mut s, para, at);
+        s.cite(&[Cite::of(&key(&s, title))]).unwrap();
+    }
+    assert_eq!(text(&s), "Birds [1]|Fish [2]|End");
+    let end = s.snapshot().body().paras()[0].len();
+    select(&mut s, (0, 0), (0, end));
+    s.erase(Motion::Left).unwrap();
+    // Before its number could follow, something else happens and brings it up to date.
+    assert_eq!(text(&s), "|Fish [2]|End");
+    s.set_cite_style(&style("nature", None)).unwrap();
+    assert_eq!(text(&s), "|Fish 1|End");
+    s.undo().unwrap();
+    assert_eq!(text(&s), "|Fish [2]|End");
+    s.freshen().unwrap();
+    assert_eq!(text(&s), "|Fish [1]|End");
+    s.undo().unwrap();
+    s.freshen().unwrap();
+    assert_eq!(text(&s), "Birds [1]|Fish [2]|End");
+}
+
+#[test]
+fn a_citation_that_waited_for_a_style_does_not_move_the_next() {
+    let mut other = open(&p("Birds "));
+    other.import_sources(BIB.as_bytes()).unwrap();
+    go(&mut other, 0, 6);
+    let raven = key(&other, "The Raven");
+    other.set_cite_style(&style("ieee", None)).unwrap();
+    other.cite(&[Cite::of(&raven)]).unwrap();
+    other.select_all();
+    let clip = other.copy().unwrap();
+    let mut s = open(&p("Fish "));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    go(&mut s, 0, 0);
+    s.paste(&clip).unwrap();
+    assert_eq!(text(&s), "Birds [1]Fish ");
+    s.go(Motion::End, false);
+    s.cite(&[Cite::of(&key(&s, "On Birds"))]).unwrap();
+    assert_eq!(text(&s), "Birds (Poe, 1845)Fish (Lee, 1960)");
+}
+
+/// What is out of date can lose the paragraph with the caret when it is written anew.
+#[test]
+fn what_takes_no_citation_does_not_get_one_when_it_is_brought_up_to_date() {
+    let toc = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText>TOC \\u</w:instrText></w:r>\
+        <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>old</w:t></w:r></w:p><w:p><w:r><w:t>older</w:t></w:r></w:p>\
+        <w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let mut s =
+        open(&(p("Birds") + toc + "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    go(&mut s, 0, 5);
+    s.input(" sing").unwrap();
+    go(&mut s, 2, 5);
+    assert!(!s.can_cite());
+    assert!(s.cite(&[Cite::of(&key(&s, "On Birds"))]).is_err());
+    s.freshen().unwrap();
+    assert_eq!(text(&s), "Birds sing|One\t1||One");
+}
+
+#[test]
+fn a_list_of_sources_takes_neither_citations_nor_another_list() {
+    let mut s = open(&(p("Birds ") + &p("Fish")));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    for (para, title) in [(0, "The Raven"), (1, "On Birds")] {
+        let at = s.snapshot().body().paras()[para].len();
+        go(&mut s, para, at);
+        s.cite(&[Cite::of(&key(&s, title))]).unwrap();
+    }
+    s.insert_source_list(None).unwrap();
+    let whole = text(&s);
+    assert_eq!(whole.matches('|').count(), 4, "{whole}");
+    for (para, at) in [(2, 0), (2, 3), (3, 0), (3, 3)] {
+        go(&mut s, para, at);
+        assert!(!s.can_cite() && !s.takes_contents(), "{para} {at}");
+        s.insert_source_list(None).unwrap();
+        assert!(s.cite(&[Cite::of(&key(&s, "On Birds"))]).is_err());
+        assert_eq!(text(&s), whole);
+    }
+    // Below it there is place for both.
+    go(&mut s, 4, 0);
+    assert!(s.can_cite() && s.takes_contents());
+    s.cite(&[Cite::of(&key(&s, "On Birds"))]).unwrap();
+    s.renew_citations().unwrap();
+    assert_eq!(text(&s), whole + "(Lee, 1960)");
+}
+
+/// The paragraph would be split there, and with it the citation.
+#[test]
+fn no_list_goes_into_the_midst_of_a_citation() {
+    let mut s = open(&(p("some words") + &p("last")));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    go(&mut s, 0, 5);
+    let raven = key(&s, "The Raven");
+    s.cite(&[Cite::of(&raven)]).unwrap();
+    s.go(Motion::Left, false);
+    s.go(Motion::Left, false);
+    assert!(matches!(s.insert_contents(&Contents::headings(3), true), Err(Error::Told)));
+    assert!(matches!(s.insert_source_list(None), Err(Error::Told)));
+    assert_eq!(text(&s), "some (Poe, 1845)words|last");
+    // Right behind it they can go.
+    s.go(Motion::Right, false);
+    s.go(Motion::Right, false);
+    s.insert_source_list(None).unwrap();
+    assert_eq!(text(&s), "some (Poe, 1845)|Poe, E. A. (1845). The Raven. Wiley.||words|last");
+}
+
+/// Such a picture is no text, so a citation goes where that is held. Here that is still in the list.
+#[test]
+fn a_floating_picture_beside_a_list_takes_no_citation() {
+    let mut s = open(&(p("some words") + &p("last")));
+    s.import_sources(BIB.as_bytes()).unwrap();
+    let raven = key(&s, "The Raven");
+    go(&mut s, 0, 0);
+    s.insert_pictures(&[NewPicture::of(png_bytes(6, 8)).unwrap()]).unwrap();
+    s.wrap_picture(Wrapping::Square).unwrap();
+    s.insert_source_list(None).unwrap();
+    s.go(Motion::Left, false);
+    s.erase(Motion::Right).unwrap();
+    let held = s.snapshot().body().paras()[0].clone();
+    let at = held.spans().find(|(_, r)| r.obj.as_ref().is_some_and(|o| o.name() == "w:drawing")).unwrap().0;
+    s.take_picture(Pos { para: held.id, at });
+    assert!(!s.can_cite() && !s.can_note());
+    assert!(matches!(s.cite(&[Cite::of(&raven)]), Err(Error::NoCitation)));
 }

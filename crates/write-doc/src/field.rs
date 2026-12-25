@@ -71,6 +71,13 @@ impl Para {
         out
     }
 
+    /// Where it goes on by itself: behind the ends of fields from paragraphs above it that stand before its text.
+    pub fn own_start(&self) -> usize {
+        let objects = self.spans().map_while(|(at, r)| Some((at, r.obj.as_ref()?.mark())));
+        let before = objects.take_while(|(_, m)| matches!(m, None | Some(Mark::End | Mark::SimpleEnd)));
+        before.filter(|(_, m)| m.is_some()).last().map_or(0, |(at, _)| at + 1)
+    }
+
     fn read_fields(&self) -> (Vec<Field>, Vec<Open<usize>>) {
         let (mut done, mut open) = (Vec::new(), Vec::new());
         self.pass_fields(&mut open, |at| at, &mut done);

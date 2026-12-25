@@ -1036,7 +1036,8 @@ impl<'a> Flow<'a> {
         let wide = |to: usize| columns[..to].iter().map(|c| c.0).sum::<f32>();
         let (full, last) = (self.bottom() - self.s.top, self.s.y - self.s.top);
         let used = (wide(self.s.column) * full + columns[self.s.column].0 * last) / wide(columns.len());
-        let whole = (self.s.clone(), self.known.clone());
+        // A trial can go on to other pages.
+        let whole = (self.s.clone(), self.known.clone(), self.page_start.clone(), self.retries, self.waits);
         let (mut low, mut high) = (used * 0.8, full);
         let mut best = None;
         self.trial = true;
@@ -1059,7 +1060,8 @@ impl<'a> Flow<'a> {
             }
         }
         self.trial = false;
-        (self.s, self.known) = whole;
+        (self.s, self.known, self.page_start, self.retries, self.waits) = whole;
+        self.columns_start = Some((start, pages));
         if let Some(b) = best {
             self.s = b;
         }
@@ -1159,6 +1161,8 @@ impl<'a> Flow<'a> {
         let (space, joint) = if starting { self.room_above(&f) } else { (0.0, None) };
         let y = self.s.y + space;
 
+        // What hangs from this paragraph does not count.
+        let blank = self.s.blank();
         let before = (self.s.page.holes.len(), self.s.page.back.len(), self.s.page.front.len());
         // FL-16: a break in a paragraph ends one part of it. What hangs from the next part goes on the next page with it.
         let part = match &self.s.cut {
@@ -1265,7 +1269,7 @@ impl<'a> Flow<'a> {
                 self.next_column(Fresh::Overflow);
                 return;
             }
-            if short && self.s.page.set.is_none() && self.s.blank() {
+            if short && self.s.page.set.is_none() && blank {
                 // FN-05: the text stays, and those of its notes that do not fit begin on the next page.
                 let least = (1..=most).find(|c| may(*c) && !refers(*c).is_empty()).unwrap_or(most);
                 fit = self.first_notes(&refers(least), low_of(least));

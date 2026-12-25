@@ -5,6 +5,9 @@ use serde_json::{Map, Value};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item(pub Map<String, Value>);
 
+/// The last name of a list that goes on, as BibTeX has it.
+pub(crate) const OTHERS: &str = "others";
+
 /// The name of a person or of a body.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Name {
@@ -453,6 +456,9 @@ fn season(v: &Value) -> Option<u32> {
     names.iter().position(|n| n.contains(&said.as_str())).map(|n| n as u32 + 13)
 }
 
+/// No source is from so many years before or after our time.
+const FURTHEST: i32 = 19_999;
+
 fn read_date(v: &Value) -> Option<Date> {
     if let Some(said) = text_of(v) {
         return Some(parse_date(&said));
@@ -468,7 +474,7 @@ fn read_date(v: &Value) -> Option<Date> {
     let day = |parts: &Value| {
         let parts = parts.as_array()?;
         let at = |n: usize| parts.get(n).and_then(number_of);
-        let year = at(0)?;
+        let year = at(0)?.clamp(-FURTHEST, FURTHEST);
         // Other programs count the seasons from 21.
         let month = match at(1).unwrap_or(0) {
             m @ 13..=16 => m,
@@ -499,7 +505,7 @@ fn read_date(v: &Value) -> Option<Date> {
         return Some(Date { circa: circa || d.circa, ..d });
     }
     // As older programs wrote it.
-    let year = v.get("year").and_then(number_of)?;
+    let year = v.get("year").and_then(number_of)?.clamp(-FURTHEST, FURTHEST);
     let part = |n: &str| v.get(n).and_then(number_of).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
     Some(Date {
         from: Day { year, month: part("month").min(12), day: part("day").min(31) },

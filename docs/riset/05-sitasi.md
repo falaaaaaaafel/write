@@ -57,6 +57,7 @@ Gaya dan bahasa CSL berlisensi CC BY-SA 3.0. Syaratnya: menyebut proyek CSL deng
 - Pustaka `biblatex` 0.12.0 dipakai untuk tanda baca BibTeX dan perintah TeX. Dua hal dikerjakan sendiri karena
   pustaka itu berhenti mendadak: tanggal, dan entri yang saling merujuk berputar. **[DIUKUR]**
 - 900.000 berkas yang dirusak secara acak dibaca tanpa ada yang membuat program berhenti. **[DIUKUR]**
+- Berkas yang bukan UTF-8 dibaca sebagai Windows-1252. `and others` di BibTeX menjadi "et al.".
 - Satu kesalahan hanya menghilangkan isian yang salah itu, dan nama entrinya disebut kepada pengguna.
 
 ## Sitasi di dalam Write
@@ -68,6 +69,11 @@ Gaya dan bahasa CSL berlisensi CC BY-SA 3.0. Syaratnya: menyebut proyek CSL deng
 - Sumber yang belum disitasi disimpan di bagian XML milik dokumen, tidak di teksnya. Zotero dan Word mengabaikannya.
 - Sitasi dihitung ulang bila kodenya, gayanya, atau sitasi lain yang memengaruhinya berubah. Teks yang diubah tangan
   (`dontUpdate`) dan sitasi dengan gaya yang tidak dikenal Write tidak ditulis ulang.
+- Sitasi di dalam kotak teks ikut dihitung. Letaknya di urutan sitasi adalah letak kotaknya di teks.
+- Zotero bisa menyimpan sitasi tanpa data sumbernya (`itemData`). Sitasi seperti itu tidak bisa ditulis ulang, jadi
+  teks dan entrinya di daftar pustaka dipertahankan. Hanya nomornya yang ikut berubah.
+- Sitasi yang disimpan sebagai bookmark, pilihan lain di Zotero, dibaca sebagai teks biasa. Write tidak menambah
+  sitasi berbentuk field di sampingnya.
 - Membuka dan menyimpan dokumen tanpa menyuntingnya tidak mengubah satu sitasi pun.
 - Di dokumen berisi 1.500 sitasi dan 95 sumber: satu ketikan 3 ms, menambah satu sitasi 0,3 detik, dan pratinjau di
   dialog 0,08 detik. **[DIUKUR]**

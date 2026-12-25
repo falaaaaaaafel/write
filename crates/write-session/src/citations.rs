@@ -1,7 +1,7 @@
 //! Citing sources, the list of them, and the style that both are written in.
 use crate::{Error, Session};
 use serde_json::{Map, Value};
-use write_cite::{About, Cite, Item, Run, Shelf, Way, doi_in, read_file};
+use write_cite::{Cite, Item, Run, Shelf, Style, Way, doi_in, read_file};
 use write_doc::{
     CiteStyle, InText, Listed, Moved, NoteKind, Selection, Source, StyleSample, field::Field, model::Props,
 };
@@ -103,7 +103,7 @@ impl Session {
     }
 
     fn with_place(&self, mut style: CiteStyle) -> CiteStyle {
-        let own = self.snapshot().own_cite_styles().into_iter().find(|a| a.id == style.id).map(|a| a.way);
+        let own = self.snapshot().own_cite_style(&style.id).and_then(|csl| Style::about_xml(&csl).ok()).map(|a| a.way);
         let way = own.or_else(|| Shelf::get().find(&style.id).map(|k| k.way));
         style.notes = match way {
             Some(Way::Note) => style.notes.or_else(|| self.cite_style()?.notes).or(Some(NoteKind::Foot)),
@@ -144,18 +144,17 @@ impl Session {
         StyleSample::of(&self.with_place(style.clone()), kept.as_deref(), &sources)
     }
 
-    /// Takes a style from the text of its file into the document and writes all citations in it.
-    pub fn use_own_cite_style(&mut self, csl: &str, language: &str) -> Result<About, Error> {
-        let mut about = None;
+    /// Takes a style from the text of its file into the document and writes all citations in it, with the rest as
+    /// `style` has it.
+    pub fn use_own_cite_style(&mut self, csl: &str, style: &CiteStyle) -> Result<(), Error> {
         self.as_one(|s| {
+            let mut style = style.clone();
             s.beside_text(|e, _, _| {
-                about = Some(e.add_cite_style(csl)?);
+                style.id = e.add_cite_style(csl)?.id;
                 Ok(None)
             })?;
-            let id = about.as_ref().map(|a| a.id.clone()).unwrap_or_default();
-            s.set_cite_style(&CiteStyle { id, language: language.into(), notes: None })
-        })?;
-        Ok(about.expect("it was read"))
+            s.set_cite_style(&style)
+        })
     }
 
     /// The sources that the document cites, in that order, and after them the others that it knows.
@@ -164,10 +163,10 @@ impl Session {
     }
 
     /// Takes the sources of a file into the document, except those that it has already. The file can be one of BibTeX,
-    /// RIS or CSL-JSON.
+    /// RIS or CSL-JSON. An error means that it has none at all, not even one that cannot be read.
     pub fn import_sources(&mut self, file: &[u8]) -> Result<Imported, Error> {
         let read = read_file(file);
-        if read.sources.is_empty() {
+        if read.sources.is_empty() && read.bad.is_empty() {
             return Err(Error::NoSources);
         }
         let mut known: Vec<Work> = self.sources().iter().filter_map(|s| Work::of(&s.data)).collect();
@@ -188,6 +187,22 @@ impl Session {
             Ok(None)
         })?;
         Ok(told)
+    }
+
+    /// Lets citations that came from another document cite the same works as those that the document knew before.
+    pub(crate) fn unite_sources(&mut self, known: &[Source]) -> Result<(), Error> {
+        let (old, new): (Vec<_>, Vec<_>) =
+            self.sources().into_iter().partition(|s| known.iter().any(|k| k.key == s.key));
+        let old: Vec<_> = old.into_iter().filter_map(|s| Some((Work::of(&s.data)?, s.key))).collect();
+        let same = |s: Source| {
+            let work = Work::of(&s.data)?;
+            Some((s.key, old.iter().find(|o| o.0.is(&work))?.1.clone()))
+        };
+        let pairs: Vec<_> = new.into_iter().filter_map(same).collect();
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        self.beside_text(|e, _, moved| e.cite_instead(&pairs, moved).map(|()| None))
     }
 
     /// Puts something else in the place of what is known about a source, wherever it is cited, or adds a new one.
@@ -226,20 +241,21 @@ impl Session {
 
     /// Whether sources can be cited at the caret.
     pub fn can_cite(&self) -> bool {
-        let at = self.note_place();
-        self.snapshot().takes_citations(at) && self.check_told(&[at]).is_ok()
+        self.table_here(|a| a.cites) && self.check_told(&[self.note_place()]).is_ok()
     }
 
     /// Cites sources behind what is selected. The text goes on after that.
     pub fn cite(&mut self, cites: &[Cite]) -> Result<(), Error> {
         self.end_composing();
-        if self.can_cite() {
-            self.let_go();
+        self.check_told(&[self.note_place()])?;
+        if !self.can_cite() {
+            return Err(Error::NoCitation);
         }
-        let at = self.note_place();
-        self.check_told(&[at])?;
+        self.let_go();
         self.as_one(|s| {
+            // Citations that had to wait for a style get longer or shorter.
             s.with_cite_style()?;
+            let at = s.note_place();
             s.around_text(|e, _, _| e.insert_citation(at, cites).map(|p| Some(Selection::caret(p))))
         })
     }
@@ -254,6 +270,9 @@ impl Session {
     }
 
     fn check_cite_style(&self) -> Result<(), Error> {
+        if self.snapshot().cites_with_bookmarks() {
+            return Err(Error::Bookmarks);
+        }
         self.unknown_cite_style().map_or(Ok(()), |name| Err(Error::NoStyle(name)))
     }
 
@@ -288,20 +307,16 @@ impl Session {
         self.around_text(|e, _, moved| e.change_citation(c, cites, moved).map(|()| None))
     }
 
-    /// Gives a citation a text that the writer wrote. Without one it says again what its style wants.
-    pub fn set_citation_text(&mut self, c: &InText, words: Option<&str>) -> Result<(), Error> {
-        self.around_text(|e, _, moved| e.set_citation_text(c, words, moved).map(|()| None))
-    }
-
     /// Puts a list of all that is cited between the paragraphs where the caret is, below a title if it gets one.
     pub fn insert_source_list(&mut self, title: Option<&str>) -> Result<(), Error> {
         if !self.takes_contents() {
             return Ok(());
         }
+        self.room()?;
         self.as_one(|s| {
             s.with_cite_style()?;
-            s.around_text(|e, s, moved| {
-                let from = e.snapshot().ordered(s).map_or(s.head, |o| o.0);
+            let from = s.room()?;
+            s.around_text(|e, _, moved| {
                 e.insert_source_list(from, title, moved)?;
                 Ok(Some(Selection::caret(Moved::through(moved, from))))
             })

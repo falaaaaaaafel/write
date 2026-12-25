@@ -1,8 +1,8 @@
 //! Making, changing and removing tables of contents and lists of figures.
 mod util;
 use util::*;
-use write_doc::{Caption, Contents, LinkGoal, Pos, Reference, TargetKind, toc::Plan};
-use write_session::{Error, Motion, Session};
+use write_doc::{Caption, Contents, LinkGoal, PageChange, Pos, Reference, Stays, TargetKind, toc::Plan};
+use write_session::{Error, Motion, NewPicture, Scope, Session, Unit};
 
 /// A heading of the first level has a style. The test document has none for the others.
 fn head(level: usize, text: &str) -> String {
@@ -321,4 +321,69 @@ fn the_caret_stays_in_a_table_that_is_asked_for_something_else() {
     assert!(s.contents().is_some());
     s.change_contents(&Contents::headings(1)).unwrap();
     assert_eq!(s.contents().map(|c| c.plan), Some(Contents::headings(1).plan));
+}
+
+/// The end of a table stands in the paragraph below it. What is put there must not go into the table.
+#[test]
+fn what_goes_below_a_table_stays_when_that_is_written_anew() {
+    for whole in [false, true] {
+        let mut s = open(&(book() + &p("last")));
+        s.insert_contents(&Contents::headings(3), false).unwrap();
+        let end = s.snapshot().body().fields().iter().find(|f| f.name() == "TOC").unwrap().range.end.para;
+        let c = s.layout().caret(end, 0, false, 0).unwrap();
+        let unit = if whole { Unit::Para } else { Unit::Char };
+        s.press(c.page, c.x, c.top + c.height / 2.0, unit, false).unwrap();
+        assert_eq!(s.selection().anchor, Pos { para: end, at: 1 });
+        s.insert_contents(&Contents::figures("Figure"), false).unwrap();
+        let tables = |s: &Session| s.snapshot().body().fields().iter().filter(|f| f.name() == "TOC").count();
+        assert_eq!(tables(&s), 2);
+        let first = s.snapshot().body().fields().iter().find(|f| f.name() == "TOC").unwrap().range.start;
+        s.select(first, first);
+        s.renew_contents().unwrap();
+        assert_eq!(tables(&s), 2);
+    }
+}
+
+/// The heading gets a name for the table to lead to, which stands right before the picture.
+#[test]
+fn a_picture_in_a_heading_stays_selected_when_a_table_lists_that() {
+    let mut s = open(&book());
+    s.insert_contents(&Contents::headings(3), false).unwrap();
+    let words = Pos { para: para(&s, "words").id, at: 0 };
+    s.select(words, words);
+    s.insert_pictures(&[NewPicture::of(png_bytes(6, 8)).unwrap()]).unwrap();
+    s.level_paras(false).unwrap();
+    assert!(s.picture().is_some());
+    s.freshen().unwrap();
+    assert!(s.picture().is_some(), "{:?}", s.selection());
+}
+
+/// A table with the end of a section in it stays as it is, so that one can write there. Without that it is kept up to
+/// date again, and what was put in would go.
+#[test]
+fn nothing_goes_into_a_table_together_with_the_end_of_its_section() {
+    let mut s = open(&(p("before") + &book() + &p("last")));
+    s.insert_contents(&Contents::headings(3), false).unwrap();
+    let clip = {
+        let mut other = open(&p("new"));
+        other.select_all();
+        other.copy().unwrap()
+    };
+    let row = Pos { para: para(&s, "Two\t1").id, at: 0 };
+    s.select(row, row);
+    s.change_pages(Scope::Onward, &[PageChange::Landscape(true)]).unwrap();
+    s.change_pages(Scope::Onward, &[PageChange::Landscape(false)]).unwrap();
+    s.freshen().unwrap();
+    let toc = |s: &Session| s.snapshot().body().fields().into_iter().find(|f| f.name() == "TOC").unwrap();
+    let f = toc(&s);
+    assert_eq!(s.snapshot().table_stays(&f), Some(Stays::HoldsSection));
+    let was = text(&s);
+    s.select(Pos { para: s.snapshot().body().paras()[1].id, at: 0 }, f.range.end);
+    assert!(matches!(s.paste(&clip), Err(Error::Told)));
+    assert!(matches!(s.input("k"), Err(Error::Told)));
+    assert_eq!(text(&s), was);
+    // Rows can go with it. They come back when the table is written anew.
+    s.erase(Motion::Left).unwrap();
+    s.freshen().unwrap();
+    assert_eq!(text(&s)[..3], ["One\t1", "Detail\t1", "Two\t1"]);
 }

@@ -29,7 +29,7 @@ pub use list::{Entry, List, Shape};
 pub use rtf::{from_rtf, to_rtf};
 pub use run::{Looks, Run};
 pub use shelf::{Known, Shelf};
-pub use style::{About, Fault, Locale, Style, Way};
+pub use style::{About, Fault, Locale, Style, Way, dialect};
 pub use tok::Display;
 
 use std::collections::HashMap;

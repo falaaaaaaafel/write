@@ -329,7 +329,7 @@ impl EditSourceForm {
         }
         for f in &self.fields {
             let text = f.field.read(cx).text().trim().to_string();
-            if text == f.was {
+            if text == f.was.trim() {
                 continue;
             }
             if text.is_empty() {

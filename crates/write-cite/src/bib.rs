@@ -1,13 +1,13 @@
 //! Reads BibTeX and BibLaTeX.
 use crate::{
     files::{FromFile, Maker, doi_in, pages},
-    item::parse_date,
+    item::{OTHERS, parse_date},
 };
 use biblatex::{Bibliography, Chunk, ChunksRef, Entry, EntryType, Person, RawBibliography, RawChunk, Spanned};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
 };
 
 /// The entries of a file on their own, so that one with a mistake does not keep the others out.
@@ -168,8 +168,38 @@ fn parse(strings: &str, entry: &str) -> Option<Found> {
     Some(Found { entry, parents })
 }
 
+/// The same entry with braces around values that have a quote inside, as in `"On {"}Signs{"}"`. The library would end
+/// them there.
+fn braced(entry: &str) -> Cow<'_, str> {
+    let mut out = Cow::Borrowed(entry.as_bytes());
+    let (mut deep, mut skip, mut open, mut inside) = (0, false, None, false);
+    for (n, b) in entry.bytes().enumerate() {
+        match b {
+            _ if skip => skip = false,
+            b'\\' => skip = true,
+            b'{' => deep += 1,
+            b'}' => deep -= 1,
+            b'"' if deep == 1 => match open.take() {
+                Some(from) if inside => {
+                    let out = out.to_mut();
+                    (out[from], out[n]) = (b'{', b'}');
+                }
+                Some(_) => {}
+                None => (open, inside) = (Some(n), false),
+            },
+            b'"' => inside = true,
+            _ => {}
+        }
+    }
+    match out {
+        Cow::Owned(all) => String::from_utf8(all).map_or(entry.into(), Cow::Owned),
+        Cow::Borrowed(_) => entry.into(),
+    }
+}
+
 /// Reads one entry, without the fields that have a mistake. Says whether there were any.
 fn rescue(strings: &str, entry: &str) -> Option<(Found, bool)> {
+    let entry = &*braced(entry);
     if let Some(found) = parse(strings, entry) {
         return Some((found, false));
     }
@@ -180,20 +210,48 @@ fn rescue(strings: &str, entry: &str) -> Option<(Found, bool)> {
     (!kept.is_empty()).then_some((found, kept.len() < fields.len()))
 }
 
+/// The abbreviations of a file.
+struct Strings<'a> {
+    all: Vec<&'a str>,
+    /// Where those of a name are, in small letters.
+    places: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> Strings<'a> {
+    fn of(all: &'a [Cow<str>]) -> Self {
+        // One with a mistake would spoil every entry.
+        let all: Vec<&str> = all.iter().map(|s| &**s).filter(|s| RawBibliography::parse(s).is_ok()).collect();
+        let mut places: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, s) in all.iter().enumerate() {
+            let name = s.split(['{', '=']).nth(1).unwrap_or("").trim().to_lowercase();
+            places.entry(name).or_default().push(n);
+        }
+        Strings { all, places }
+    }
+
+    /// Those that an entry can need, as it has their names in it. All of them would be read again for each entry.
+    fn for_entry(&self, entry: &str) -> String {
+        let (mut wanted, mut next) = (BTreeSet::new(), vec![entry]);
+        while let Some(text) = next.pop() {
+            for word in text.split(|c: char| c.is_whitespace() || "=,{}\"#".contains(c)) {
+                for n in self.places.get(&word.to_lowercase()).into_iter().flatten() {
+                    if wanted.insert(*n) {
+                        next.push(self.all[*n]);
+                    }
+                }
+            }
+        }
+        wanted.iter().flat_map(|n| [self.all[*n], "\n"]).collect()
+    }
+}
+
 pub(crate) fn read(text: &str) -> FromFile {
     let parts = parts(text);
     let mut out = FromFile::default();
-    let mut strings = String::new();
-    for s in &parts.strings {
-        // One with a mistake would spoil every entry.
-        if RawBibliography::parse(s).is_ok() {
-            strings += s;
-            strings.push('\n');
-        }
-    }
+    let strings = Strings::of(&parts.strings);
     let mut all: Vec<Found> = Vec::new();
     for e in &parts.entries {
-        match rescue(&strings, e) {
+        match rescue(&strings.for_entry(e), e) {
             Some((found, partly)) => {
                 if partly {
                     out.partly.push(found.entry.key.clone());
@@ -254,7 +312,7 @@ fn inherit(e: &mut Entry, from: &Entry) {
 /// Text in which some TeX is left: commands that say how letters look, and `~` for a space.
 /// With `marks` their looks are kept, as a source has them.
 fn untex(s: &str, marks: bool) -> String {
-    let mut out = String::new();
+    let (mut out, mut closes) = (String::new(), Vec::new());
     let mut rest = s;
     while let Some(at) = rest.find(['\\', '~']) {
         out += &rest[..at];
@@ -274,24 +332,29 @@ fn untex(s: &str, marks: bool) -> String {
             _ => None,
         };
         rest = &rest[word..];
-        // What it is about stands in braces, or goes on until the end.
-        let (about, then) = match rest.strip_prefix('{') {
-            Some(inside) => {
-                let mut deep = 1;
-                let end = inside.char_indices().find(|(_, c)| {
-                    deep += i32::from(*c == '{') - i32::from(*c == '}');
-                    deep == 0
-                });
-                end.map_or((inside, ""), |(n, _)| (&inside[..n], &inside[n + 1..]))
-            }
-            None if tag.is_some() => (rest.trim_start(), ""),
-            None => ("", rest),
-        };
         let (open, close) = tag.unwrap_or_default();
-        out += &format!("{open}{}{close}", untex(about, marks));
+        out += open;
+        // What it is about stands in braces, or goes on until the end.
+        let Some(inside) = rest.strip_prefix('{') else {
+            if tag.is_some() {
+                rest = rest.trim_start();
+                closes.push(close);
+            }
+            continue;
+        };
+        let mut deep = 1;
+        let end = inside.char_indices().find(|(_, c)| {
+            deep += i32::from(*c == '{') - i32::from(*c == '}');
+            deep == 0
+        });
+        let (about, then) = end.map_or((inside, ""), |(n, _)| (&inside[..n], &inside[n + 1..]));
+        out += &untex(about, marks);
+        out += close;
         rest = then;
     }
-    out + rest
+    out += rest;
+    out.extend(closes.into_iter().rev());
+    out
 }
 
 /// The text of a field, with the marks that a source can have.
@@ -418,7 +481,8 @@ fn people(chunks: ChunksRef) -> Vec<Value> {
         let text: String = words.concat();
         all.last_mut().expect("there is always one").push(Spanned::zero(Chunk::Normal(text)));
     }
-    all.into_iter().filter_map(|n| person(&n)).collect()
+    let all: Vec<Value> = all.into_iter().filter_map(|n| person(&n)).collect();
+    if matches!(&all[..], [one] if one["literal"] == OTHERS) { Vec::new() } else { all }
 }
 
 fn person(chunks: ChunksRef) -> Option<Value> {
@@ -441,8 +505,8 @@ fn person(chunks: ChunksRef) -> Option<Value> {
     put("given", &p.given_name);
     put("non-dropping-particle", &p.prefix);
     put("suffix", &p.suffix);
-    if out.len() == 1 && out.contains_key("family") && p.name.eq_ignore_ascii_case("others") {
-        return None;
+    if out.len() == 1 && out.contains_key("family") && p.name.eq_ignore_ascii_case(OTHERS) {
+        return Some(json!({ "literal": OTHERS }));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }

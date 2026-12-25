@@ -141,3 +141,38 @@ fn a_list_has_sources_that_are_not_cited_and_can_leave_some_out() {
     assert_eq!(ids(&[]), ["seven", "texbook"]);
     assert_eq!(ids(&["seven"]), ["texbook"]);
 }
+
+#[test]
+fn numbers_out_of_all_measure_do_no_harm() {
+    let far = |id: &str, year: i64| {
+        let title = format!("Of {id}");
+        Item::read(&json!({ "id": id, "type": "book", "title": title, "issued": { "date-parts": [[year]] } })).unwrap()
+    };
+    let items = [far("late", i64::from(i32::MAX)), far("early", i64::from(i32::MIN)), far("now", 2020)];
+    let xml = "<style xmlns=\"http://purl.org/net/xbiblio/csl\" class=\"in-text\" version=\"1.0\"><info><title>T</title>\
+               <id>http://example.org/t</id></info><macro name=\"when\"><date variable=\"issued\" form=\"numeric\"/></macro>\
+               <citation><layout><text macro=\"when\"/></layout></citation>\
+               <bibliography entry-spacing=\"4000000000\" line-spacing=\"-7\"><sort><key macro=\"when\"/></sort>\
+               <layout><text variable=\"title\"/></layout></bibliography></style>";
+    let style = write_cite::Style::read(xml).unwrap();
+    let locale = Shelf::get().locale(&style, "en-US");
+    let works = Works::new(&style, &locale, &items);
+    let all: Vec<String> = items.iter().map(|i| i.id().to_string()).collect();
+    let list = works.list(&[], &all);
+    let shape = list.shape();
+    assert_eq!((shape.gap, shape.line), (10, 1));
+    let said: Vec<_> = list.entries(&[]).iter().map(|e| plain(&e.runs)).collect();
+    assert_eq!(said, ["Of early", "Of now", "Of late"]);
+}
+
+#[test]
+fn marks_in_a_title_can_be_as_deep_as_they_like() {
+    let title = format!("{}deep{}", "<i>".repeat(20_000), "</i>".repeat(20_000));
+    let item = Item::read(&json!({ "id": "a", "type": "book", "title": title })).unwrap();
+    let style = Shelf::get().style("apa").unwrap();
+    let locale = Shelf::get().locale(&style, "en-US");
+    let items = [item];
+    let works = Works::new(&style, &locale, &items);
+    let list = works.list(&[], &["a".to_string()]);
+    assert_eq!(plain(&list.entries(&[])[0].runs), "deep. (n.d.).");
+}

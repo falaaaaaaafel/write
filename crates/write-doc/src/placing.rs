@@ -1,14 +1,15 @@
 //! Puts citations and lists of sources into the text, changes them, and moves them between the text and notes.
 use crate::{
     Editor, Error, InText, NoteKind, NoteRef, Pos, Result, Snapshot,
-    cites::CiteStyle,
-    citing::{LIST, with_json},
+    cites::{BEGIN, CiteStyle},
+    citing::{LIST, LOOKS, with_json},
     field::{Field, field_items},
     fresh::Moved,
-    model::{Group, Para, Props},
+    model::{Block, Group, NodeId, Obj, Para, Props},
+    notes::is_number,
     order,
     sources::chance,
-    store::Item,
+    store::{Item, items_of},
     xml::El,
 };
 use serde_json::{Map, Value, json};
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 use write_cite::Cite;
 
 const SCHEMA: &str = "https://github.com/citation-style-language/schema/raw/master/csl-citation.json";
-const CITATION: &str = "ADDIN ZOTERO_ITEM CSL_CITATION";
+const CITATION: &str = "ITEM CSL_CITATION";
 
 /// A few letters and digits that tell one thing from others in the same document.
 pub(crate) fn token() -> String {
@@ -31,12 +32,18 @@ pub(crate) fn token() -> String {
 }
 
 impl Snapshot {
-    /// Whether a citation can stand at a place: in the text itself, or in a note.
+    /// Whether a citation can stand at a place: in the text itself, or in a note. What lists something is written anew
+    /// without it.
     pub fn takes_citations(&self, pos: Pos) -> bool {
-        self.body().para(pos.para).is_some() || self.note_with(pos.para).is_some()
+        self.can_have_citations(pos.para) && self.list_at(pos).is_none()
     }
 
-    /// What a document says about a source: as some citation has it, or as it is kept.
+    /// Whether a paragraph is one of the text itself, or of a note.
+    pub(crate) fn can_have_citations(&self, para: NodeId) -> bool {
+        self.body().para(para).is_some() || self.note_with(para).is_some()
+    }
+
+    /// What a document says about a source, as some citation has it.
     fn cited_item(&self, key: &str) -> Option<Value> {
         let own = |c: &InText| c.citation.cites.iter().position(|cite| cite.id == key).map(|n| c.items[n].clone());
         self.citations().iter().find_map(own)
@@ -88,29 +95,22 @@ impl Editor<'_> {
             "citationItems": items, "schema": SCHEMA
         });
         let notes = self.snapshot().cite_style().and_then(|s| s.notes).filter(|_| self.is_body(at.para));
-        self.put_citation(at, &format!("{CITATION} {code}"), notes)
+        self.put_citation(at, &format!("{BEGIN}{CITATION} {code}"), notes)
     }
 
     /// Puts the field of a citation at a place, in a note of its own if it gets one, and returns where the text goes on.
     pub(crate) fn put_citation(&mut self, at: Pos, code: &str, note: Option<NoteKind>) -> Result<Pos> {
         if let Some(kind) = note {
-            return self.note_saying(at, kind, &[(code.to_string(), String::new())]);
+            return self.note_saying(at, kind, code, Vec::new());
         }
         let look = self.typing_props(at)?;
         self.insert_items(at, &field_items(code, "", &look, &look))
     }
 
-    /// Makes a note with nothing but these fields, by their codes and what they show, and returns the place after its
-    /// mark.
-    fn note_saying(&mut self, at: Pos, kind: NoteKind, fields: &[(String, String)]) -> Result<Pos> {
-        let mut to = self.insert_note(at, kind, None)?;
-        let look = Props::default();
-        for (n, (code, shown)) in fields.iter().enumerate() {
-            if n > 0 {
-                to = self.insert_text(to, " ", Some(&look))?;
-            }
-            to = self.insert_items(to, &field_items(code, shown, &look, &look))?;
-        }
+    /// Makes a note with nothing but a field, and returns the place after its mark.
+    fn note_saying(&mut self, at: Pos, kind: NoteKind, code: &str, shown: Vec<Item>) -> Result<Pos> {
+        let to = self.insert_note(at, kind, None)?;
+        self.insert_items(to, &field_around(code, shown, &Props::default()))?;
         Ok(Pos { at: at.at + 1, ..at })
     }
 
@@ -127,7 +127,11 @@ impl Editor<'_> {
     }
 
     fn set_citation_code(&mut self, c: &InText, code: &Value, moved: &mut Vec<Moved>) -> Result<()> {
-        self.set_code(c.field.range.start.para, &c.field.within(), &with_json(&c.field.code, code), moved)
+        let code = with_json(&c.field.code, code);
+        match c.host {
+            Some(host) => self.tell_in_box(host, &c.field, Some(&code), None),
+            None => self.set_code(c.field.range.start.para, &c.field.within(), &code, moved),
+        }
     }
 
     /// Takes a citation out of the text, with the blank before it.
@@ -137,23 +141,6 @@ impl Editor<'_> {
         let to = self.delete_in(p.id, from..f.range.end.at)?;
         moved.push(Moved::Text { at: Pos { para: p.id, at: from }, old: f.range.end.at - from, new: to - from });
         Ok(())
-    }
-
-    /// Gives a citation a text that the writer wrote, which it keeps whatever changes. Without one it says again what
-    /// its style wants.
-    pub fn set_citation_text(&mut self, c: &InText, words: Option<&str>, moved: &mut Vec<Moved>) -> Result<()> {
-        let mut code = c.code.clone();
-        if let Some(words) = words {
-            code["properties"]["dontUpdate"] = json!(true);
-            let f = &c.field;
-            let look = self.para(f.range.start.para)?.run_at(f.result.start.at).map(|r| r.props.clone());
-            let len = f.result.end.at - f.result.start.at;
-            self.replace_text(f.result.start, f.result.end.at, words, look.as_ref())?;
-            moved.push(Moved::Text { at: f.result.start, old: len, new: words.chars().count() });
-        } else {
-            forget_text(&mut code);
-        }
-        self.set_citation_code(c, &code, moved)
     }
 
     /// Changes what is known about a source, also in all citations that name it.
@@ -167,16 +154,40 @@ impl Editor<'_> {
         if !kept && !all.iter().any(|c| cited(&c)) {
             return Err(Error::Edit("that source is not in the document".into()));
         }
-        for c in all.iter().rev().filter(cited) {
-            let mut items = c.items.clone();
-            for (item, _) in items.iter_mut().zip(&c.citation.cites).filter(|(_, cite)| cite.id == key) {
-                let id = item["itemData"].get("id").or(item.get("id")).cloned();
-                let mut data = data.clone();
-                data.insert("id".into(), id.unwrap_or_else(|| key.into()));
-                item["itemData"] = Value::Object(data);
+        self.change_items(&all, moved, |item, cite| {
+            let mut item = (cite.id == key).then(|| item.clone())?;
+            let id = item["itemData"].get("id").or(item.get("id")).cloned();
+            let mut data = data.clone();
+            data.insert("id".into(), id.unwrap_or_else(|| key.into()));
+            item["itemData"] = Value::Object(data);
+            Some(item)
+        })
+    }
+
+    /// Lets all that cites the first source of a pair cite the second one. The document has both.
+    pub fn cite_instead(&mut self, pairs: &[(String, String)], moved: &mut Vec<Moved>) -> Result<()> {
+        let mut known = HashMap::new();
+        for (key, other) in pairs {
+            known.insert(key.as_str(), self.items_for(&[Cite::of(other)], None)?.remove(0));
+        }
+        let all = self.snapshot().citations();
+        self.change_items(&all, moved, |_, cite| Some(written(known.get(cite.id.as_str())?.clone(), cite)))
+    }
+
+    /// Changes what the citations say about their sources, where `f` has something else to say.
+    fn change_items(
+        &mut self,
+        all: &[InText],
+        moved: &mut Vec<Moved>,
+        f: impl Fn(&Value, &Cite) -> Option<Value>,
+    ) -> Result<()> {
+        for c in all.iter().rev() {
+            let new: Vec<Option<Value>> = c.items.iter().zip(&c.citation.cites).map(|(i, cite)| f(i, cite)).collect();
+            if new.iter().all(Option::is_none) {
+                continue;
             }
             let mut code = c.code.clone();
-            code["citationItems"] = Value::Array(items);
+            code["citationItems"] = c.items.iter().zip(new).map(|(i, new)| new.unwrap_or_else(|| i.clone())).collect();
             self.set_citation_code(c, &code, moved)?;
         }
         Ok(())
@@ -186,7 +197,7 @@ impl Editor<'_> {
     /// entries come when the fields are brought up to date.
     pub fn insert_source_list(&mut self, at: Pos, title: Option<&str>, moved: &mut Vec<Moved>) -> Result<()> {
         let code = json!({ "uncited": [], "omitted": [], "custom": [] });
-        self.put_source_list(at, title, &format!("{LIST} {code} CSL_BIBLIOGRAPHY"), moved)
+        self.put_source_list(at, title, &format!("{BEGIN}{LIST} {code} CSL_BIBLIOGRAPHY"), moved)
     }
 
     pub(crate) fn put_source_list(
@@ -222,7 +233,7 @@ impl Editor<'_> {
         self.place_citations(&snap, &all, style.notes, moved)
     }
 
-    /// Moves these citations into notes of a kind, or into the text.
+    /// Moves these citations into notes of a kind, or into the text. Those in boxes stay, as these have no notes.
     pub(crate) fn place_citations(
         &mut self,
         snap: &Snapshot,
@@ -236,7 +247,7 @@ impl Editor<'_> {
                 let inside = |c: &InText| snap.note_with(c.field.range.start.para).filter(|n| n.kind != kind);
                 let other: Vec<NoteRef> = all.iter().filter_map(inside).collect();
                 self.convert_notes(&other)?;
-                for c in all.iter().rev().filter(|c| c.citation.note == 0) {
+                for c in all.iter().rev().filter(|c| c.citation.note == 0 && c.host.is_none()) {
                     self.cite_in_note(c, kind, moved)?;
                 }
                 Ok(())
@@ -248,14 +259,14 @@ impl Editor<'_> {
     fn cite_in_note(&mut self, c: &InText, kind: NoteKind, moved: &mut Vec<Moved>) -> Result<()> {
         let f = &c.field;
         let p = self.para(f.range.start.para)?;
-        if p.struck(f.range.start.at) {
+        let Some(shown) = carried(&p, f, &Props::default()).filter(|_| !p.struck(f.range.start.at)) else {
             return Ok(());
-        }
+        };
         let follows = p.seen_in(f.range.end.at..p.len());
         let ends = follows.iter().take_while(|(_, c)| ".,;:!?".contains(*c)).last().map_or(f.range.end.at, |s| s.0 + 1);
         let quotes = p.seen_in(ends..p.len()).into_iter().take_while(|(_, c)| "”’\"»".contains(*c)).last();
         let at = Pos { para: p.id, at: quotes.map_or(ends, |s| s.0 + 1) };
-        self.note_saying(at, kind, &[(f.code.clone(), p.plain_in(f.result.start.at..f.result.end.at))])?;
+        self.note_saying(at, kind, &f.code, shown)?;
         moved.push(Moved::Text { at, old: 0, new: 1 });
         self.take_citation(f, moved)
     }
@@ -278,15 +289,15 @@ impl Editor<'_> {
                 let ends = before.iter().rev().take_while(|(_, c)| ".,;:".contains(*c)).last().map_or(at, |s| s.0);
                 let look =
                     p.run_at(at).map(|r| r.props.with("rStyle", None).with("vertAlign", None)).unwrap_or_default();
+                let carry = |c: &&InText| carried(snap.para(c.field.range.start.para)?, &c.field, &look);
+                let Some(shown) = cites.iter().map(carry).collect::<Option<Vec<_>>>() else { continue };
                 let mut items = Vec::new();
                 let mut last = before.iter().take_while(|s| s.0 < ends).last().map(|s| s.1);
-                for c in cites {
+                for (c, shown) in cites.iter().zip(shown) {
                     if last.is_some_and(|c| !c.is_whitespace()) {
                         items.push(Item::letter(' ', &look));
                     }
-                    let f = &c.field;
-                    let shown = snap.para(f.range.start.para).map(|p| p.plain_in(f.result.start.at..f.result.end.at));
-                    items.extend(field_items(&f.code, &shown.unwrap_or_default(), &look, &look));
+                    items.extend(field_around(&c.field.code, shown, &look));
                     last = Some(')');
                 }
                 self.delete_in(p.id, at..at + 1)?;
@@ -318,12 +329,49 @@ fn blank_before(p: &Para, at: usize) -> usize {
     }
 }
 
-/// Whether a note says nothing but what some citations say.
-fn only_cites(note: &Group, cites: &[&InText]) -> bool {
-    let is_cited = |p: &Para, at: usize| {
-        let of = |c: &&InText| c.field.range.start.para == p.id;
-        cites.iter().filter(|c| of(c)).any(|c| (c.field.range.start.at..c.field.range.end.at).contains(&at))
-    };
-    let mut seen = note.paras().into_iter().flat_map(|p| p.seen_in(0..p.len()).into_iter().map(move |s| (p, s)));
-    seen.all(|(p, (at, c))| is_cited(p, at) || c.is_whitespace() || c == '.' || at < p.note_head())
+/// A field that shows what `shown` has, with marks that look like `look`.
+fn field_around(code: &str, shown: Vec<Item>, look: &Props) -> Vec<Item> {
+    let mut out = field_items(code, "", look, look);
+    let end = out.len() - 1;
+    out.splice(end..end, shown);
+    out
 }
+
+/// What a citation shows, to stand elsewhere among letters that look like `look`. What makes some of its letters stand
+/// out stays. `None` if something in it can only be where it is.
+fn carried(p: &Para, f: &Field<Pos>, look: &Props) -> Option<Vec<Item>> {
+    let range = f.result.start.at..f.result.end.at;
+    let mut out: Vec<Item> = items_of(p, 0).drain(range).collect();
+    let mut deep = 0;
+    for o in out.iter().filter_map(|i| i.obj.as_ref()) {
+        deep += o.nests();
+        // Links into other parts of the file are those of one part, and a note has no notes.
+        let is_tied = o.xml.contains(" r:") || o.xml.contains("relid=") || o.name().ends_with("Reference");
+        if deep < 0 || is_tied {
+            return None;
+        }
+    }
+    for i in &mut out {
+        let own = std::mem::replace(&mut i.props, look.clone());
+        for k in LOOKS.iter().filter(|k| own.has(k)) {
+            i.props = i.props.with(k, own.get(k));
+        }
+    }
+    (deep == 0).then_some(out)
+}
+
+/// Whether a note says nothing but what some citations say, so that nothing goes with it.
+fn only_cites(note: &Group, cites: &[&InText]) -> bool {
+    let says_nothing = |p: &Para| {
+        let ranges: Vec<_> = cites.iter().map(|c| &c.field.range).filter(|r| r.start.para == p.id).collect();
+        let is_cited = |at: usize| ranges.iter().any(|r| (r.start.at..r.end.at).contains(&at));
+        let letter = |(at, c): (usize, char)| is_cited(at) || c.is_whitespace() || c == '.';
+        let object = |(at, o): (usize, &Obj)| is_cited(at) || is_number(o.name()) || SILENT.contains(&o.name());
+        p.seen_in(0..p.len()).into_iter().all(letter)
+            && p.spans().filter_map(|(at, r)| Some((at, r.obj.as_ref()?))).all(object)
+    };
+    note.kids.iter().all(|b| matches!(b, Block::Para(p) if says_nothing(p)))
+}
+
+/// Objects that say nothing on their own.
+const SILENT: [&str; 3] = ["w:tab", "w:proofErr", "w:lastRenderedPageBreak"];

@@ -472,12 +472,12 @@ impl<'w, 'a> List<'w, 'a> {
 
     pub fn shape(&self) -> Shape {
         let e = self.works.style.bibliography.as_ref();
-        let number = |n: &str| e.and_then(|e| e.number(n)).unwrap_or(1) as u32;
+        let number = |n: &str, least: usize| e.and_then(|e| e.number(n)).unwrap_or(1).clamp(least, 10) as u32;
         Shape {
             hanging: e.is_some_and(|e| e.is_on("hanging-indent")),
             aligned: e.is_some_and(|e| e.get("second-field-align").is_some()),
-            line: number("line-spacing"),
-            gap: number("entry-spacing"),
+            line: number("line-spacing", 1),
+            gap: number("entry-spacing", 0),
         }
     }
 

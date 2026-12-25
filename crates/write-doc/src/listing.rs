@@ -1,6 +1,7 @@
 //! Making, changing and removing tables of contents and lists of figures.
 use crate::{
     Editor, Moved, Pos, Result, Selection, Snapshot, StyleDraft,
+    citing::is_source_list,
     contents::leader,
     field::{Field, field_items},
     format::{Formats, leader_name},
@@ -48,6 +49,15 @@ impl Snapshot {
     /// The field of the table of contents or the list of figures at a place in the text. Its title is part of it, but
     /// not the paragraph after it that has nothing of it but its end.
     pub fn table_at(&self, pos: Pos) -> Option<Field<Pos>> {
+        self.rows_at(pos, |f| f.name() == "TOC")
+    }
+
+    /// The same for all that lists something, such as sources.
+    pub(crate) fn list_at(&self, pos: Pos) -> Option<Field<Pos>> {
+        self.rows_at(pos, |f| f.name() == "TOC" || is_source_list(&f.code))
+    }
+
+    fn rows_at(&self, pos: Pos, is: impl Fn(&Field<Pos>) -> bool) -> Option<Field<Pos>> {
         let body = self.body();
         let paras = body.paras();
         let order = |id: NodeId| paras.iter().position(|p| p.id == id);
@@ -62,7 +72,7 @@ impl Snapshot {
             let titled = titled.as_ref().is_some_and(|t| t.contains(&f.range.start.para));
             (a..=z).contains(&here) && !beside && !empty || titled && here < a
         };
-        body.fields().into_iter().find(|f| f.name() == "TOC" && around(f))
+        body.fields().into_iter().find(|f| is(f) && around(f))
     }
 
     /// The table at a place in the text, as it was asked for.
@@ -96,10 +106,13 @@ pub(crate) struct Room {
 }
 
 impl Editor<'_> {
-    /// Makes room for whole paragraphs at a place. An empty one gives way to them, but not to a title.
+    /// Makes room for whole paragraphs at a place, outside a field that ends there. An empty one gives way to them, but
+    /// not to a title.
     pub(crate) fn make_room(&mut self, at: Pos, titled: bool, moved: &mut Vec<Moved>) -> Result<Room> {
         let p = self.para(at.para)?;
-        let (first, last) = (bare(&p, 0, at.at), bare(&p, at.at, p.len()));
+        let own = p.own_start();
+        let at = Pos { at: at.at.max(own), ..at };
+        let (first, last) = (own == 0 && bare(&p, 0, at.at), bare(&p, at.at, p.len()));
         let ends = p.props.has("sectPr");
         let instead = p.is_empty() && !titled && !ends;
         if !first && !(last && !ends) {
@@ -217,9 +230,9 @@ impl Editor<'_> {
 }
 
 impl Snapshot {
-    /// Whether a table can be put at a place: in the text itself, and not in another one.
+    /// Whether a table or a list can be put at a place: in the text itself, and not in another one.
     pub fn takes_contents(&self, s: Selection) -> bool {
-        let fits = |pos: Pos| self.body().para(pos.para).is_some() && self.table_at(pos).is_none();
+        let fits = |pos: Pos| self.body().para(pos.para).is_some() && self.list_at(pos).is_none();
         fits(s.head) && (s.anchor == s.head || fits(s.anchor))
     }
 }

@@ -87,7 +87,7 @@ impl<'a> Writer<'a> {
         (out, usual.get("delimiter").unwrap_or("").to_string())
     }
 
-    /// Writes these parts of a day. Without `end`, the last of them has nothing after it.
+    /// Writes these parts of a day. With `open`, the last of them has nothing after it.
     fn days(&mut self, parts: &[Shown], d: &Day, by: &str, open: bool) -> Toks {
         let mut all: Vec<Toks> = Vec::new();
         let last = parts.iter().rposition(|p| value(d, &p.name) != 0 || p.name == "year");

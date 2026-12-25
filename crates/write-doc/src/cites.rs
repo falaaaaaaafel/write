@@ -4,8 +4,9 @@ use crate::{
     citing::LIST,
     field::Field,
     home::PROPERTIES,
-    model::Para,
+    model::{Obj, Para},
     placing::token,
+    refs::Host,
     sources::Source,
     xml::{El, parse_fragment},
 };
@@ -223,16 +224,33 @@ pub struct InText {
     pub(crate) code: Value,
     /// What it says about each of the sources.
     pub(crate) items: Vec<Value>,
+    /// The box that it is in. The places of its field are those in a paragraph of that.
+    pub(crate) host: Option<Host>,
 }
 
-/// What the codes of citations begin with, and after it their name for what follows.
-const ITEMS: [&str; 2] = ["ADDIN ZOTERO_ITEM", "ADDIN ZOTERO_CITATION"];
+impl InText {
+    /// Where the text has it. One in a box is where the box belongs.
+    pub(crate) fn start(&self) -> Pos {
+        self.host.map_or(self.field.range.start, |h| h.at)
+    }
+}
 
-/// What the code of a field says after its name, if it begins like one of these.
-pub(crate) fn json_in(code: &str, begins: &[&str]) -> Option<Value> {
-    let mut words = code.split_whitespace();
-    let name = [words.next()?, words.next()?].join(" ");
-    begins.iter().find(|b| b.eq_ignore_ascii_case(&name))?;
+/// What the codes of all fields of Zotero begin with.
+pub(crate) const BEGIN: &str = "ADDIN ZOTERO_";
+
+/// What comes after that for a citation. It once had another name.
+const ITEMS: [&str; 2] = ["ITEM", "CITATION"];
+
+/// What the code of a field of Zotero says after the beginning that all of them have. `None` for any other field.
+pub(crate) fn of_zotero(code: &str) -> Option<&str> {
+    let code = code.trim();
+    code.get(..BEGIN.len()).filter(|b| b.eq_ignore_ascii_case(BEGIN)).map(|b| &code[b.len()..])
+}
+
+/// What the code of a field of Zotero says after its name, if it has one of these.
+pub(crate) fn json_in(code: &str, names: &[&str]) -> Option<Value> {
+    let name = of_zotero(code)?.split_whitespace().next()?;
+    names.iter().find(|n| n.eq_ignore_ascii_case(name))?;
     serde_json::from_str(code.get(code.find('{')?..=code.rfind('}')?)?).ok().filter(Value::is_object)
 }
 
@@ -285,7 +303,8 @@ impl Named {
             }
         }
         if addresses.is_empty() {
-            addresses.push(format!("id:{}", text("id")?));
+            // One without any is known by all that is said about it.
+            addresses.push(format!("id:{}", text("id").unwrap_or_else(|| item["itemData"].to_string())));
         }
         let at = self.add(addresses, item["itemData"].as_object())?;
         self.sources[at].cited += 1;
@@ -323,12 +342,7 @@ impl Cited {
         self.places.iter().filter(|p| p.1 == at).map(|p| p.0.clone()).collect()
     }
 
-    /// Whether more than the address of a source is known.
-    pub fn has_data(&self, key: &str) -> bool {
-        self.places.get(key).is_some_and(|at| !self.sources[*at].data.is_empty())
-    }
-
-    fn read(&mut self, named: &mut Named, p: &Para, f: Field, note: u32) {
+    fn read(&mut self, named: &mut Named, p: &Para, f: Field, note: u32, host: Option<Host>) {
         let Some(code) = json_in(&f.code, &ITEMS) else { return };
         let all = code["citationItems"].as_array().into_iter().flatten();
         let (cites, items) = all.filter_map(|i| Some((named.read(i)?, i.clone()))).unzip();
@@ -340,8 +354,40 @@ impl Cited {
             own,
             code,
             items,
+            host,
         });
     }
+}
+
+/// What one comes upon in a paragraph where citations can be.
+pub(crate) enum Met {
+    Field(Field),
+    /// The paragraphs in a box.
+    Box(Vec<Para>),
+    Note(NoteRef),
+}
+
+/// The fields in a paragraph in the order in which they begin.
+fn fields_of(p: &Para) -> Vec<Field> {
+    let mut out = if p.has_fields() { p.fields() } else { Vec::new() };
+    out.sort_by_key(|f| f.range.start);
+    out
+}
+
+/// The boxes in a paragraph that have something of Zotero.
+pub(crate) fn cite_boxes(p: &Para) -> impl Iterator<Item = (usize, &Obj)> {
+    p.spans().filter_map(|(at, r)| Some((at, r.obj.as_ref().filter(|o| o.has_boxes_with(BEGIN))?)))
+}
+
+/// What there is in a paragraph, in that order.
+pub(crate) fn met_in(p: &Para) -> Vec<(usize, Met)> {
+    let mut out: Vec<_> = NoteRef::all_in(p).map(|(at, note, _)| (at, Met::Note(note))).collect();
+    if p.has_fields() {
+        out.extend(fields_of(p).into_iter().map(|f| (f.range.start, Met::Field(f))));
+        out.extend(cite_boxes(p).map(|(at, o)| (at, Met::Box(o.boxed(0)))));
+        out.sort_by_key(|m| m.0);
+    }
+    out
 }
 
 impl Snapshot {
@@ -354,7 +400,7 @@ impl Snapshot {
 
     /// The citation around a place or beside it.
     pub fn citation_at(&self, pos: Pos) -> Option<Field<Pos>> {
-        let p = self.para(pos.para).filter(|_| self.takes_citations(pos))?;
+        let p = self.para(pos.para).filter(|_| self.can_have_citations(pos.para))?;
         self.citations_in(p).into_iter().find(|f| (f.range.start.at..=f.range.end.at).contains(&pos.at))
     }
 
@@ -382,23 +428,27 @@ impl Snapshot {
         // Notes of each kind are counted on their own.
         let mut counts: HashMap<NoteKind, u32> = HashMap::new();
         for p in self.body().paras() {
-            let mut fields = p.fields();
-            fields.sort_by_key(|f| f.range.start);
-            let mut fields = fields.into_iter().peekable();
-            for (at, note, _) in NoteRef::all_in(p) {
-                while let Some(f) = fields.next_if(|f| f.range.start < at) {
-                    out.read(&mut named, p, f, 0);
-                }
-                let count = counts.entry(note.kind).or_default();
-                *count += 1;
-                if !seen.insert(note.clone()) {
-                    continue;
-                }
-                for q in notes.get(&note).into_iter().flat_map(|g| g.paras()) {
-                    q.fields().into_iter().for_each(|f| out.read(&mut named, q, f, *count));
+            for (at, met) in met_in(p) {
+                match met {
+                    Met::Field(f) => out.read(&mut named, p, f, 0, None),
+                    Met::Box(all) => {
+                        for (nth, q) in all.iter().enumerate() {
+                            let host = Some(Host { at: Pos { para: p.id, at }, nth });
+                            fields_of(q).into_iter().for_each(|f| out.read(&mut named, q, f, 0, host));
+                        }
+                    }
+                    Met::Note(note) => {
+                        let count = counts.entry(note.kind).or_default();
+                        *count += 1;
+                        if !seen.insert(note.clone()) {
+                            continue;
+                        }
+                        for q in notes.get(&note).into_iter().flat_map(|g| g.paras()) {
+                            fields_of(q).into_iter().for_each(|f| out.read(&mut named, q, f, *count, None));
+                        }
+                    }
                 }
             }
-            fields.for_each(|f| out.read(&mut named, p, f, 0));
         }
         (out.sources, out.places) = (named.sources, named.places);
         out

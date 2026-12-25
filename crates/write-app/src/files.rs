@@ -206,6 +206,8 @@ impl Shell {
                 } else if let Some(text) = font_problem() {
                     self.problem = Some(text);
                 }
+                // What Zotero does belongs to the document before.
+                self.zotero = None;
                 let old = session.asks_for_update().then(|| session.name());
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
                 desk.update(cx, |d, cx| {
@@ -491,6 +493,10 @@ impl Shell {
     /// Whether the window can close now. If not, the user is asked, or a save or an export has to
     /// finish first.
     pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        // What is asked here is not for Zotero, which could go on with nobody to hear it.
+        if self.zotero.is_some() {
+            self.leave_zotero(w, cx);
+        }
         if self.saving.is_some() {
             self.save(None, false, After::Close, w, cx);
             return false;

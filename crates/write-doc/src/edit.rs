@@ -84,6 +84,20 @@ impl Change {
     }
 }
 
+impl Step {
+    /// Does it again, or takes it back.
+    fn replay(&self, forward: bool, stories: &mut [Arc<Story>], sheets: &mut Sheets) {
+        for n in 0..self.changes.len() {
+            let c = &self.changes[if forward { n } else { self.changes.len() - 1 - n }];
+            let (from, to) = if forward { (&c.old, &c.new) } else { (&c.new, &c.old) };
+            Arc::make_mut(&mut stories[c.story]).blocks.splice(c.at..c.at + from.len(), to.iter().cloned());
+        }
+        if let Some((old, new)) = &self.sheets {
+            *sheets = if forward { new } else { old }.clone();
+        }
+    }
+}
+
 /// Undo history, kept as the parts of the document that each step replaced.
 ///
 /// The store has an undo of its own, but it loses formatting when deleted text comes back.
@@ -223,14 +237,27 @@ impl Document {
         if let Some(s) = self.history.done.last_mut() {
             s.fresh = Fresh::Yes;
         }
-        self.settled = self.snapshot().clone();
+        self.settled = Some(self.snapshot().clone());
+    }
+
+    /// The document as it was when its citations were up to date last.
+    fn settled(&self) -> Arc<Snapshot> {
+        if let Some(s) = &self.settled {
+            return s.clone();
+        }
+        let now = self.snapshot();
+        let (mut stories, mut sheets) = (now.stories.clone(), now.sheets());
+        for step in self.history.done.iter().rev().take_while(|s| s.fresh != Fresh::Yes) {
+            step.replay(false, &mut stories, &mut sheets);
+        }
+        Arc::new(now.with(stories, sheets))
     }
 
     /// Brings what fields show up to date, as part of the last step. See [`Editor::freshen`].
     pub fn freshen(&mut self, formats: &Formats, pages: Pages, anew: Option<Pos>) -> Result<Vec<Moved>> {
-        let was = self.settled.clone();
+        let was = self.settled();
         let mut moved = self.freshen_part(|e| e.freshen_cites(Some(&was)))?;
-        self.settled = self.snapshot().clone();
+        self.settled = Some(self.snapshot().clone());
         moved.extend(self.freshen_part(|e| e.freshen(formats, pages, anew))?);
         Ok(moved)
     }
@@ -315,21 +342,10 @@ impl Document {
     }
 
     fn replay(&mut self, step: &Step, forward: bool) -> Result<()> {
-        let mut want = self.snapshot().stories.clone();
-        for n in 0..step.changes.len() {
-            let c = &step.changes[if forward { n } else { step.changes.len() - 1 - n }];
-            let (from, to) = if forward { (&c.old, &c.new) } else { (&c.new, &c.old) };
-            let mut blocks = want[c.story].blocks.clone();
-            blocks.splice(c.at..c.at + from.len(), to.iter().cloned());
-            want[c.story] = Arc::new(Story { part: want[c.story].part.clone(), blocks });
-        }
-        let sheets = match &step.sheets {
-            Some((old, new)) => if forward { new } else { old }.clone(),
-            None => self.snapshot().sheets(),
-        };
-        self.restore(&want, &sheets)?;
-        self.settled = self.snapshot().clone();
-        Ok(())
+        let (mut stories, mut sheets) = (self.snapshot().stories.clone(), self.snapshot().sheets());
+        step.replay(forward, &mut stories, &mut sheets);
+        self.settled = None;
+        self.restore(&stories, &sheets)
     }
 }
 

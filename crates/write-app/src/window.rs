@@ -10,7 +10,7 @@ use crate::{
     cite_style_form::CiteStyleForm,
     column_form::ColumnForm,
     contents_form::ContentsForm,
-    desk::{Desk, Event},
+    desk::{Desk, Event, Stay},
     dialog::{Closed, Dialog, StartForm},
     edit_source_form::EditSourceForm,
     export::{ExportForm, Exported, Exporting},
@@ -122,7 +122,7 @@ pub struct Shell {
     pub(crate) tips: Option<KeyTips>,
     /// Whether Alt went down, and nothing else was done since.
     alt: bool,
-    dialog: Option<(Entity<Dialog>, Subscription)>,
+    dialog: Option<(Entity<Dialog>, Subscription, Stay)>,
     /// The colours that the ground of the window had and has, and how often it changed.
     section: (usize, usize, usize),
     pub(crate) home: Home,
@@ -311,7 +311,7 @@ impl Shell {
             }
         }
         // A dialog has buttons of its own. Of the keys only those that lead through it are for it.
-        if let Some((d, _)) = &self.dialog {
+        if let Some((d, ..)) = &self.dialog {
             match act {
                 Act::FocusNext => Dialog::step(d, false, w, cx),
                 Act::FocusPrevious => Dialog::step(d, true, w, cx),
@@ -523,6 +523,7 @@ impl Shell {
     /// Opens the dialog for this.
     fn ask(&mut self, act: &Act, w: &mut Window, cx: &mut Context<Self>) {
         let Some((desk, _)) = self.desk.clone() else { return };
+        let stay = desk.update(cx, |d, cx| d.stay(cx));
         let measure = Measure::with(paper(cx));
         let session = desk.read(cx).session().clone();
         let there = (*act == Act::Sort).then(|| session.borrow().sortable('\t')).transpose();
@@ -664,7 +665,7 @@ impl Shell {
                 me.run(&Do(act), w, cx);
             }
         });
-        self.dialog = Some((dialog, watch));
+        self.dialog = Some((dialog, watch, stay));
     }
 
     /// Closes the menu, and what it was about has no mark any more.
@@ -680,7 +681,7 @@ impl Shell {
     pub(crate) fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(cx);
         let back = match (&self.dialog, &self.desk) {
-            (Some((d, _)), _) => d.focus_handle(cx),
+            (Some((d, ..)), _) => d.focus_handle(cx),
             (_, Some((d, _))) => d.focus_handle(cx),
             _ => self.focus.clone(),
         };
@@ -1150,7 +1151,7 @@ impl Render for Shell {
             }
         });
         let menu = self.menu.as_ref().map(|m| m.show(window, close));
-        let dialog = self.dialog.as_ref().map(|(d, _)| d.clone().into_any_element());
+        let dialog = self.dialog.as_ref().map(|(d, ..)| d.clone().into_any_element());
         let over = dialog.or_else(|| self.waiting().map(IntoElement::into_any_element)).map(|sheet| {
             let shade = rounded(div().id("shade"), window)
                 .absolute()

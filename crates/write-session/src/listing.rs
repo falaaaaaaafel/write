@@ -21,12 +21,14 @@ pub(crate) struct TableHere {
     begins: Option<Pos>,
     /// Whether one can be put there.
     takes: bool,
+    /// Whether a citation can.
+    pub(crate) cites: bool,
     /// Whether there is a list of sources anywhere.
     lists_sources: bool,
 }
 
 impl Session {
-    fn table_here<T>(&self, tell: impl Fn(&TableHere) -> T) -> T {
+    pub(crate) fn table_here<T>(&self, tell: impl Fn(&TableHere) -> T) -> T {
         let (snap, selection) = (self.snapshot(), self.selection);
         let mut known = self.table_here.borrow_mut();
         if let Some(a) = known.as_ref().filter(|a| a.selection == selection && Arc::ptr_eq(&a.snap, snap)) {
@@ -34,8 +36,8 @@ impl Session {
         }
         let begins = snap.table_at(selection.head).map(|f| f.range.start);
         let takes = begins.is_none() && snap.takes_contents(selection);
-        let lists_sources = snap.has_source_list();
-        tell(known.insert(TableHere { snap: snap.clone(), selection, begins, takes, lists_sources }))
+        let (cites, lists_sources) = (snap.takes_citations(self.note_place()), snap.has_source_list());
+        tell(known.insert(TableHere { snap: snap.clone(), selection, begins, takes, cites, lists_sources }))
     }
 
     /// Where the table of contents or the list of figures begins that the caret is in.
@@ -82,13 +84,20 @@ impl Session {
         lines.collect()
     }
 
+    /// Where whole paragraphs can be put in, which split the one that they come in the midst of.
+    pub(crate) fn room(&self) -> Result<Pos, Error> {
+        let s = self.selection;
+        let from = self.snapshot().ordered(s).map_or(s.head, |o| o.0);
+        self.check_told(&[from]).map(|()| from)
+    }
+
     /// Puts a table between the paragraphs where the caret is. One with a title is known to Word as one of its own.
     pub fn insert_contents(&mut self, c: &Contents, titled: bool) -> Result<(), Error> {
         if !self.takes_contents() {
             return Ok(());
         }
-        self.around_text(|e, s, moved| {
-            let from = e.snapshot().ordered(s).map_or(s.head, |o| o.0);
+        let from = self.room()?;
+        self.around_text(|e, _, moved| {
             e.insert_contents(from, c, titled, moved)?;
             Ok(Some(Selection::caret(Moved::through(moved, from))))
         })

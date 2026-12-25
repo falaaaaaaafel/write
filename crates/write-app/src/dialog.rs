@@ -10,8 +10,8 @@ use crate::{
     theme::{floating, theme},
 };
 use gpui::{
-    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, Render, Role,
-    SharedString, Subscription, Window, div, prelude::*,
+    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton, PathPromptOptions,
+    Render, Role, SharedString, Subscription, Window, div, prelude::*,
 };
 use std::rc::Rc;
 use write_doc::StyleDraft;
@@ -411,4 +411,29 @@ impl Render for Dialog {
                     .child(wrong)
             }))
     }
+}
+
+/// Lets the user choose a file, and hands over what is in it or why that cannot be had. `verb` is on the button.
+pub fn ask_for_file<T: 'static>(
+    verb: &'static str,
+    cx: &mut Context<T>,
+    then: impl FnOnce(&mut T, Result<Vec<u8>, String>, &mut Context<T>) + 'static,
+) {
+    let wants = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(verb.into()) };
+    let answer = cx.prompt_for_paths(wants);
+    cx.spawn(async move |me, cx| {
+        let file = match answer.await {
+            Ok(Ok(Some(paths))) => match paths.first() {
+                Some(path) => std::fs::read(path).map_err(|e| format!("The file could not be read: {e}.")),
+                None => return,
+            },
+            Ok(Err(e)) => {
+                log::error!("no window for choosing a file: {e:#}");
+                Err("The window for choosing a file could not be shown.".into())
+            }
+            _ => return,
+        };
+        let _ = me.update(cx, |me, cx| then(me, file, cx));
+    })
+    .detach();
 }

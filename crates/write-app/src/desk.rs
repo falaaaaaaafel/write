@@ -31,7 +31,7 @@ use std::{
     cell::RefCell,
     ops::Range,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -111,6 +111,9 @@ struct Carry {
 /// How long after a change the fields follow. That is longer than between two keys.
 const SETTLE_AFTER: Duration = Duration::from_millis(400);
 
+/// The text of a desk stays as it is while there is one of these, unless somebody changes it.
+pub(crate) struct Stay(#[allow(dead_code)] Rc<()>);
+
 /// How far the mouse goes before what it holds comes along.
 const FIRM: f32 = 4.0;
 
@@ -133,6 +136,7 @@ pub struct Desk {
     /// Where the desk begins in the window.
     origin: Point<Pixels>,
     hold: Option<Fixed>,
+    stay: Weak<()>,
     /// The page to go to once the pages have their place.
     go: Option<usize>,
     fresh: bool,
@@ -235,6 +239,7 @@ impl Desk {
             scroll: (0.0, 0.0),
             origin: Point::default(),
             hold: None,
+            stay: Weak::new(),
             go: None,
             fresh: false,
             blink: Blink::default(),
@@ -557,10 +562,20 @@ impl Desk {
         });
     }
 
+    /// Brings fields up to date, and not again as long as the answer is kept. For all that remembers places in the text.
+    pub(crate) fn stay(&mut self, cx: &mut Context<Self>) -> Stay {
+        if self.session.borrow().is_stale() {
+            self.settle(cx);
+        }
+        let stay = self.stay.upgrade().unwrap_or_default();
+        self.stay = Rc::downgrade(&stay);
+        Stay(stay)
+    }
+
     /// Brings fields up to date, unless the mouse holds on to something. What is seen stays in its place.
     fn settle(&mut self, cx: &mut Context<Self>) -> bool {
         let held = self.held.is_some() || self.grab.is_some() || self.line.is_some() || self.carry.is_some();
-        if held || self.landing.is_some() || cx.has_active_drag() {
+        if held || self.stay.strong_count() > 0 || self.landing.is_some() || cx.has_active_drag() {
             return false;
         }
         let before = self.focus_at();

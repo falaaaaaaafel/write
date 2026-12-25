@@ -495,3 +495,99 @@ fn zotero_may_be_closed(cx: &mut TestAppContext) {
     app.typed("x");
     assert_eq!(app.text(), "xBirds \n");
 }
+
+/// Two works of one author in one year, of which one is cited twice in a paragraph. The citation of the other one goes.
+const TWINS: &str = "@book{a, author={Ada Poe}, title={Bells}, year=1845}
+@book{b, author={Ada Poe}, title={Raven}, year=1845}";
+
+fn one_of_twins_is_gone(cx: &mut TestAppContext) -> App {
+    let mut app = with(TWINS, &(p("One ") + &p("Two ") + &p("End")), cx);
+    app.keys("ctrl-home end");
+    for (name, then) in [("bells", ""), ("raven", " and "), ("raven", "")] {
+        app.tap("Insert Citation…");
+        app.typed(name);
+        app.keys("enter");
+        app.typed(then);
+        if name == "bells" {
+            app.keys("down end");
+        }
+    }
+    let both = app.text();
+    assert!(both.starts_with("One (Poe, 1845a)\nTwo (Poe, 1845b) and (Poe, 1845b)\nEnd"), "{both}");
+    app.keys("ctrl-home shift-end delete down end left");
+    // What the other one says follows a moment later.
+    assert!(app.text().starts_with("\nTwo (Poe, 1845b) and (Poe, 1845b)\nEnd"), "{}", app.text());
+    app
+}
+
+#[gpui::test]
+fn a_dialog_does_not_lose_its_citation(cx: &mut TestAppContext) {
+    let mut app = one_of_twins_is_gone(cx);
+    app.tap("Edit Citation…");
+    app.cx.executor().advance_clock(Duration::from_secs(5));
+    app.cx.run_until_parked();
+    app.typed("bells");
+    app.tap("Change");
+    app.cx.executor().advance_clock(Duration::from_secs(5));
+    app.cx.run_until_parked();
+    assert_eq!(app.problem(), None);
+    assert!(app.text().starts_with("\nTwo (Poe, 1845b) and (Poe, 1845a)\nEnd"), "{}", app.text());
+}
+
+#[gpui::test]
+fn zotero_finds_all_where_it_was(cx: &mut TestAppContext) {
+    let mut app = one_of_twins_is_gone(cx);
+    let (go, wait_for) = std::sync::mpsc::channel::<()>();
+    let (begin, begun) = std::sync::mpsc::channel::<()>();
+    let zotero = open_zotero(&mut app, move |z| {
+        begin.send(()).unwrap();
+        wait_for.recv().unwrap();
+        z.cite(&[item(1, "Zed", "Zoo", 1900)], "(Zed, 1900)", "(Zed, 1900)");
+        Ok(())
+    });
+    app.tap("Zotero");
+    app.tap("Add or Edit Citation…");
+    wait(&mut app, "a window of Zotero is open", |_| begun.try_recv().is_ok());
+    app.cx.executor().advance_clock(Duration::from_secs(5));
+    app.cx.run_until_parked();
+    go.send(()).unwrap();
+    wait(&mut app, "Zotero is through", |app| !app.shows("zotero"));
+    zotero.join().unwrap();
+    app.cx.executor().advance_clock(Duration::from_secs(5));
+    app.cx.run_until_parked();
+    assert!(app.text().starts_with("\nTwo (Poe, 1845) and (Zed, 1900)\nEnd"), "{}", app.text());
+}
+
+#[gpui::test]
+fn the_window_closes_while_zotero_works(cx: &mut TestAppContext) {
+    let mut app = with("", &p("Birds "), cx);
+    app.keys("ctrl-home end");
+    app.typed("fly ");
+    let (go, wait_for) = std::sync::mpsc::channel::<()>();
+    let (begin, begun) = std::sync::mpsc::channel::<()>();
+    let zotero = open_zotero(&mut app, move |z| {
+        z.with_style(APA, 0);
+        begin.send(()).unwrap();
+        wait_for.recv().unwrap();
+        // It hears that nobody waits any more.
+        z.say("Document.canInsertField", &["write".into(), "Http".into()]);
+        Err(Cancelled)
+    });
+    app.tap("Zotero");
+    app.tap("Add or Edit Citation…");
+    wait(&mut app, "a window of Zotero is open", |_| begun.try_recv().is_ok());
+    assert!(!app.cx.simulate_close());
+    app.cx.run_until_parked();
+    // It is not waited for any more, so the question is one that can be answered.
+    assert!(!app.shows("zotero"));
+    assert!(app.question().unwrap().starts_with("Save changes to"));
+    app.tap("Cancel");
+    assert_eq!(app.question(), None);
+    go.send(()).unwrap();
+    zotero.join().unwrap();
+    app.typed("!");
+    assert_eq!(app.text(), "Birds fly !\n");
+    assert!(!app.cx.simulate_close());
+    app.tap("Save");
+    wait(&mut app, "it is saved and closed", |app| app.windows() == 0);
+}

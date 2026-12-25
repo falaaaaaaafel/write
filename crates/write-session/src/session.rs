@@ -49,6 +49,12 @@ pub enum Error {
     )]
     HalfField,
     #[error(
+        "Citations can't be put here. Put the caret in the text or in a note, outside any list of contents or sources."
+    )]
+    NoCitation,
+    #[error("Notes can't be put here. Put the caret in the text, outside any list of contents or sources.")]
+    NoNote,
+    #[error(
         "Write keeps this text up to date, so it can't be edited here. Put the caret outside it, or select all of it."
     )]
     Told,
@@ -64,7 +70,7 @@ pub enum Error {
     )]
     Bookmarks,
     #[error(
-        "The citations here are in the style “{0}”, which Write does not have. Choose another one, or open its file."
+        "The citations here are in the style “{0}”, which Write does not have. Choose another one, or load its style file."
     )]
     NoStyle(String),
     #[error("The text still cites this source. Take its citations out first.")]

@@ -559,7 +559,7 @@ impl Session {
             }
             Unit::Para => {
                 // The end of the paragraph is part of it, except at the end of a cell or the text.
-                let start = Pos { para: pos.para, at: 0 };
+                let start = Pos { para: pos.para, at: a.para.own_start() };
                 let next = self.neighbour(pos.para, true).filter(|n| self.beside(pos.para, n.id));
                 (start, next.map_or(Pos { at: a.para.len(), ..start }, |n| Pos { para: n.id, at: 0 }))
             }

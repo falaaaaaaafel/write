@@ -1,6 +1,7 @@
 //! Waits for a Zotero that runs on the same computer while the writer works with its windows.
 use crate::{
     act::{Act, Do},
+    desk::Stay,
     kit::{button, strong, tile},
     net::{self, Fault, Places},
     popup::{Question, Weight},
@@ -20,6 +21,7 @@ pub struct Talking {
     say: Sender<Option<Value>>,
     pub focus: FocusHandle,
     _hear: Task<()>,
+    _stay: Stay,
 }
 
 /// What the thread that talks tells the window.
@@ -32,8 +34,8 @@ enum Heard {
 fn why(fault: Fault) -> &'static str {
     match fault {
         Fault::Closed => {
-            "Zotero is not open. Start it on this computer, and try again. If it is open, look whether Settings, \
-             Advanced allows other programs on this computer to communicate with it."
+            "Zotero is not open. Start it on this computer, and try again. If it is open, check that \
+             Settings, Advanced allows other programs on this computer to communicate with it."
         }
         Fault::Busy => "Zotero is still busy with another document. Close its open windows, and try again.",
         _ => "Zotero stopped answering, so the document stays as it was. Try again, or start Zotero anew.",
@@ -44,6 +46,7 @@ impl Shell {
     /// Asks Zotero for something, and waits.
     pub(crate) fn ask_zotero(&mut self, errand: Errand, w: &mut Window, cx: &mut Context<Self>) {
         let Some((desk, _)) = self.desk.clone() else { return };
+        let stay = desk.update(cx, |d, cx| d.stay(cx));
         let begun = desk.update(cx, |d, cx| d.show(false, cx, |s| s.talk_with_zotero(errand)));
         let talk = match begun {
             Ok(talk) => talk,
@@ -75,7 +78,7 @@ impl Shell {
         });
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
-        self.zotero = Some(Talking { talk, say, focus, _hear: hear });
+        self.zotero = Some(Talking { talk, say, focus, _hear: hear, _stay: stay });
         cx.notify();
     }
 

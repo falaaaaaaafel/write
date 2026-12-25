@@ -4,11 +4,12 @@
 //! field is to say. Nothing of that changes the document until it is through.
 use crate::{
     Editor, Error, NoteKind, NoteRef, Pos, Result, Snapshot,
-    cites::Prefs,
-    citing::{Order, Place, with_json},
+    cites::{BEGIN, Met, Prefs, met_in, of_zotero},
+    citing::{LIST, Order, Place, with_json},
     field::Field,
     fresh::Moved,
     model::NodeId,
+    refs::Host,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range};
@@ -83,11 +84,21 @@ enum Fate {
     Gone,
 }
 
+/// A field of Zotero in a document.
+struct Found {
+    place: Place,
+    field: Field<Pos>,
+    /// The box that it is in.
+    host: Option<Host>,
+    text: String,
+}
+
 /// A field, with what Zotero said about it.
 #[derive(Clone, Debug)]
 struct Told {
     /// Where it is in the document. `None` for a new one.
     field: Option<Field<Pos>>,
+    host: Option<Host>,
     place: Place,
     /// The note that it is in.
     note: Option<NoteRef>,
@@ -99,6 +110,12 @@ struct Told {
     html: Option<String>,
     fate: Fate,
     changed: bool,
+}
+
+impl Told {
+    fn is_list(&self) -> bool {
+        self.code.starts_with(LIST)
+    }
 }
 
 /// A conversation with Zotero about a document.
@@ -117,8 +134,6 @@ pub struct Talk {
     shape: Option<Shape>,
 }
 
-/// What the codes of its fields begin with in a document, but not when Zotero talks about them.
-const BEGIN: &str = "ADDIN ZOTERO_";
 /// The kind of field that Zotero has for those who talk with it this way, and the one that is in documents.
 const FIELDS: [&str; 2] = ["Http", "Field"];
 /// What a new field says until Zotero tells more.
@@ -146,9 +161,7 @@ fn reworded(code: &str, form: fn(&str) -> String) -> String {
 
 /// The code of a field as Zotero wants to hear it, if it is one of its own.
 fn outward(code: &str) -> Option<String> {
-    let code = code.trim();
-    let begins = code.get(..BEGIN.len()).is_some_and(|b| b.eq_ignore_ascii_case(BEGIN));
-    begins.then(|| reworded(&code[BEGIN.len()..], |rtf| to_html(&from_rtf(rtf))))
+    of_zotero(code).map(|code| reworded(code, |rtf| to_html(&from_rtf(rtf))))
 }
 
 fn inward(code: &str) -> String {
@@ -161,17 +174,33 @@ fn refused(why: &str) -> Turn {
 
 impl Snapshot {
     /// All fields of Zotero in the text and in notes, in the order in which one reads them.
-    fn zotero_fields(&self, order: &Order) -> Vec<(Place, Field<Pos>)> {
+    fn zotero_fields(&self, order: &Order) -> Vec<Found> {
         let mut all = self.body().fields();
         for note in self.all_notes().values() {
             let paras = note.paras();
             let inside = paras.iter().filter(|p| p.has_fields());
             all.extend(inside.flat_map(|p| p.fields().into_iter().map(|f| f.of_para(p.id))));
         }
-        let ours = |f: &Field<Pos>| f.code.trim_start().get(..BEGIN.len()).is_some_and(|b| b == BEGIN);
-        let placed = |f: Field<Pos>| Some((order.place(f.range.start)?, f));
-        let mut out: Vec<_> = all.into_iter().filter(ours).filter_map(placed).collect();
-        out.sort_by_key(|f| f.0);
+        let ours = |f: &Field<Pos>| of_zotero(&f.code).is_some();
+        let found = |field: Field<Pos>| {
+            let (place, text) = (order.place(field.range.start)?, self.shown_by(&field));
+            Some(Found { place, field, host: None, text })
+        };
+        let mut out: Vec<_> = all.into_iter().filter(ours).filter_map(found).collect();
+        for p in self.body().paras() {
+            for (at, met) in met_in(p) {
+                let Met::Box(paras) = met else { continue };
+                let at = Pos { para: p.id, at };
+                let Some(place) = order.place(at) else { continue };
+                for (nth, q) in paras.iter().enumerate() {
+                    out.extend(q.fields().into_iter().map(|f| f.of_para(q.id)).filter(ours).map(|field| {
+                        let text = q.plain_in(field.within().result);
+                        Found { place, field, host: Some(Host { at, nth }), text }
+                    }));
+                }
+            }
+        }
+        out.sort_by_key(|f| (f.place, f.host.map(|h| h.nth), f.field.range.start.at));
         out
     }
 
@@ -202,17 +231,17 @@ impl Talk {
     pub fn new(snap: &Snapshot, errand: Errand, at: Option<Pos>, here: Option<&Field<Pos>>) -> Talk {
         let order = Order::of(snap);
         let fields = snap.zotero_fields(&order);
-        let told = |(place, f): (Place, Field<Pos>)| {
-            let text = snap.shown_by(&f);
-            let code = outward(&f.code)?;
-            let note = order.note_with(f.range.start.para);
-            let (fate, field) = (Fate::Stays, Some(f));
-            Some(Told { field, place, note, into: None, code, text, html: None, fate, changed: false })
+        let told = |f: Found| {
+            let Found { place, field, host, text } = f;
+            let code = outward(&field.code)?;
+            let note = order.note_with(field.range.start.para);
+            let (fate, field) = (Fate::Stays, Some(field));
+            Some(Told { field, host, place, note, into: None, code, text, html: None, fate, changed: false })
         };
         let fields: Vec<Told> = fields.into_iter().filter_map(told).collect();
         let is_here = |t: &Told| {
             let Some(f) = &t.field else { return false };
-            let is_list = f.range.start.para != f.range.end.para || t.code.starts_with("BIBL");
+            let is_list = f.range.start.para != f.range.end.para || t.is_list();
             match (is_list, here) {
                 // A list is where its lines are.
                 (true, _) => {
@@ -286,10 +315,15 @@ impl Talk {
                     t.text = from_html(html).into_iter().map(|r| r.text).collect();
                     t.html = Some(html.to_string());
                 }
+                // One in a box can only say something else.
+                "delete" | "removeCode" if t.host.is_some() => {}
                 "delete" => t.fate = Fate::Gone,
                 "removeCode" => t.fate = Fate::Unlinked,
-                "select" => return t.field.as_ref().map_or(nothing, |f| Turn::Show(f.range.clone())),
-                _ => return refused("Write can't do that with a field."),
+                "select" => {
+                    let range = t.host.map(|h| h.at..h.at).or(t.field.as_ref().map(|f| f.range.clone()));
+                    return range.map_or(nothing, Turn::Show);
+                }
+                _ => return refused("Write can’t do that with a field."),
             }
             return nothing;
         }
@@ -329,7 +363,7 @@ impl Talk {
                 for (n, id) in ids.iter().enumerate() {
                     let kind = NoteKind::of_zotero(args[3][n].as_i64().unwrap_or(0));
                     let at = id.strip_prefix("field").and_then(|n| n.parse::<usize>().ok());
-                    if let Some(t) = at.and_then(|n| self.fields.get_mut(n)) {
+                    if let Some(t) = at.and_then(|n| self.fields.get_mut(n)).filter(|t| t.host.is_none()) {
                         t.into = Some(kind).filter(|k| *k != t.note.as_ref().map(|n| n.kind));
                     }
                 }
@@ -349,7 +383,7 @@ impl Talk {
                 Turn::Ask { text: args[1].as_str().unwrap_or_default().trim().to_string(), answers }
             }
             "Document.complete" => Turn::Done,
-            _ => refused("Write can't do that yet."),
+            _ => refused("Write can’t do that yet."),
         }
     }
 
@@ -373,6 +407,7 @@ impl Talk {
         let into = NoteKind::of_zotero(note).filter(|_| note_here.is_none());
         self.fields.push(Told {
             field: None,
+            host: None,
             place,
             note: note_here,
             into: into.map(Some),
@@ -427,9 +462,15 @@ impl Editor<'_> {
                 }
                 continue;
             };
+            if let Some(host) = t.host {
+                if t.changed {
+                    self.tell_in_box(host, f, Some(&inward(&t.code)), None)?;
+                }
+                continue;
+            }
             let head = f.range.start.para;
             match t.fate {
-                Fate::Gone if t.code.starts_with("BIBL") => {
+                Fate::Gone if t.is_list() => {
                     let to = self.remove_contents(f)?;
                     moved.push(Moved::Gone { para: head, to });
                 }
@@ -451,7 +492,7 @@ impl Editor<'_> {
 
     fn put_new(&mut self, talk: &Talk, t: &Told, moved: &mut Vec<Moved>) -> Result<Pos> {
         let at = talk.at.ok_or_else(|| Error::Edit("there is no place for that field".into()))?;
-        if t.code.starts_with("BIBL") {
+        if t.is_list() {
             self.put_source_list(at, None, &inward(&t.code), moved)?;
             return Ok(Moved::through(moved, at));
         }
@@ -483,9 +524,11 @@ impl Editor<'_> {
         if now.len() != told.len() {
             return Ok(());
         }
-        for ((_, f), t) in now.iter().zip(told).rev() {
+        for (Found { field: f, host, .. }, t) in now.iter().zip(told).rev() {
             let Some(html) = &t.html else { continue };
-            if !t.code.starts_with("BIBL") {
+            if let Some(host) = host {
+                self.tell_in_box(*host, f, None, Some(&from_html(html)))?;
+            } else if !t.is_list() {
                 self.say(f, &from_html(html), moved)?;
             } else if !knows {
                 let entry = |runs: Vec<Run>| Entry { id: String::new(), runs };
@@ -507,9 +550,9 @@ impl Editor<'_> {
             return Ok(());
         }
         let mut wants: HashMap<Pos, Option<NoteKind>> = HashMap::new();
-        for ((_, f), t) in now.into_iter().zip(told) {
+        for (f, t) in now.into_iter().zip(told) {
             if let Some(into) = t.into.filter(|_| t.field.is_some()) {
-                wants.insert(f.range.start, into);
+                wants.insert(f.field.range.start, into);
             }
         }
         // It wants all of them in the same kind of place.

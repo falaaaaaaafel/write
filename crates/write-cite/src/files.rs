@@ -33,8 +33,17 @@ fn text_of(bytes: &[u8]) -> String {
         [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
         _ => match std::str::from_utf8(bytes) {
             Ok(s) => s.trim_start_matches('\u{feff}').to_string(),
-            Err(_) => bytes.iter().map(|b| *b as char).collect(),
+            Err(_) => bytes.iter().map(|b| of_windows(*b)).collect(),
         },
+    }
+}
+
+/// A letter of Windows-1252, which has signs where Latin-1 has none.
+fn of_windows(b: u8) -> char {
+    const SIGNS: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+    match b {
+        0x80..=0x9f => SIGNS.chars().nth(usize::from(b - 0x80)).unwrap_or(b as char),
+        _ => b as char,
     }
 }
 

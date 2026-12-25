@@ -14,7 +14,7 @@ use std::rc::Rc;
 use write_doc::{CiteStyle, Errand, Source};
 use write_session::Session;
 
-/// What a list of sources can be called.
+/// What a bibliography can be called.
 const TITLES: [&str; 4] = ["References", "Bibliography", "Works Cited", "Daftar Pustaka"];
 /// The size of the letters on the little pictures.
 const SMALL: f32 = 7.5;
@@ -63,13 +63,9 @@ pub fn bibliography_items(s: &Session) -> Vec<Item> {
     picks.push(pick("Without a Title", None));
     let mut items = Vec::new();
     if s.takes_contents() {
-        items.extend([
-            Item::Head("A List of All That Is Cited"),
-            Item::Grid(3, (150.0, 112.0), 8.0, picks),
-            Item::Line,
-        ]);
+        items.extend([Item::Head("Insert a Bibliography"), Item::Grid(3, (150.0, 112.0), 8.0, picks), Item::Line]);
     }
-    items.push(Item::act("arrows-clockwise", t.blue, "Update Citations and Lists", Act::UpdateCitations, true));
+    items.push(Item::act("arrows-clockwise", t.blue, "Update Citations and Bibliography", Act::UpdateCitations, true));
     items
 }
 

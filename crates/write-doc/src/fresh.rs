@@ -8,7 +8,7 @@ use crate::{
     format::{Formats, on},
     model::{IdMap, NodeId, OBJECT, Obj, ObjKind, Para, Props},
     refs::{Pages, Refs},
-    store::{Item, items_of},
+    store::Item,
     toc::{Entry, Plan, signs},
     xml::El,
 };
@@ -60,8 +60,13 @@ impl Moved {
         })
     }
 
+    /// What is put in right before something that is selected does not become part of it.
     pub fn selection(all: &[Moved], s: Selection) -> Selection {
-        Selection { anchor: Moved::through(all, s.anchor), head: Moved::through(all, s.head) }
+        let end = |p: Pos, other: Pos| {
+            let first = p.para == other.para && p.at < other.at;
+            if first { Moved::mark(all, p) } else { Moved::through(all, p) }
+        };
+        Selection { anchor: end(s.anchor, s.head), head: end(s.head, s.anchor) }
     }
 }
 
@@ -256,15 +261,10 @@ impl Boxed {
     fn show(&mut self, refs: &Refs, f: &Fresh) {
         let result = f.field.result.start.at..f.field.result.end.at;
         self.change(refs, f.field.range.start, |p| {
-            let seen = p.seen_in(result.clone());
-            let Some(first) = seen.first() else { return p };
-            let props = p.run_at(first.0).map(|r| r.props.clone()).unwrap_or_default();
-            let rest = items_of(&p, 0).into_iter().enumerate().skip(result.start).take(result.len());
-            let rest = rest.filter(|(at, _)| seen.iter().all(|s| s.0 != *at)).map(|i| i.1);
-            let new = f.text.chars().map(|ch| Item { ch, props: props.clone(), obj: None });
-            let (mut items, seen_at) = (rest.collect::<Vec<_>>(), first.0 - result.start);
-            items.splice(seen_at..seen_at, new);
-            p.spliced(result, items)
+            if p.seen_in(result.clone()).is_empty() {
+                return p;
+            }
+            p.with_letters(result, |look| f.text.chars().map(|c| Item::letter(c, look)).collect())
         });
     }
 

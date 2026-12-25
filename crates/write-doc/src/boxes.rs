@@ -41,6 +41,11 @@ impl Obj {
         b.new.iter().enumerate().filter_map(|(n, r)| read(b.src.slice(r), id(n))).collect()
     }
 
+    /// Its XML with something changed in one of the paragraphs in its boxes.
+    pub(crate) fn with_change(&self, nth: usize, f: impl FnOnce(Para) -> Para) -> Option<String> {
+        self.with_boxed(&[(nth, f(self.boxed(0).into_iter().nth(nth)?))])
+    }
+
     /// Its XML with other paragraphs in its boxes, by their places among those of [`Self::boxed`].
     pub(crate) fn with_boxed(&self, paras: &[(usize, Para)]) -> Option<String> {
         let b = self.boxes()?;
@@ -94,6 +99,22 @@ impl Para {
             }
         }
         self
+    }
+
+    /// The same paragraph with other letters in a part of it, where all that is no letter stays. They stand where the
+    /// first one was, and get the properties of that.
+    pub(crate) fn with_letters(self, range: Range<usize>, new: impl FnOnce(&Props) -> Vec<Item>) -> Para {
+        let seen: Vec<usize> = self.seen_in(range.clone()).iter().map(|s| s.0).collect();
+        let first = seen.first().copied();
+        let at = first.or(range.start.checked_sub(1)).and_then(|at| self.run_at(at));
+        let new = new(&at.map(|r| r.props.clone()).unwrap_or_default());
+        let mut items = items_of(&self, 0);
+        for at in seen.iter().rev() {
+            items.remove(*at);
+        }
+        let at = first.unwrap_or(range.start);
+        items.splice(at..at, new);
+        self.with(items)
     }
 
     /// The same paragraph with other items in a part of it.

@@ -337,19 +337,20 @@ impl Render for CiteForm {
             cx.emit(Confirmed);
         }));
         let own = self.had.as_ref().filter(|c| c.own).map(|_| {
+            let says =
+                "Somebody wrote the text of this citation by hand. Change writes it as the style wants it again.";
             div()
                 .id("own")
                 .role(Role::Note)
+                .aria_label(says)
                 .px(px(14.0))
                 .text_size(px(12.0))
                 .line_height(px(16.0))
                 .text_color(t.quiet)
-                .child(
-                    "Somebody wrote the text of this citation by hand. Change writes it as the style wants it again.",
-                )
+                .child(says)
         });
         let lines = vec![
-            line("Place in it", place).into_any_element(),
+            line("Place in the source", place).into_any_element(),
             line("Before", text_box(before, w, cx).w(px(320.0))).into_any_element(),
             line("After", text_box(after, w, cx).w(px(320.0))).into_any_element(),
             without.into_any_element(),

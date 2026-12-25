@@ -44,6 +44,12 @@ impl Snapshot {
     pub(crate) fn sheets(&self) -> Sheets {
         [&self.styles, &self.numbering, &self.settings, &self.properties, &self.sources].map(Arc::clone)
     }
+    /// The same document with other stories and sheets.
+    pub(crate) fn with(&self, stories: Vec<Arc<Story>>, sheets: Sheets) -> Snapshot {
+        let [styles, numbering, settings, properties, sources] = sheets;
+        let (theme, rels) = (self.theme.clone(), self.rels.clone());
+        Snapshot { stories, styles, numbering, settings, properties, sources, theme, rels }
+    }
     /// Whether both say the same. Cheap, because what did not change is the same allocation.
     pub fn same(&self, other: &Snapshot) -> bool {
         self.sheets() == other.sheets() && self.stories.iter().zip(&other.stories).all(|(a, b)| a.same(b))
@@ -141,8 +147,9 @@ pub struct Document {
     pub(crate) package: Package,
     pub(crate) store: LoroDoc,
     pub(crate) history: crate::edit::History,
-    /// The document as it was when its citations were up to date last.
-    pub(crate) settled: Arc<Snapshot>,
+    /// The document as it was when its citations were up to date last. `None` after steps were taken back or done again:
+    /// then the history tells.
+    pub(crate) settled: Option<Arc<Snapshot>>,
     /// The style that they were written in last.
     pub(crate) citer: Option<Arc<crate::citing::Citer>>,
     stories: Vec<StoryStore>,
@@ -272,7 +279,7 @@ impl Document {
             package,
             stories,
             sheets,
-            settled: empty.clone(),
+            settled: None,
             citer: None,
             snapshot: empty,
             paras: IdMap::default(),
@@ -284,7 +291,7 @@ impl Document {
         doc.read_all()?;
         // Remember what every node looked like, to recognise later which ones changed.
         let first = doc.snapshot.clone();
-        doc.settled = first.clone();
+        doc.settled = Some(first.clone());
         for (s, snap) in doc.stories.iter_mut().zip(&first.stories) {
             let file = Arc::get_mut(&mut s.file).expect("nobody else has it yet");
             for b in &snap.blocks {
