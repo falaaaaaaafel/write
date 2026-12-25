@@ -7767,7 +7767,9 @@ dependencies = [
  "proptest",
  "quick-xml 0.43.0",
  "rustc-hash 2.1.5",
+ "serde_json",
  "thiserror 2.0.24",
+ "write-cite",
  "zip",
 ]
 

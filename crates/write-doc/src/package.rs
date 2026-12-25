@@ -142,6 +142,11 @@ impl Package {
         self.rels(part).into_iter().find(|r| r.kind == kind)
     }
 
+    /// Whether it is of the strict kind, which has names of its own for many things.
+    pub(crate) fn is_strict(&self) -> bool {
+        self.get(&rels_name("")).is_some_and(|b| b.windows(STRICT_BASE.len()).any(|w| w == STRICT_BASE.as_bytes()))
+    }
+
     /// Adds a link and returns its new id. The rest of the relationship part stays as it was.
     /// A link that is there already is used again.
     pub fn add_rel(&mut self, part: &str, kind: &str, target: &str, external: bool) -> Result<String> {

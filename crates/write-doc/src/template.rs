@@ -91,7 +91,9 @@ fn for_tables() -> String {
     let title = "<w:style w:type=\"paragraph\" w:styleId=\"TOCHeading\"><w:name w:val=\"TOC Heading\"/><w:basedOn w:val=\"Heading1\"/>\
                  <w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:unhideWhenUsed/><w:qFormat/>\
                  <w:pPr><w:outlineLvl w:val=\"9\"/></w:pPr></w:style>";
-    (1..=9).map(level).collect::<String>() + &style("TableofFigures", "table of figures", "", 99, 0) + title
+    let lists =
+        style("TableofFigures", "table of figures", "", 99, 0) + &style("Bibliography", "Bibliography", "", 37, 0);
+    (1..=9).map(level).collect::<String>() + &lists + title
 }
 
 /// The styles for footnotes and endnotes, and for the marks that lead to them.

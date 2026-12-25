@@ -1,6 +1,7 @@
 //! An open document: reading it, keeping the model current, undo, and saving.
 use crate::{
     Error, NoteKind, Result,
+    home::{self, PROPERTIES, SOURCES},
     model::*,
     order,
     package::{Package, Rel, part_bytes},
@@ -27,6 +28,10 @@ pub struct Snapshot {
     pub styles: Arc<Sheet>,
     pub numbering: Arc<Sheet>,
     pub settings: Arc<Sheet>,
+    /// What programs and the user keep about the document, by name.
+    pub properties: Arc<Sheet>,
+    /// The sources that Write keeps with the document.
+    pub sources: Arc<Sheet>,
     pub theme: Arc<Theme>,
     /// Links from the body to headers, images and web addresses.
     pub rels: Arc<HashMap<String, Vec<Rel>>>,
@@ -36,8 +41,8 @@ impl Snapshot {
     pub fn body(&self) -> &Arc<Story> {
         &self.stories[0]
     }
-    pub(crate) fn sheets(&self) -> [Arc<Sheet>; 3] {
-        [self.styles.clone(), self.numbering.clone(), self.settings.clone()]
+    pub(crate) fn sheets(&self) -> Sheets {
+        [&self.styles, &self.numbering, &self.settings, &self.properties, &self.sources].map(Arc::clone)
     }
     /// Whether both say the same. Cheap, because what did not change is the same allocation.
     pub fn same(&self, other: &Snapshot) -> bool {
@@ -136,6 +141,10 @@ pub struct Document {
     pub(crate) package: Package,
     pub(crate) store: LoroDoc,
     pub(crate) history: crate::edit::History,
+    /// The document as it was when its citations were up to date last.
+    pub(crate) settled: Arc<Snapshot>,
+    /// The style that they were written in last.
+    pub(crate) citer: Option<Arc<crate::citing::Citer>>,
     stories: Vec<StoryStore>,
     sheets: Vec<SheetStore>,
     snapshot: Arc<Snapshot>,
@@ -148,8 +157,10 @@ pub struct Document {
     _subscription: Subscription,
 }
 
-/// The parts edited as lists of definitions, by relationship kind.
-const SHEETS: [&str; 3] = ["styles", "numbering", "settings"];
+/// The parts edited as lists of definitions.
+const SHEETS: [&str; 5] = ["styles", "numbering", "settings", PROPERTIES, SOURCES];
+
+pub(crate) type Sheets = [Arc<Sheet>; SHEETS.len()];
 
 /// The lines above notes that Word puts into every file: their kinds and numbers.
 const LINES: [(&str, i64); 2] = [("separator", -1), ("continuationSeparator", 0)];
@@ -201,9 +212,10 @@ impl Document {
         }
         let mut sheets = Vec::new();
         for kind in SHEETS {
-            let part = links.iter().find(|r| r.kind == kind).map(|r| r.target.clone());
-            let sheet = read_sheet(&package, &store, kind, part)?;
-            if !sheet.file.readable && package.get(&sheet.file.frame.part).is_some() {
+            let sheet = read_sheet(&package, &store, kind, &links)?;
+            // The last two say nothing about how the document looks.
+            let told = ![PROPERTIES, SOURCES].contains(&kind);
+            if told && !sheet.file.readable && package.get(&sheet.file.frame.part).is_some() {
                 unread.push(kind);
             }
             sheets.push(sheet);
@@ -243,14 +255,16 @@ impl Document {
                 }
             }
         }));
-        let empty = Snapshot {
+        let empty = Arc::new(Snapshot {
             stories: vec![],
             styles: Arc::default(),
             numbering: Arc::default(),
             settings: Arc::default(),
+            properties: Arc::default(),
+            sources: Arc::default(),
             theme: Arc::new(Theme::read(&package, &main)),
             rels: Arc::default(),
-        };
+        });
         let mut doc = Document {
             store,
             history: Default::default(),
@@ -258,7 +272,9 @@ impl Document {
             package,
             stories,
             sheets,
-            snapshot: Arc::new(empty),
+            settled: empty.clone(),
+            citer: None,
+            snapshot: empty,
             paras: IdMap::default(),
             ids,
             changes,
@@ -268,6 +284,7 @@ impl Document {
         doc.read_all()?;
         // Remember what every node looked like, to recognise later which ones changed.
         let first = doc.snapshot.clone();
+        doc.settled = first.clone();
         for (s, snap) in doc.stories.iter_mut().zip(&first.stories) {
             let file = Arc::get_mut(&mut s.file).expect("nobody else has it yet");
             for b in &snap.blocks {
@@ -424,6 +441,8 @@ impl Document {
             styles: sheet(0, &old.styles),
             numbering: sheet(1, &old.numbering),
             settings: sheet(2, &old.settings),
+            properties: sheet(3, &old.properties),
+            sources: sheet(4, &old.sources),
             theme: old.theme.clone(),
             rels: self.rels.clone(),
         });
@@ -615,7 +634,7 @@ impl Document {
     }
 
     /// Changes the document until it reads as `want`.
-    pub(crate) fn restore(&mut self, want: &[Arc<Story>], sheets: &[Arc<Sheet>; 3]) -> Result<()> {
+    pub(crate) fn restore(&mut self, want: &[Arc<Story>], sheets: &Sheets) -> Result<()> {
         let now = self.snapshot.clone();
         for (i, (now, want)) in now.stories.iter().zip(want).enumerate() {
             if !Arc::ptr_eq(now, want) {
@@ -639,6 +658,14 @@ impl Document {
     pub(crate) fn entry(&self, sheet: &str, key: &str) -> Option<String> {
         let map = &self.sheets[SHEETS.iter().position(|s| *s == sheet).expect("sheet names are fixed")].map;
         Some(map.get(key)?.into_value().ok()?.into_string().ok()?.to_string())
+    }
+
+    /// All definitions of a sheet as they are right now, in no order.
+    pub(crate) fn entries(&self, sheet: &str) -> Vec<String> {
+        let map = &self.sheets[SHEETS.iter().position(|s| *s == sheet).expect("sheet names are fixed")].map;
+        let mut out = Vec::new();
+        map.for_each(|_, v| out.extend(v.into_value().ok().and_then(|v| v.into_string().ok()).map(|s| s.to_string())));
+        out
     }
 
     /// Replaces, adds or (with `None`) removes one definition, such as a style.
@@ -708,9 +735,7 @@ impl Draft {
                 continue;
             }
             if package.get(&s.frame.part).is_none() {
-                let content_type = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
-                package.add_named(&s.frame.part, &content_type, Vec::new())?;
-                package.add_rel(&self.snapshot.stories[0].part, kind, &s.frame.part, false)?;
+                home::add(&mut package, kind, &self.snapshot.stories[0].part, &s.frame.part)?;
             }
             let body: String = now.entries.iter().map(|(_, x)| &**x).collect();
             package.set(&s.frame.part, s.frame.around(&body));
@@ -812,28 +837,22 @@ fn entry_key(e: &El) -> String {
         "w:style" => e.attr("w:styleId"),
         "w:abstractNum" => e.attr("w:abstractNumId"),
         "w:num" => e.attr("w:numId"),
+        _ if e.local() == "property" => e.attr("name"),
+        "source" | "style" => e.attr("key"),
         _ => None,
     };
-    let kind = key_of(&e.name);
+    let kind = if e.local() == "property" { "property".into() } else { key_of(&e.name) };
     id.map_or_else(|| kind.clone(), |id| format!("{kind}:{id}"))
 }
 
-fn read_sheet(package: &Package, store: &LoroDoc, kind: &str, part: Option<String>) -> Result<SheetStore> {
+fn read_sheet(package: &Package, store: &LoroDoc, kind: &str, links: &[Rel]) -> Result<SheetStore> {
     let map = store.get_map(format!("sheet:{kind}"));
-    let main = package.main_part()?;
-    let folder = main.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
-    let part = part.unwrap_or_else(|| format!("{folder}{kind}.xml"));
+    let part = home::part(package, kind, links)?;
     // Without the part, or with a damaged one, start from an empty list. Nothing is written unless
     // a definition is added.
     let found = package.get(&part).and_then(|b| parse_part(b).ok());
     let readable = found.is_some();
-    let parsed = found.map_or_else(
-        || {
-            let ns = crate::xml::namespace("w").expect("w is one of our prefixes");
-            parse_part(&part_bytes(&El::new(&format!("w:{kind}")).with("xmlns:w", ns)))
-        },
-        Ok,
-    )?;
+    let parsed = found.map_or_else(|| parse_part(&part_bytes(&home::root(kind, package.is_strict()))), Ok)?;
     let mut origin: Vec<(String, Arc<str>)> = Vec::new();
     // Definitions that have the same key get others with a plus at the end.
     let (mut taken, mut doubles) = (HashSet::new(), HashMap::<String, usize>::new());

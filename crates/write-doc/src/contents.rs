@@ -2,16 +2,15 @@
 //! date are written anew.
 use crate::{
     Editor, Error, Pos, Result, Snapshot, StyleDraft,
-    boxes::read_para,
-    field::{Bookmark, Field, Mark},
+    field::{Bookmark, Field, mark},
     format::{Formats, Tab, TabAlign, leader_name, tab},
     fresh::{Boxed, Moved},
     marks::{Free, marks_of},
-    model::{Block, IdMap, NodeId, ObjKind, Para, Props},
+    model::{Block, IdMap, NodeId, Para, Props},
     numbering::Suffix,
     order, page,
     refs::Refs,
-    store::items_of,
+    rows::{Rows, around, holds_section, rising},
     toc::{Entry, HYPHEN, Plan},
     xml::{El, Node},
 };
@@ -49,24 +48,6 @@ struct Line {
 
 fn squeeze(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ").replace(HYPHEN, "-")
-}
-
-/// The blocks around both paragraphs, if these stand side by side.
-fn around(blocks: &[Block], a: NodeId, b: NodeId) -> Option<&[Block]> {
-    let at = |id: NodeId| blocks.iter().position(|k| k.id() == id);
-    if let (Some(from), Some(to)) = (at(a), at(b)) {
-        return blocks.get(from..=to);
-    }
-    match blocks.iter().find(|k| k.holds(a))? {
-        Block::Group(g) => around(&g.kids, a, b),
-        _ => None,
-    }
-}
-
-/// Whether a section ends between the first and the last of some blocks. Its setup must not go with a line.
-fn holds_section(blocks: &[Block]) -> bool {
-    let inner = blocks.get(1..blocks.len().saturating_sub(1)).unwrap_or_default();
-    inner.iter().any(|b| b.find_para(&mut |p| p.props.has("sectPr").then_some(())).is_some())
 }
 
 impl Snapshot {
@@ -180,20 +161,8 @@ fn keep(lines: &[Line], entries: &[Entry], head: NodeId, plan: &Plan) -> Vec<Opt
             pairs.push((j, all.remove(at)));
         }
     }
-    // The longest row of them in which the lines go up.
-    let (mut ends, mut before): (Vec<usize>, Vec<Option<usize>>) = (Vec::new(), vec![None; pairs.len()]);
-    for (n, (_, line)) in pairs.iter().enumerate() {
-        let at = ends.partition_point(|e| pairs[*e].1 < *line);
-        before[n] = at.checked_sub(1).map(|a| ends[a]);
-        match ends.get_mut(at) {
-            Some(e) => *e = n,
-            None => ends.push(n),
-        }
-    }
-    let mut next = ends.last().copied();
-    while let Some(n) = next {
+    for n in rising(&pairs) {
         out[pairs[n].0] = Some(pairs[n].1);
-        next = before[n];
     }
     out
 }
@@ -260,10 +229,6 @@ fn run(props: Vec<El>, content: El) -> El {
 
 fn text(t: &str) -> El {
     El::new("w:t").with("xml:space", "preserve").text_child(t)
-}
-
-fn mark(kind: &str) -> El {
-    El::new("w:fldChar").with("w:fldCharType", kind)
 }
 
 impl Look<'_> {
@@ -377,120 +342,20 @@ impl Editor<'_> {
         pages: &[String],
         out: &mut Vec<Moved>,
     ) -> Result<()> {
-        let (begin, mut end) = self.unfold(&t.field, out)?;
-        let head = begin.para;
+        let old: Vec<NodeId> = t.lines.iter().map(|l| l.para).collect();
         if t.entries.is_empty() {
-            return self.write_nothing(t, begin, end, out);
+            let bold: Props =
+                ["b", "bCs", "noProof"].map(|k| (k.to_string(), format!("<w:{k}/>"))).into_iter().collect();
+            return self.write_no_rows(&t.field, &old, &nothing(t.plan.of_figures), &bold, out);
         }
-        // What comes after the table is no part of the last line.
-        let last = t.lines.last().is_some_and(|l| l.para == end.para);
-        let stays = end.para != head && last && t.kept.last() == Some(&Some(t.lines.len() - 1));
-        if end.para == head || last && !stays {
-            let new = self.split(end)?;
-            out.push(Moved::Rest { from: end, to: new });
-            end = new;
-            // A paragraph with nothing but the mark does not look like a line.
-            let rest = self.para(end.para)?;
-            let style = formats.info(&formats.style_of(&rest.props)).map(|s| s.name.to_lowercase());
-            let of_table = style.is_some_and(|s| s.starts_with("toc ") || s == "table of figures");
-            if (of_table || t.lines.is_empty()) && rest.plain().trim().is_empty() {
-                let section = rest.props.get("sectPr").map(|s| ("sectPr".to_string(), s.to_string()));
-                self.set_props(end.para, &section.into_iter().collect())?;
-            }
-        }
-        let look = self.look(formats, t, head)?;
-        let lines: Vec<String> =
-            t.entries.iter().zip(names.iter().zip(pages)).map(|(e, (name, page))| look.line(e, name, page)).collect();
-        let gone: Vec<NodeId> = t.loses().filter(|p| *p != head).collect();
-        for para in &gone {
-            self.remove(*para)?;
-        }
-        // The first line is where the field begins, except when that has a paragraph for itself.
-        let slot = t.lines.first().is_none_or(|l| l.para == head);
-        if slot && t.kept[0].is_none() {
-            let new = read_para(&lines[0]).ok_or_else(|| Error::Edit("a line of the table is not valid".into()))?;
-            let old = self.para(head)?;
-            self.delete_in(head, begin.at..usize::MAX)?;
-            let left = self.para(head)?.len();
-            self.insert_items(begin, &items_of(&new, 0))?;
-            self.set_props(head, &new.props.with("sectPr", old.props.get("sectPr")))?;
-            out.push(Moved::Text { at: begin, old: old.len() - left, new: new.len() });
-        }
-        let (mut before, mut waiting) = (head, String::new());
-        let mut now = if slot { vec![head] } else { Vec::new() };
-        for (n, line) in lines.iter().enumerate().skip(usize::from(slot)) {
-            match t.kept[n] {
-                Some(k) => {
-                    if !waiting.is_empty() {
-                        now.extend(self.insert_xml(before, true, &std::mem::take(&mut waiting))?);
-                    }
-                    before = t.lines[k].para;
-                    now.push(before);
-                }
-                None => waiting += line,
-            }
-        }
-        if !waiting.is_empty() {
-            now.extend(self.insert_xml(before, true, &waiting)?);
-        }
-        // What was in a line that went is now best looked for in the one that is in its place.
-        let gone: HashSet<NodeId> = gone.into_iter().collect();
-        for (n, l) in t.lines.iter().enumerate().filter(|(_, l)| gone.contains(&l.para)) {
-            let to = now.get(n).or(now.last()).map_or(begin, |para| Pos { para: *para, at: 0 });
-            out.push(Moved::Gone { para: l.para, to });
-        }
-        debug_assert!(self.para(end.para).is_ok());
-        Ok(())
-    }
-
-    fn write_nothing(&mut self, t: &Table, begin: Pos, end: Pos, out: &mut Vec<Moved>) -> Result<()> {
-        for para in t.lines.iter().map(|l| l.para).filter(|p| *p != begin.para && *p != end.para) {
-            self.remove(para)?;
-            out.push(Moved::Gone { para, to: begin });
-        }
-        if end.para != begin.para {
-            self.delete_in(end.para, 0..end.at)?;
-            out.push(Moved::Text { at: Pos { at: 0, ..end }, old: end.at, new: 0 });
-        }
-        let to = if end.para == begin.para { end.at } else { self.para(begin.para)?.len() };
-        self.delete_in(begin.para, begin.at..to)?;
-        let bold: Props = ["b", "bCs", "noProof"].map(|k| (k.to_string(), format!("<w:{k}/>"))).into_iter().collect();
-        let new = self.insert_text(begin, &nothing(t.plan.of_figures), Some(&bold))?;
-        out.push(Moved::Text { at: begin, old: to - begin.at, new: new.at - begin.at });
-        Ok(())
-    }
-
-    /// Gives a field its marks each on their own, since what it shows can have several paragraphs then. Returns where
-    /// that begins and ends.
-    fn unfold(&mut self, f: &Field<Pos>, out: &mut Vec<Moved>) -> Result<(Pos, Pos)> {
-        let at = Moved::mark(out, f.range.start);
-        let close = Moved::mark(out, f.result.end);
-        let obj = self.para(at.para)?.run_at(at.at).and_then(|r| r.obj.clone());
-        let Some(obj) = obj.filter(|o| matches!(o.mark(), Some(Mark::Simple { .. }))) else {
-            let result = Moved::through(out, f.result.start)..close;
-            let here = Field { range: at..Moved::through(out, f.range.end), result, ..f.clone() };
-            let begin = self.room(&here, out)?;
-            // It can have got the mark before its result just now.
-            let end = if close.para == begin.para { Pos { at: close.at.max(begin.at), ..begin } } else { close };
-            return Ok((begin, end));
+        let look = self.look(formats, t, t.field.range.start.para)?;
+        let entry = |(e, (name, page)): (&Entry, (&String, &String))| look.line(e, name, page);
+        let new = t.entries.iter().zip(names.iter().zip(pages)).map(entry).collect();
+        let is_row = |p: &Para| {
+            let style = formats.info(&formats.style_of(&p.props)).map(|s| s.name.to_lowercase());
+            style.is_some_and(|s| s.starts_with("toc ") || s == "table of figures")
         };
-        let sign = |kind: &str| mark(kind).to_string();
-        let code = El::new("w:instrText").with("xml:space", "preserve").text_child(&f.code).to_string();
-        let empty = obj.kind != ObjKind::Open;
-        if !empty {
-            self.take_object(close)?;
-            self.insert_object(close, ObjKind::InRun, &sign("end"))?;
-        }
-        self.take_object(at)?;
-        let mut begin = at;
-        for xml in [sign("begin"), code, sign("separate")] {
-            begin = self.insert_object(begin, ObjKind::InRun, &xml)?;
-        }
-        if empty {
-            self.insert_object(begin, ObjKind::InRun, &sign("end"))?;
-        }
-        out.push(Moved::Text { at, old: 1, new: 3 + usize::from(empty) });
-        Ok((begin, if empty { begin } else { Pos { at: close.at + 2, ..close } }))
+        self.write_rows(&t.field, &Rows { old, new, kept: &t.kept }, &is_row, out)
     }
 
     /// The styles and measures of a table, which the document gets when it does not have them yet.

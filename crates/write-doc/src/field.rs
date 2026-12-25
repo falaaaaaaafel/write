@@ -116,9 +116,13 @@ impl Story {
     }
 }
 
+/// A mark of a field, such as that of its `end`.
+pub(crate) fn mark(kind: &str) -> El {
+    El::new("w:fldChar").with("w:fldCharType", kind)
+}
+
 /// A field as Word writes it. `look` is that of its marks, and `shown` that of its result.
 pub(crate) fn field_items(code: &str, result: &str, look: &Props, shown: &Props) -> Vec<Item> {
-    let mark = |kind: &str| El::new("w:fldChar").with("w:fldCharType", kind);
     let text = El::new("w:instrText").with("xml:space", "preserve").text_child(&format!(" {code} "));
     let part = |e: El| Item::object(ObjKind::InRun, &e.to_string(), look);
     let mut out = vec![part(mark("begin")), part(text), part(mark("separate"))];

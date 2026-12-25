@@ -1,0 +1,458 @@
+//! Writes citations and lists of sources as the style of the document says.
+use crate::{
+    Document, Editor, Error, NoteRef, Pos, Result, Snapshot, StyleDraft,
+    cites::{CiteStyle, Cited, InText, json_in},
+    field::Field,
+    format::Formats,
+    fresh::Moved,
+    model::{Block, NodeId, Para, Props},
+    rows::{Rows, around, holds_section, rising},
+    sources::Source,
+    store::{Item, write_para},
+    xml::El,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    sync::Arc,
+};
+use write_cite::{Display, Entry, Locale, Looks, Run, Shape, Shelf, Style, Works, from_rtf, to_rtf};
+
+/// The name of the style for the entries of a list.
+const LIST_STYLE: &str = "Bibliography";
+const LIST: &str = "ADDIN ZOTERO_BIBL";
+/// What a list says that has no entries.
+const NOTHING: &str = "There are no sources in this document.";
+
+/// A style with the words of a language.
+pub(crate) struct Citer {
+    of: CiteStyle,
+    style: Style,
+    locale: Locale,
+}
+
+/// A list of sources in the text.
+struct Listed {
+    field: Field<Pos>,
+    /// Sources by their addresses: those that it has although nothing cites them, those that it leaves out, and those
+    /// whose entries the writer wrote.
+    uncited: Vec<Vec<String>>,
+    omitted: Vec<Vec<String>>,
+    custom: Vec<(Vec<String>, String)>,
+}
+
+/// What a style makes of the citations of a document.
+struct Shown {
+    texts: Vec<Vec<Run>>,
+    lists: Vec<Vec<Entry>>,
+    shape: Shape,
+}
+
+/// What the text of a citation depends on.
+#[derive(PartialEq)]
+enum Sign {
+    Cite(String),
+    Note(NoteRef),
+}
+
+fn signs(blocks: &[Block]) -> Vec<Sign> {
+    let mut out = Vec::new();
+    let mut read = |p: &Arc<Para>| {
+        let mut here: Vec<(usize, Sign)> = NoteRef::all_in(p).map(|(at, note, _)| (at, Sign::Note(note))).collect();
+        if p.has_fields() {
+            // A list begins in one paragraph and ends in another.
+            let ours = |f: &Field| f.code.contains("ZOTERO_");
+            here.extend(p.fields_begun().into_iter().filter(ours).map(|f| (f.range.start, Sign::Cite(f.code))));
+            here.sort_by_key(|s| s.0);
+        }
+        out.extend(here.into_iter().map(|s| s.1));
+    };
+    blocks.iter().for_each(|b| b.each_para(&mut read));
+    out
+}
+
+/// Whether a change has nothing to do with citations.
+fn is_apart(was: &Snapshot, now: &Snapshot) -> bool {
+    let none = Vec::new();
+    Arc::ptr_eq(&was.properties, &now.properties)
+        && now.stories.iter().enumerate().all(|(n, new)| {
+            let (old, new) = (was.stories.get(n).map_or(&none, |s| &s.blocks), &new.blocks);
+            let head = old.iter().zip(new).take_while(|(a, b)| a.same(b)).count();
+            let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a.same(b)).count();
+            signs(&old[head..old.len() - tail]) == signs(&new[head..new.len() - tail])
+        })
+}
+
+fn addresses(v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(all) => all.iter().filter_map(|u| u.as_str().map(str::to_string)).collect(),
+        Value::String(one) => vec![one.clone()],
+        _ => Vec::new(),
+    }
+}
+
+impl Snapshot {
+    fn source_lists(&self) -> Vec<Listed> {
+        let read = |field: Field<Pos>| {
+            let code = json_in(&field.code, &[LIST])?;
+            let all = |name: &str| code[name].as_array().into_iter().flatten().cloned().collect::<Vec<_>>();
+            let custom = |v: &Value| Some((addresses(&v[0]), v[1].as_str()?.to_string()));
+            Some(Listed {
+                field,
+                uncited: all("uncited").iter().map(addresses).collect(),
+                omitted: all("omitted").iter().map(addresses).collect(),
+                custom: all("custom").iter().filter_map(custom).collect(),
+            })
+        };
+        self.body().fields().into_iter().filter_map(read).collect()
+    }
+}
+
+impl Citer {
+    fn work_out(&self, snap: &Snapshot, cited: &Cited, lists: &[Listed]) -> Shown {
+        let kept = snap.kept_sources();
+        let key = |addresses: &Vec<String>| {
+            let kept = || kept.iter().find(|s| addresses.contains(&s.key)).map(|s| s.key.clone());
+            cited.key_of(addresses).or_else(kept)
+        };
+        let item = |s: &Source| {
+            let mut item = write_cite::Item::read(&Value::Object(s.data.clone()))?;
+            item.set_id(&s.key);
+            Some(item)
+        };
+        // What a citation says about a source goes before what is kept about it.
+        let items: Vec<_> = kept.iter().chain(&cited.sources).filter_map(item).collect();
+        let works = Works::new(&self.style, &self.locale, &items);
+        let citations: Vec<_> = cited.all.iter().map(|c| c.citation.clone()).collect();
+        let others: Vec<String> = lists.iter().flat_map(|l| &l.uncited).filter_map(key).collect();
+        let all = works.list(&citations, &others);
+        let entries = |l: &Listed| {
+            let without: Vec<String> = l.omitted.iter().filter_map(key).collect();
+            let mut out = all.entries(&without);
+            for (addresses, text) in &l.custom {
+                let key = key(addresses);
+                out.iter_mut().filter(|e| Some(&e.id) == key.as_ref()).for_each(|e| e.runs = from_rtf(text));
+            }
+            out
+        };
+        Shown {
+            texts: (0..citations.len()).map(|n| all.citation(n)).collect(),
+            lists: lists.iter().map(entries).collect(),
+            shape: all.shape(),
+        }
+    }
+}
+
+/// The properties that make letters look as a style wants, and the names under which they are kept.
+const LOOKS: [&str; 7] = ["b", "bCs", "i", "iCs", "smallCaps", "u", "vertAlign"];
+
+/// How letters look that a style wants to look like this, where the rest of the text looks like `base`.
+fn dressed(base: &Props, l: Looks) -> Props {
+    let mut out = base.clone();
+    let mut put = |on: bool, keys: &[&str], value: &str| {
+        for k in keys.iter().filter(|_| on) {
+            out = out.with(k, Some(&format!("<w:{k}{value}/>")));
+        }
+    };
+    put(l.bold, &["b", "bCs"], "");
+    put(l.italic, &["i", "iCs"], "");
+    put(l.small_caps, &["smallCaps"], "");
+    put(l.underline, &["u"], " w:val=\"single\"");
+    put(l.raised, &["vertAlign"], " w:val=\"superscript\"");
+    put(l.lowered, &["vertAlign"], " w:val=\"subscript\"");
+    out
+}
+
+/// Whether two letters look the same in all that a style can ask for.
+fn look_alike(a: &Props, b: &Props) -> bool {
+    LOOKS.iter().all(|k| a.get(k) == b.get(k))
+}
+
+/// The letters of a text with their looks.
+fn letters(runs: &[Run], base: &Props) -> Vec<Item> {
+    let dressed = runs.iter().map(|r| (r, dressed(base, r.looks)));
+    dressed.flat_map(|(r, props)| r.text.chars().map(move |c| Item::letter(c, &props))).collect()
+}
+
+/// An entry of a list as one text. Its first part stands before a tab if the others stand in line after it.
+fn joined(entry: &Entry, aligned: bool) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    let mut before: Option<Display> = None;
+    for r in &entry.runs {
+        let sign = match (before, r.display) {
+            (a, b) if a == b => "",
+            (Some(Display::LeftMargin), _) if aligned => "\t",
+            (None, Some(Display::LeftMargin | Display::RightInline)) => "",
+            (Some(Display::LeftMargin | Display::RightInline), None) => "",
+            _ => "\n",
+        };
+        if !sign.is_empty() && !out.is_empty() {
+            out.push(Run { text: sign.into(), looks: Looks::default(), display: None });
+        }
+        before = r.display;
+        out.push(Run { display: None, ..r.clone() });
+    }
+    out
+}
+
+impl Document {
+    /// The style that citations are written in, if there is one that is known.
+    pub(crate) fn citer(&mut self) -> Option<Arc<Citer>> {
+        let of = self.snapshot().cite_style()?;
+        if let Some(known) = self.citer.as_ref().filter(|c| c.of == of) {
+            return Some(known.clone());
+        }
+        let shelf = Shelf::get();
+        let style = shelf.style(&of.id)?;
+        let locale = shelf.locale(&style, &of.language);
+        self.citer = Some(Arc::new(Citer { of, style, locale }));
+        self.citer.clone()
+    }
+}
+
+impl Editor<'_> {
+    /// Writes all citations and lists of sources anew, also those that a change has nothing to do with. Only what the
+    /// writer changed by hand stays.
+    pub fn renew_citations(&mut self) -> Result<Vec<Moved>> {
+        self.freshen_cites(None)
+    }
+
+    /// Brings citations and lists of sources up to date. `was` is the document as it was when they were that last:
+    /// what a change since then has nothing to do with stays as it is. Without it all are written anew.
+    pub(crate) fn freshen_cites(&mut self, was: Option<&Snapshot>) -> Result<Vec<Moved>> {
+        let (snap, mut out) = (self.snapshot().clone(), Vec::new());
+        if was.is_some_and(|was| is_apart(was, &snap)) {
+            return Ok(out);
+        }
+        let Some(citer) = self.citer() else { return Ok(out) };
+        let work_out = |snap: &Snapshot| {
+            let (cited, lists) = (snap.cited(), snap.source_lists());
+            let shown = citer.work_out(snap, &cited, &lists);
+            (cited, lists, shown)
+        };
+        let (cited, lists, shown) = work_out(&snap);
+        let before = was.map(work_out);
+        // What each citation said before, by its code. The same one can be there more than once.
+        let mut said: HashMap<&str, VecDeque<&Vec<Run>>> = HashMap::new();
+        if let Some((cited, _, shown)) = &before {
+            for (c, text) in cited.all.iter().zip(&shown.texts) {
+                said.entry(&c.field.code).or_default().push_back(text);
+            }
+        }
+        let mut stale = Vec::new();
+        for (c, text) in cited.all.iter().zip(&shown.texts) {
+            let was = said.get_mut(c.field.code.as_str()).and_then(VecDeque::pop_front);
+            let known = c.citation.cites.iter().all(|cite| cited.has_data(&cite.id));
+            if was != Some(text) && !c.own && known && !c.citation.cites.is_empty() {
+                stale.push((c, text));
+            }
+        }
+        // From the end on, so that the places of those before stay the same.
+        for (c, text) in stale.into_iter().rev() {
+            self.write_citation(c, text, &mut out)?;
+        }
+        let same = before.as_ref().filter(|b| b.1.len() == lists.len());
+        for (n, (list, entries)) in lists.iter().zip(&shown.lists).enumerate().rev() {
+            let before = same.map(|b| &b.2.lists[n]);
+            self.write_list(&snap, list, entries, before, shown.shape, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// Lets a citation show a text, and keeps in it that this is what its style wants.
+    fn write_citation(&mut self, c: &InText, text: &[Run], out: &mut Vec<Moved>) -> Result<()> {
+        let (field, para) = (&c.field, c.field.range.start.para);
+        let p = self.para(para)?;
+        if p.struck(field.range.start.at) {
+            return Ok(());
+        }
+        let mark = p.run_at(field.range.start.at).map(|r| r.props.clone()).unwrap_or_default();
+        let range = field.result.start.at..field.result.end.at;
+        let first = p.seen_in(range).first().and_then(|s| p.run_at(s.0)).map(|r| r.props.clone());
+        // It looks like the text around it, and what its style wants comes on top of that.
+        let base = first.map(|first| LOOKS.iter().fold(first, |b, k| b.with(k, mark.get(k)))).unwrap_or(mark);
+        let base = base.with("vertAlign", None);
+        let from = self.room(field, out)?;
+        let len = field.result.end.at - field.result.start.at;
+        self.swap(from, len, &letters(text, &base), out)?;
+        let mut code = c.code.clone();
+        if !code["properties"].is_object() {
+            code["properties"] = json!({});
+        }
+        let plain: String = text.iter().map(|r| r.text.as_str()).collect();
+        code["properties"]["formattedCitation"] = json!(to_rtf(text));
+        code["properties"]["plainCitation"] = json!(plain);
+        code["properties"]["noteIndex"] = json!(c.citation.note);
+        let here = Field {
+            range: field.range.start.at..field.range.end.at,
+            result: field.result.start.at..field.result.end.at,
+            code: field.code.clone(),
+            locked: field.locked,
+        };
+        self.set_code(para, &here, &with_json(&field.code, &code), out)
+    }
+
+    /// Puts letters in the place of others. What says the same and looks the same stays.
+    fn swap(&mut self, from: Pos, len: usize, new: &[Item], out: &mut Vec<Moved>) -> Result<()> {
+        let p = self.para(from.para)?;
+        let seen = p.seen_in(from.at..from.at + len);
+        let same =
+            |s: &(usize, char), i: &Item| s.1 == i.ch && p.run_at(s.0).is_some_and(|r| look_alike(&r.props, &i.props));
+        let head = seen.iter().zip(new).take_while(|(s, i)| same(s, i)).count();
+        let rest = seen[head..].iter().rev().zip(new[head..].iter().rev());
+        let tail = rest.take_while(|(s, i)| same(s, i)).count();
+        let (gone, come) = (&seen[head..seen.len() - tail], &new[head..new.len() - tail]);
+        let at = match (gone.first(), seen[..head].last()) {
+            (Some(first), _) => first.0,
+            (None, Some(last)) => last.0 + 1,
+            (None, None) => seen.first().map_or(from.at, |s| s.0),
+        };
+        for (at, _) in gone.iter().rev() {
+            self.take_object(Pos { at: *at, ..from })?;
+            out.push(Moved::Text { at: Pos { at: *at, ..from }, old: 1, new: 0 });
+        }
+        let at = Pos { at, ..from };
+        self.insert_items(at, come)?;
+        out.push(Moved::Text { at, old: 0, new: come.len() });
+        Ok(())
+    }
+
+    /// Brings a list up to date. `before` are the entries that it had before the change: those that say the same now
+    /// stay as they are.
+    fn write_list(
+        &mut self,
+        snap: &Snapshot,
+        list: &Listed,
+        entries: &[Entry],
+        before: Option<&Vec<Entry>>,
+        shape: Shape,
+        out: &mut Vec<Moved>,
+    ) -> Result<()> {
+        let field = &list.field;
+        let (head, tail) = (field.range.start.para, field.range.end.para);
+        let blocks = around(&snap.body().blocks, head, tail).filter(|b| !holds_section(b));
+        let first = snap.para(head).filter(|p| !p.struck(field.range.start.at));
+        let (Some(blocks), Some(first)) = (blocks, first) else { return Ok(()) };
+        if field.locked || field.result.start.para != head || !blocks.iter().all(|b| matches!(b, Block::Para(_))) {
+            return Ok(());
+        }
+        let texts: Vec<Vec<Run>> = entries.iter().map(|e| joined(e, shape.aligned)).collect();
+        // The paragraphs that show something of it.
+        let mut rows: Vec<(NodeId, String)> = Vec::new();
+        for b in blocks {
+            let Block::Para(p) = b else { continue };
+            let range = part_in(field, p);
+            let text: String = p.seen_in(range).iter().map(|s| s.1).collect();
+            if !text.trim().is_empty() {
+                rows.push((p.id, text));
+            }
+        }
+        // Each entry belongs to the row that said it before, or that says it now.
+        let old = before.filter(|b| b.len() == rows.len());
+        let says = |row: usize, n: usize| match old {
+            Some(old) => old[row] == entries[n],
+            None => rows[row].1.chars().eq(texts[n].iter().flat_map(|r| r.text.chars())),
+        };
+        let mut pairs = Vec::new();
+        let mut free = 0..rows.len();
+        // The first row holds the beginning of the field, so that it can only be that of the first entry.
+        let slot = usize::from(rows.first().is_some_and(|r| r.0 == head));
+        let mut kept = vec![None; entries.len()];
+        if slot == 1 {
+            free.start = 1;
+            if !entries.is_empty() && says(0, 0) {
+                kept[0] = Some(0);
+            }
+        }
+        for n in slot..entries.len() {
+            if let Some(row) = free.clone().find(|row| says(*row, n)) {
+                pairs.push((n, row));
+            }
+        }
+        for n in rising(&pairs) {
+            kept[pairs[n].0] = Some(pairs[n].1);
+        }
+        if entries.len() == rows.len() && kept.iter().all(Option::is_some) {
+            return Ok(());
+        }
+        let ids: Vec<NodeId> = rows.iter().map(|r| r.0).collect();
+        let base = first.seen_in(part_in(field, first)).first().and_then(|s| first.run_at(s.0));
+        let base = base.map(|r| LOOKS.iter().fold(r.props.clone(), |p, k| p.with(k, None))).unwrap_or_default();
+        if entries.is_empty() {
+            return match rows.len() == 1 && rows[0].1 == NOTHING {
+                true => Ok(()),
+                false => self.write_no_rows(field, &ids, NOTHING, &base, out),
+            };
+        }
+        let margin = texts.iter().filter_map(|t| t.first()).map(|r| r.text.chars().count()).max().unwrap_or(0);
+        let id = self.list_style(shape, margin as u32, false)?;
+        // What the writer chose for all entries holds for new ones too.
+        let own = !rows.is_empty() && first.props.has("pStyle");
+        let look = match own || rows.len() > 1 {
+            true => first.props.with("sectPr", None),
+            false => Props::default().with("pStyle", Some(&format!("<w:pStyle w:val=\"{id}\"/>"))),
+        };
+        let row = |text: &Vec<Run>| {
+            let empty = Para { id: NodeId::NONE, attrs: "".into(), props: look.clone(), text: "".into(), runs: vec![] };
+            let mut out = String::new();
+            write_para(&empty.spliced(0..0, letters(text, &base)), &mut out);
+            out
+        };
+        let formats = Formats::new(snap);
+        let is_row = |p: &Para| {
+            let style = formats.info(&formats.style_of(&p.props));
+            style.is_some_and(|s| s.name.eq_ignore_ascii_case(LIST_STYLE))
+        };
+        let rows = Rows { old: ids, new: texts.iter().map(row).collect(), kept: &kept };
+        self.write_rows(field, &rows, &is_row, out)
+    }
+
+    /// The style for entries, which the document gets if it does not have it yet. With `anew` its lines stand as the
+    /// style of citations wants them also if it is there already. The first parts of entries have up to `margin`
+    /// letters.
+    fn list_style(&mut self, shape: Shape, margin: u32, anew: bool) -> Result<Arc<str>> {
+        let formats = Formats::new(self.snapshot());
+        let known = formats.named(LIST_STYLE).map(|s| s.id.clone());
+        let draft = match &known {
+            Some(id) => StyleDraft::of(self.snapshot(), id),
+            None => StyleDraft::usual(&formats, LIST_STYLE),
+        };
+        let mut d = draft.ok_or_else(|| Error::Edit("there is no style for lists of sources".into()))?;
+        // As far in as Zotero has it, which goes by the longest number.
+        let room = |letters: u32| 24 + 120 * letters;
+        // Longer numbers than there were before need more room.
+        let now = d.para.el("ind").and_then(|e| e.attr("w:hanging")?.parse().ok());
+        let outgrown = shape.aligned && (0..margin).any(|n| Some(room(n)) == now);
+        if let Some(id) = known.filter(|_| !anew && !outgrown) {
+            return Ok(id);
+        }
+        let spacing = El::new("w:spacing")
+            .with("w:after", 240 * shape.gap)
+            .with("w:line", 240 * shape.line)
+            .with("w:lineRule", "auto");
+        let indent = |by: u32| El::new("w:ind").with("w:left", by).with("w:hanging", by).to_string();
+        let tab = |at: u32| El::new("w:tab").with("w:val", "left").with("w:pos", at);
+        let (ind, tabs) = match (shape.hanging, shape.aligned) {
+            (true, _) => (Some(indent(720)), None),
+            (_, true) => (Some(indent(room(margin))), Some(El::new("w:tabs").child(tab(room(margin))).to_string())),
+            _ => (None, None),
+        };
+        d.para = d.para.with("spacing", Some(&spacing.to_string()));
+        d.para = d.para.with("ind", ind.as_deref()).with("tabs", tabs.as_deref());
+        self.keep_style(&d)
+    }
+}
+
+/// The part of what a field shows that is in a paragraph.
+fn part_in(field: &Field<Pos>, p: &Para) -> Range<usize> {
+    let from = if p.id == field.result.start.para { field.result.start.at } else { 0 };
+    let to = if p.id == field.result.end.para { field.result.end.at } else { p.len() };
+    from..to
+}
+
+/// The code of a field with something else in its braces.
+fn with_json(code: &str, json: &Value) -> String {
+    let (from, to) = (code.find('{').unwrap_or(code.len()), code.rfind('}').map_or(code.len(), |at| at + 1));
+    format!("{}{json}{}", &code[..from], &code[to..]).trim().to_string()
+}

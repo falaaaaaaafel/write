@@ -1,8 +1,9 @@
 //! Changing a document. Each call to [`Document::edit`] is one step for undo.
 use crate::{
     Document, Error, NoteKind, Result,
+    citing::Citer,
     clip::Clip,
-    document::{Sheet, Snapshot},
+    document::{Sheets, Snapshot},
     format::Formats,
     fresh::Moved,
     model::*,
@@ -44,9 +45,6 @@ impl Selection {
         self.anchor == self.head
     }
 }
-
-/// Styles, numbering and settings.
-type Sheets = [Arc<Sheet>; 3];
 
 /// Definitions before and after a step, when it changed them.
 type SheetChange = Option<(Sheets, Sheets)>;
@@ -225,11 +223,20 @@ impl Document {
         if let Some(s) = self.history.done.last_mut() {
             s.fresh = Fresh::Yes;
         }
+        self.settled = self.snapshot().clone();
     }
 
     /// Brings what fields show up to date, as part of the last step. See [`Editor::freshen`].
     pub fn freshen(&mut self, formats: &Formats, pages: Pages, anew: Option<Pos>) -> Result<Vec<Moved>> {
-        let (moved, changes, sheets) = self.run(|e| e.freshen(formats, pages, anew))?;
+        let was = self.settled.clone();
+        let mut moved = self.freshen_part(|e| e.freshen_cites(Some(&was)))?;
+        self.settled = self.snapshot().clone();
+        moved.extend(self.freshen_part(|e| e.freshen(formats, pages, anew))?);
+        Ok(moved)
+    }
+
+    fn freshen_part(&mut self, f: impl FnOnce(&mut Editor) -> Result<Vec<Moved>>) -> Result<Vec<Moved>> {
+        let (moved, changes, sheets) = self.run(f)?;
         if changes.is_empty() && sheets.is_none() {
             return Ok(moved);
         }
@@ -320,7 +327,9 @@ impl Document {
             Some((old, new)) => if forward { new } else { old }.clone(),
             None => self.snapshot().sheets(),
         };
-        self.restore(&want, &sheets)
+        self.restore(&want, &sheets)?;
+        self.settled = self.snapshot().clone();
+        Ok(())
     }
 }
 
@@ -973,7 +982,22 @@ impl Editor<'_> {
 
     /// Something in the settings of the document, as it is right now.
     pub(crate) fn setting(&self, name: &str) -> Option<String> {
-        self.doc.entry("settings", name)
+        self.entry("settings", name)
+    }
+
+    /// The style that citations are written in, if there is one that is known.
+    pub(crate) fn citer(&mut self) -> Option<Arc<Citer>> {
+        self.doc.citer()
+    }
+
+    /// Keeps a text about the document under a name.
+    pub(crate) fn set_property(&mut self, name: &str, text: &str) -> Result<()> {
+        self.doc.set_property(name, text)
+    }
+
+    /// One definition of a sheet, as it is right now.
+    pub(crate) fn entry(&self, sheet: &str, key: &str) -> Option<String> {
+        self.doc.entry(sheet, key)
     }
 
     /// Stores a picture and returns the link id to use from the story that holds `near`.

@@ -14,7 +14,9 @@ workspace = true
 loro = "=1.21.2"
 quick-xml = "0.43"
 rustc-hash = "2.1"
+serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+write-cite = { path = "../write-cite" }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
