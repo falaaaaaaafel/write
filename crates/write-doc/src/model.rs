@@ -90,6 +90,10 @@ pub struct Obj {
 }
 
 impl Obj {
+    /// Whether a tracked change took out what is in it.
+    fn strikes(&self) -> bool {
+        matches!(self.name(), "w:del" | "w:moveFrom")
+    }
     /// The parsed element. For [`ObjKind::Open`] this is the wrapper without its content.
     pub fn el(&self) -> Option<El> {
         match self.kind {
@@ -108,6 +112,15 @@ impl Obj {
     /// neither does a picture that has a place of its own on the page.
     pub fn is_letter(&self) -> bool {
         self.kind == ObjKind::InRun && !self.xml.contains("<wp:anchor") && !self.xml.contains("position:absolute")
+    }
+    /// Whether nothing of it is ever seen: it marks a place, as bookmarks and comments do, or wraps text.
+    pub(crate) fn is_mark(&self) -> bool {
+        let name = self.name();
+        match self.kind {
+            ObjKind::Open | ObjKind::Close => true,
+            ObjKind::Beside => name.ends_with("Start") || name.ends_with("End") || name == "w:proofErr",
+            ObjKind::InRun => false,
+        }
     }
     /// The name of the element this object is or opens.
     pub fn name(&self) -> &str {
@@ -181,7 +194,7 @@ impl Para {
     }
     /// Whether it holds no more than bookmarks and the like.
     pub fn shows_nothing(&self) -> bool {
-        let nothing = |o: &Obj| o.kind != ObjKind::InRun || o.name() == "w:lastRenderedPageBreak";
+        let nothing = |o: &Obj| o.is_mark() || o.name() == "w:lastRenderedPageBreak";
         self.runs.iter().all(|r| r.obj.as_ref().is_some_and(nothing))
     }
     /// Runs with the character position where each one starts.
@@ -192,34 +205,83 @@ impl Para {
             Some((start, r))
         })
     }
+    /// Where the codes of its fields are.
+    fn codes(&self) -> Vec<Range<usize>> {
+        if self.runs.iter().all(|r| r.obj.as_ref().is_none_or(|o| o.name() != "w:fldChar")) {
+            return Vec::new();
+        }
+        let mut all: Vec<_> = self.fields_begun().into_iter().map(|f| f.range.start..f.result.start).collect();
+        // One inside another is a part of that.
+        all.sort_by_key(|c| (c.start, c.end));
+        all.dedup_by(|c, before| {
+            let inside = c.start < before.end;
+            before.end = if inside { before.end.max(c.end) } else { before.end };
+            inside
+        });
+        all
+    }
     /// The run that holds the character at `at`.
     pub fn run_at(&self, at: usize) -> Option<&Run> {
         self.spans().find(|(s, r)| (*s..s + r.len).contains(&at)).map(|(_, r)| r)
     }
-    /// The text a reader sees, without objects and without what a tracked change took out.
+    /// The text a reader sees, without objects, without the codes of fields and without what a tracked change
+    /// took out.
     pub fn plain(&self) -> String {
         self.plain_in(0..usize::MAX)
     }
     /// The same for a part of the paragraph.
     pub fn plain_in(&self, range: Range<usize>) -> String {
         let mut out = String::new();
+        self.each_seen(range, |_, c| out.push(c));
+        out
+    }
+    /// The letters of [`Self::plain_in`] with their places.
+    pub fn seen_in(&self, range: Range<usize>) -> Vec<(usize, char)> {
+        let mut out = Vec::new();
+        self.each_seen(range, |at, c| out.push((at, c)));
+        out
+    }
+    /// Whether a tracked change took out what stands at a place.
+    pub fn struck(&self, at: usize) -> bool {
+        let mut wraps: Vec<bool> = Vec::new();
+        for o in self.spans().take_while(|(from, _)| *from < at).filter_map(|(_, r)| r.obj.as_ref()) {
+            match o.kind {
+                ObjKind::Open => wraps.push(o.strikes()),
+                ObjKind::Close => drop(wraps.pop()),
+                _ => {}
+            }
+        }
+        wraps.contains(&true)
+    }
+    /// Whether there is a picture or something else that is drawn in it.
+    pub fn has_drawing(&self) -> bool {
+        let drawn = |o: &Obj| matches!(o.name(), "w:drawing" | "w:pict" | "w:object" | "mc:AlternateContent");
+        self.runs.iter().any(|r| r.obj.as_ref().is_some_and(drawn))
+    }
+    /// Whether any part of a field stands in it.
+    pub fn has_fields(&self) -> bool {
+        let of_field = |o: &Obj| matches!(o.name(), "w:fldChar" | "w:fldSimple") || o.has_boxes_with("<w:fld");
+        self.runs.iter().any(|r| r.obj.as_ref().is_some_and(of_field))
+    }
+    fn each_seen(&self, range: Range<usize>, mut see: impl FnMut(usize, char)) {
         let mut wraps: Vec<bool> = Vec::new();
         let mut chars = self.text.chars();
+        let codes = self.codes();
+        let in_code = |at: usize| codes[..codes.partition_point(|c| c.start <= at)].last().is_some_and(|c| at < c.end);
         for (at, r) in self.spans() {
             let part = chars.by_ref().take(r.len);
             match &r.obj {
-                Some(o) if o.kind == ObjKind::Open => wraps.push(matches!(o.name(), "w:del" | "w:moveFrom")),
+                Some(o) if o.kind == ObjKind::Open => wraps.push(o.strikes()),
                 Some(o) if o.kind == ObjKind::Close => drop(wraps.pop()),
-                Some(o) if o.name() == "w:noBreakHyphen" && range.contains(&at) => out.push('-'),
-                None if !wraps.contains(&true) => {
-                    out.extend(part.enumerate().filter(|(i, _)| range.contains(&(at + i))).map(|(_, c)| c));
+                Some(o) if o.name() == "w:noBreakHyphen" && range.contains(&at) && !in_code(at) => see(at, '-'),
+                None if !wraps.contains(&true) && !in_code(at) => {
+                    (at..).zip(part).filter(|(at, _)| range.contains(at)).for_each(|(at, c)| see(at, c));
                     continue;
                 }
                 _ => {}
             }
             part.for_each(drop);
         }
-        out
     }
 }
 
@@ -317,6 +379,10 @@ impl Block {
             Block::Raw(_) | Block::Section(_) => {}
         }
     }
+    /// Whether this is the paragraph with that id or holds it.
+    pub fn holds(&self, para: NodeId) -> bool {
+        self.find_para(&mut |p| (p.id == para).then_some(())).is_some()
+    }
     /// The first thing that `f` finds in this paragraph or those below.
     pub fn find_para<'a, T>(&'a self, f: &mut impl FnMut(&'a Arc<Para>) -> Option<T>) -> Option<T> {
         match self {
@@ -341,6 +407,17 @@ impl Story {
         std::ptr::eq(self, other)
             || (self.blocks.len() == other.blocks.len()
                 && self.blocks.iter().zip(&other.blocks).all(|(a, b)| a.same(b) || a == b))
+    }
+    /// Calls `f` with the XML of all objects in the text and of what is kept between paragraphs.
+    pub(crate) fn each_xml(&self, f: &mut impl FnMut(&str)) {
+        fn look(b: &Block, f: &mut impl FnMut(&str)) {
+            match b {
+                Block::Para(p) => p.runs.iter().filter_map(|r| r.obj.as_ref()).for_each(|o| f(&o.xml)),
+                Block::Group(g) => g.kids.iter().for_each(|k| look(k, f)),
+                Block::Raw(r) | Block::Section(r) => f(&r.xml),
+            }
+        }
+        self.blocks.iter().for_each(|b| look(b, f));
     }
     /// The first thing that `f` finds in a paragraph.
     pub fn find_para<'a, T>(&'a self, mut f: impl FnMut(&'a Arc<Para>) -> Option<T>) -> Option<T> {

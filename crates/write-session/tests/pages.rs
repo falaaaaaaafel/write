@@ -246,6 +246,16 @@ fn clicks_in_a_header_stay_on_their_page() {
 }
 
 #[test]
+fn a_selection_does_not_go_from_one_header_to_another() {
+    let mut s = sections();
+    s.enter_margin(1, false).unwrap();
+    s.change_pages(Scope::Sections, &[PageChange::FirstDiffers(true)]).unwrap();
+    s.input("mine").unwrap();
+    s.press(0, 0.0, 0.0, Unit::Char, true).unwrap();
+    assert_eq!(s.copy().unwrap().text(), "mine");
+}
+
+#[test]
 fn select_all_is_about_the_header_that_is_written() {
     let mut s = open(&p("one"));
     s.enter_margin(0, false).unwrap();

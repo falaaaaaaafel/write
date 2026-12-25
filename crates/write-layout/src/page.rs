@@ -8,8 +8,10 @@ use crate::{
 };
 use std::{ops::Range, sync::Arc};
 use write_doc::{
+    Pos,
     format::{Border, Formats, Rgb},
     model::{IdMap, NodeId},
+    refs::PageAt,
 };
 
 pub struct Layout {
@@ -44,6 +46,8 @@ pub struct Page {
     /// The number as counted and as shown.
     pub number: i32,
     pub label: String,
+    /// The number of its chapter with the sign after it, where that is part of the label.
+    pub chapter: Arc<str>,
     /// The space for text, after headers and footers took theirs.
     pub body: Rect,
     pub items: Vec<Placed>,
@@ -285,6 +289,14 @@ impl Layout {
         self.index.get(&id).and_then(|v| v.first()).map(|(p, _)| *p)
     }
 
+    /// The page that shows a place in the text, and how its number is written there.
+    pub fn page_at(&self, pos: Pos) -> Option<PageAt> {
+        let n = self.caret(pos.para, pos.at, false, 0)?.page;
+        let p = &self.pages[n];
+        let format = self.sections[p.section].number_format.clone();
+        Some(PageAt { page: n, number: p.number, format, chapter: p.chapter.clone() })
+    }
+
     /// A paragraph as it is laid out, unless it does not show. One that shows more than once can differ,
     /// as a header does with the page number in it: it counts as it is on the page `near`.
     pub fn shown_near(&self, id: NodeId, near: usize) -> Option<&Arc<ParaBox>> {
@@ -413,7 +425,8 @@ impl Layout {
     }
 
     /// Where the drawing at character `at` of a paragraph shows. One that shows more than once, such
-    /// as in a header, counts where it is on the page `near`.
+    /// as in a header, counts where it is on the page `near`. One that leaves no room on its page can have
+    /// its paragraph on the next.
     pub fn drawing(&self, id: NodeId, at: usize, near: usize) -> Option<DrawingAt> {
         let on = |page: usize| -> Option<DrawingAt> {
             let mut found: Option<DrawingAt> = None;
@@ -430,8 +443,9 @@ impl Layout {
             }
             found
         };
-        let pages = self.index.get(&id)?.iter().map(|p| p.0);
-        on(near).or_else(|| pages.clone().find_map(on))
+        let mut pages = self.index.get(&id)?.iter().map(|p| p.0);
+        let before = pages.clone().next().and_then(|p| p.checked_sub(1));
+        on(near).or_else(|| pages.find_map(on)).or_else(|| on(before?))
     }
 
     /// The drawing at a point on a page: its paragraph and the character there. One behind the text

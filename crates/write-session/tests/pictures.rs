@@ -47,6 +47,7 @@ fn media(s: &Session) -> Vec<String> {
     p.names().filter(|n| n.contains("media/")).map(str::to_string).collect()
 }
 
+#[track_caller]
 fn pic(s: &Session) -> Picture {
     s.picture().expect("a picture is selected")
 }
@@ -135,6 +136,35 @@ fn it_lands_where_it_is_dropped() {
     let r = pic(&s).rect;
     s.drop_picture(0, r.x, r.y, (0.0, 0.0)).unwrap();
     assert_eq!(steps(&mut s), 6);
+}
+
+/// One that fills the page leaves no room there for the paragraph that holds it.
+#[test]
+fn it_is_still_selected_when_its_paragraph_goes_to_the_next_page() {
+    let mut s = open(&p("text").repeat(3));
+    s.insert_pictures(&[png(60, 80)]).unwrap();
+    s.wrap_picture(Wrapping::Square).unwrap();
+    s.size_picture(Some(560.0), None).unwrap();
+    assert_eq!((pic(&s).page, s.layout().page_of(pic(&s).at.para)), (0, Some(1)));
+    s.size_picture(Some(60.0), None).unwrap();
+    assert_eq!((pic(&s).rect.w, s.layout().page_of(pic(&s).at.para)), (60.0, Some(0)));
+}
+
+/// The link goes when nothing is left in it.
+#[test]
+fn the_only_thing_in_a_link_can_be_dropped_behind_it() {
+    let mut s = open(&p("ab"));
+    s.insert_pictures(&[png(48, 48)]).unwrap();
+    let link = write_doc::LinkGoal::Address("https://example.com".into());
+    s.set_link(&link, None).unwrap();
+    assert!(saved(&s).contains("<hyperlink"));
+    let para = s.snapshot().body().paras()[0].id;
+    s.take_picture(Pos { para, at: 1 });
+    let r = pic(&s).rect;
+    s.drop_picture(0, r.right() + 40.0, r.bottom() - 1.0, (0.0, 0.0)).unwrap();
+    assert!(!saved(&s).contains("<hyperlink") && see(&s) == "ab<|", "{}", see(&s));
+    assert_eq!(pic(&s).at.at, 2);
+    sound(&mut s);
 }
 
 #[test]

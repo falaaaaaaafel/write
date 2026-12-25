@@ -35,7 +35,8 @@ fn main() {
         let labels = f.labels(snap.body());
         let mut seen = 0;
         for p in &paras {
-            let Some(name) = p.fields().iter().find(|f| f.name() == "PAGEREF").and_then(|f| f.words().get(1).cloned())
+            let Some(name) =
+                p.fields().iter().find(|f| f.name() == "PAGEREF").and_then(|f| f.parts().args.first().cloned())
             else {
                 continue;
             };

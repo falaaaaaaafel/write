@@ -298,7 +298,7 @@ impl Form for Entity<SortForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (560.0, None)
     }
-    fn verb(&self) -> &'static str {
+    fn verb(&self, _: &App) -> &'static str {
         "Sort"
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {

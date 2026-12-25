@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use write_doc::{Document, Draft, Paper, Pos, Selection, Snapshot, model::*};
+use write_doc::{Document, Draft, Editor, Moved, Paper, Pos, Selection, Snapshot, model::*};
 use write_layout::{Engine, Layout, fonts::Fonts};
 
 /// Why a document could not be opened or saved, in words for the user.
@@ -48,12 +48,37 @@ pub enum Error {
         "There is a part of something in here that goes on elsewhere, such as a table of contents. Select all of it first."
     )]
     HalfField,
+    #[error(
+        "Write keeps this text up to date, so it can't be edited here. Put the caret outside it, or select all of it."
+    )]
+    Told,
+    #[error("{}", stays(.0))]
+    Stays(write_doc::Stays),
     #[error("The number of level {0} is too long. It can have up to 31 characters, with up to 9 numbers in it.")]
     LongNumber(usize),
+    #[error(
+        "The name of a bookmark begins with a letter. After that it can have letters, digits and “_”, up to 40 in all."
+    )]
+    BookmarkName,
+    #[error("A caption needs a label. Choose one, or make a new one.")]
+    NoLabel,
+    #[error("Type an address, such as example.org, or choose a place in the document.")]
+    NoAddress,
+    #[error("This caption has no text after its number. Choose something else for the reference to show.")]
+    NoCaptionText,
     #[error("{0}")]
     Edit(write_doc::Error),
     #[error("The PDF could not be made. {0}")]
     Pdf(write_pdf::Error),
+}
+
+fn stays(why: &write_doc::Stays) -> &'static str {
+    match why {
+        write_doc::Stays::Locked => "This table is locked, so it stays as it is. Delete it and insert a new one.",
+        write_doc::Stays::HoldsSection => {
+            "A section ends inside this table, so it stays as it is. Take the section break out first."
+        }
+    }
 }
 
 impl Error {
@@ -93,6 +118,7 @@ pub struct Session {
     pub(crate) choices: RefCell<Option<crate::format::Choices>>,
     pub(crate) table_styles: RefCell<Option<crate::tables::TableStyles>>,
     pub(crate) outline: RefCell<Option<crate::headings::Headings>>,
+    pub(crate) table_here: RefCell<Option<crate::listing::TableHere>>,
 
     pub(crate) selection: Selection,
     /// The page where the caret is. A header shows on many, and is written in on one of them.
@@ -111,6 +137,8 @@ pub struct Session {
     pub(crate) typed: usize,
     pub(crate) was_space: bool,
     pub(crate) last: crate::typing::Step,
+    /// The kind of thing that the last reference was about, and what it says.
+    pub(crate) referred: Option<(write_doc::TargetKind, write_doc::Reference)>,
 }
 
 /// Words in some blocks. Counts like Word: what stands between spaces is a word.
@@ -119,6 +147,11 @@ fn words(blocks: &[Block]) -> usize {
     blocks.iter().for_each(|b| b.each_para(&mut |p| n += p.plain().split_whitespace().count()));
     n
 }
+
+/// How often fields are brought up to date after one change at most. Page numbers can go back and forth when
+/// their length decides what fits on a page.
+const ROUNDS: usize = 5;
+
 /// What a document without a name is called.
 const UNNAMED: &str = "Untitled";
 
@@ -196,6 +229,7 @@ impl Session {
             choices: RefCell::new(None),
             table_styles: RefCell::new(None),
             outline: RefCell::new(None),
+            table_here: RefCell::new(None),
             selection: nowhere,
             near: 0,
             away: None,
@@ -207,6 +241,7 @@ impl Session {
             typed: 0,
             was_space: false,
             last: crate::typing::Step::Other,
+            referred: None,
         };
         s.go_home();
         s
@@ -245,6 +280,120 @@ impl Session {
         self.counted = self.doc.snapshot().clone();
     }
 
+    /// Whether what fields show may be out of date, see [`Self::freshen`].
+    pub fn is_stale(&self) -> bool {
+        self.composed.is_none() && self.doc.is_stale()
+    }
+
+    /// Brings what fields show up to date after a change: the numbers of captions, references and pages. It
+    /// counts as part of that change. A document that was only opened stays as it is.
+    pub fn freshen(&mut self) -> Result<(), Error> {
+        self.freshen_with(None)
+    }
+
+    /// The same, and writes all lines of the table of contents at a place anew.
+    pub(crate) fn freshen_with(&mut self, mut anew: Option<Pos>) -> Result<(), Error> {
+        if !self.is_stale() {
+            return Ok(());
+        }
+        // What is written can move what comes after it to other pages.
+        for _ in 0..ROUNDS {
+            self.update();
+            let layout = self.layout.clone();
+            let moved = self.doc.freshen(&layout.formats, &|pos| layout.page_at(pos), anew.take());
+            // What failed now fails again. It has another chance after the next change.
+            let moved = moved.inspect_err(|_| self.doc.settle()).map_err(Error::Edit)?;
+            if moved.is_empty() {
+                break;
+            }
+            self.follow(&moved);
+        }
+        self.doc.settle();
+        self.update();
+        if self.snapshot().para(self.selection.head.para).is_none() {
+            self.go_home();
+        }
+        Ok(())
+    }
+
+    /// Keeps the caret with its text after fields were brought up to date.
+    fn follow(&mut self, moved: &[Moved]) {
+        self.selection = Moved::selection(moved, self.selection);
+        if let Some((_, (from, to))) = &mut self.grab {
+            let held = Moved::selection(moved, Selection { anchor: *from, head: *to });
+            (*from, *to) = (held.anchor, held.head);
+        }
+    }
+
+    /// Runs several changes that are taken back together.
+    pub(crate) fn as_one(&mut self, f: impl FnOnce(&mut Session) -> Result<(), Error>) -> Result<(), Error> {
+        self.settle_typing();
+        let steps = self.doc.steps();
+        let done = f(self);
+        self.doc.join_steps(steps);
+        done
+    }
+
+    /// Whether the document asks for its fields to be brought up to date before one works with it.
+    pub fn asks_for_update(&self) -> bool {
+        self.snapshot().asks_for_update()
+    }
+
+    /// Brings what fields show up to date, also when nothing was changed since the document was opened.
+    pub fn renew(&mut self) -> Result<(), Error> {
+        self.renew_all(None)
+    }
+
+    /// Writes the table of contents or the list of figures at the caret anew, so that its lines look as their
+    /// styles say again.
+    pub fn renew_contents(&mut self) -> Result<(), Error> {
+        self.renew_all(self.table_to_write()?.map(|f| f.range.start))
+    }
+
+    fn renew_all(&mut self, table: Option<Pos>) -> Result<(), Error> {
+        self.freshen()?;
+        self.as_one(|s| {
+            if s.asks_for_update() {
+                s.around_text(|e, _, _| e.answer_update().map(|()| None))?;
+            }
+            s.update();
+            let layout = s.layout.clone();
+            s.around_text(|e, _, moved| {
+                *moved = e.freshen(&layout.formats, &|pos| layout.page_at(pos), table)?;
+                Ok(None)
+            })
+        })
+    }
+
+    /// Changes something that is not the text at the caret, which stays with its text, or goes to where `f` says.
+    /// `f` gets where the selection is, and tells what moved.
+    pub(crate) fn around_text(
+        &mut self,
+        f: impl FnOnce(&mut Editor, Selection, &mut Vec<Moved>) -> write_doc::Result<Option<Selection>>,
+    ) -> Result<(), Error> {
+        self.beside_text(f)?;
+        self.freshen()
+    }
+
+    /// The same, but the fields still have to be brought up to date.
+    pub(crate) fn beside_text(
+        &mut self,
+        f: impl FnOnce(&mut Editor, Selection, &mut Vec<Moved>) -> write_doc::Result<Option<Selection>>,
+    ) -> Result<(), Error> {
+        self.end_composing();
+        self.settle_typing();
+        let before = self.selection;
+        let mut moved = Vec::new();
+        let edit = |e: &mut Editor| {
+            let to = f(e, before, &mut moved)?;
+            Ok(Some(to.unwrap_or_else(|| Moved::selection(&moved, before))))
+        };
+        let after = self.doc.edit(Some(before), edit).map_err(Error::Edit)?;
+        self.follow(&moved);
+        self.show(after);
+        Ok(())
+    }
+
     /// Shows hidden letters, or leaves them out again. That says nothing about the document, and changes
     /// nothing in it.
     pub fn reveal(&mut self, on: bool) {
@@ -276,6 +425,8 @@ impl Session {
     /// Prepares to save under a name, or without one in the same file. `None` when there is no file.
     /// With `force`, what another program wrote there since is replaced too.
     pub fn save(&mut self, to: Option<PathBuf>, force: bool) -> Option<Saving> {
+        // What cannot be brought up to date stays as it was. That is no reason to lose the rest.
+        _ = self.freshen();
         // Undo leads back to what is in the file, and not past it.
         self.doc.break_typing();
         let other = to.as_ref().is_some_and(|t| self.path.as_ref() != Some(t));

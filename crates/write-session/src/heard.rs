@@ -222,7 +222,7 @@ fn lines_told(a: &Around, lines: &[usize], page: usize, (x, y): (f32, f32)) -> V
                         Object::Drawing(d) if d.alt.is_empty() => "Picture".into(),
                         Object::Drawing(d) => format!("Picture: {}", d.alt),
                         Object::Rule(_) => String::new(),
-                        Object::Align(_) => "\t".into(),
+                        Object::Align(..) => "\t".into(),
                     },
                     Kind::Break(Force::Line | Force::Column | Force::Page) => "\n".into(),
                     Kind::SoftHyphen => "\u{AD}".into(),

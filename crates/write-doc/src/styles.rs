@@ -4,6 +4,7 @@ use crate::{
     document::Snapshot,
     edit::props_of,
     format::*,
+    levels::style_list,
     model::Props,
     order, template,
     xml::{El, parse_fragment},
@@ -60,9 +61,11 @@ impl StyleDraft {
     }
 
     /// The styles that every document can use and this one does not have yet, with their place in the
-    /// order of styles.
+    /// order of styles. Some are only offered once something in the document uses them.
     pub fn missing(f: &Formats) -> Vec<(StyleDraft, u32)> {
-        Self::usual_ones(f, |e| e.get("w:qFormat").is_some() && e.attr("w:default").is_none())
+        let has = |e: &El, what: &str| e.get(what).is_some();
+        let offered = |e: &El| has(e, "w:qFormat") && !has(e, "w:unhideWhenUsed") && e.attr("w:default").is_none();
+        Self::usual_ones(f, offered)
     }
 
     /// A style by name that every document can use, when this one does not have it yet.
@@ -172,6 +175,20 @@ impl StyleDraft {
         let own = StyleDraft::new("", None, para, run);
         (self.para, self.run) = (over(&self.para, &own.para), over(&self.run, &own.run));
     }
+
+    /// Whether it gets a number from one that it is based on.
+    pub(crate) fn numbered_above(&self, snap: &Snapshot) -> bool {
+        let mut at = self.based_on.clone();
+        for _ in 0..64 {
+            let Some(e) = at.and_then(|id| snap.styles.get(&format!("style:{id}"))) else { return false };
+            let num = e.get("w:pPr").and_then(|p| p.get("w:numPr")?.get("w:numId")?.val()?.parse::<i32>().ok());
+            if let Some(num) = num {
+                return num != 0;
+            }
+            at = e.get("w:basedOn").and_then(El::val).map(Arc::from);
+        }
+        false
+    }
 }
 
 /// An id that no style has yet. Like those of Word, ids are the plain letters and digits of the name.
@@ -201,7 +218,12 @@ impl Editor<'_> {
         if let Some(s) = f.named(name) {
             return Ok(Some(s.id.clone()));
         }
-        StyleDraft::usual(&f, name).map(|d| self.keep_style(&d)).transpose()
+        let Some(mut d) = StyleDraft::usual(&f, name) else { return Ok(None) };
+        // The title of a table of contents looks like a chapter and is none.
+        if !d.para.has("numPr") && d.numbered_above(self.snapshot()) {
+            d.para = d.para.with("numPr", Some(&style_list(0, 0)));
+        }
+        self.keep_style(&d).map(Some)
     }
 
     /// Puts a style into the document, new or in place of what it was, and returns its id.

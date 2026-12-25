@@ -56,6 +56,8 @@ pub struct Item {
     pub rtl: bool,
     /// Extra width of every stretchable cluster.
     pub gap: f32,
+    /// The sign that fills the width of a tab.
+    pub leader: Option<char>,
 }
 
 /// What the lines of a paragraph depend on besides the paragraph.
@@ -84,10 +86,20 @@ struct Breaker<'a> {
 
 struct Fill {
     end: usize,
-    tabs: Vec<(usize, f32)>,
+    tabs: Vec<Stop>,
     /// How far to the right it may go, which is past the indent after some tabs.
     limit: f32,
     force: Option<Force>,
+}
+
+/// Where a tab goes to.
+struct Stop {
+    /// Its cluster.
+    tab: usize,
+    width: f32,
+    /// How far to the right the text after it may go.
+    reach: f32,
+    leader: Option<char>,
 }
 
 /// Breaks a paragraph from cluster `start` on. Without `room` every line has the full width.
@@ -198,7 +210,7 @@ pub fn extent(s: &Shaped, f: &ParaFormat, default_tab: f32) -> (f32, f32) {
             Kind::Tab => {
                 let x = f.left + line;
                 let hang = if i <= s.label && f.first < 0.0 { Some(f.left) } else { None };
-                let stop = f.tabs.iter().map(|t| t.at).chain(hang).find(|t| *t > x + EPS);
+                let stop = f.stops().map(|t| t.at).chain(hang).find(|t| *t > x + EPS);
                 line = stop.unwrap_or(((x / default_tab).floor() + 1.0) * default_tab) - f.left;
             }
             Kind::Break(_) => {
@@ -226,14 +238,14 @@ impl Breaker<'_> {
     fn fill(&self, from: usize, x0: f32, mut limit: f32, gap: bool) -> Option<Fill> {
         let c = &self.s.clusters;
         let mut x = x0;
-        let mut tabs: Vec<(usize, f32)> = Vec::new();
+        let mut tabs: Vec<Stop> = Vec::new();
         // The last place where the line may end, and where that is.
         let mut last: Option<(usize, f32)> = None;
         // Width of the spaces that could shrink, since the last tab.
         let mut spaces = 0.0;
         let mut i = from;
-        let stop = |end: usize, mut tabs: Vec<(usize, f32)>, limit, force| {
-            tabs.retain(|(t, _)| *t < end);
+        let stop = |end: usize, mut tabs: Vec<Stop>, limit, force| {
+            tabs.retain(|t| t.tab < end);
             Some(Fill { end, tabs, limit, force })
         };
         // Text after a tab may go on to the margin, unless something stands in its way before.
@@ -242,13 +254,13 @@ impl Breaker<'_> {
             match c[i].kind {
                 Kind::Break(f) => return stop(i + 1, tabs, limit, Some(f)),
                 Kind::Tab | Kind::Object(_) if self.is_tab(i) => {
-                    let Some((w, reach)) = self.tab(i, x, (limit, margin), from) else {
+                    let Some(to) = self.tab(i, x, (limit, margin), from) else {
                         // TB-04: the text after the tab goes to the next line.
                         return stop(i + 1, tabs, limit, None);
                     };
-                    limit = limit.max(reach);
-                    tabs.push((i, w));
-                    x += w;
+                    limit = limit.max(to.reach);
+                    x += to.width;
+                    tabs.push(to);
                     spaces = 0.0;
                     last = Some((i + 1, x));
                 }
@@ -317,18 +329,18 @@ impl Breaker<'_> {
     fn is_tab(&self, i: usize) -> bool {
         match self.s.clusters[i].kind {
             Kind::Tab => true,
-            Kind::Object(o) => matches!(self.s.objects[usize::from(o)], Object::Align(_)),
+            Kind::Object(o) => matches!(self.s.objects[usize::from(o)], Object::Align(..)),
             _ => false,
         }
     }
 
-    /// The width of the tab at `i` when it starts at `x`, and how far the text after it may go. `None`
-    /// when it does not fit. `edges` are where the text ends without tabs, and the margin.
-    fn tab(&self, i: usize, x: f32, edges: (f32, f32), line_start: usize) -> Option<(f32, f32)> {
+    /// Where the tab at `i` goes to when it starts at `x`. `None` when it does not fit. `edges` are where the
+    /// text ends without tabs, and the margin.
+    fn tab(&self, i: usize, x: f32, edges: (f32, f32), line_start: usize) -> Option<Stop> {
         let (limit, margin) = edges;
         let after = || self.until_tab(i + 1);
         if let Kind::Object(o) = self.s.clusters[i].kind
-            && let Object::Align(to) = self.s.objects[usize::from(o)]
+            && let Object::Align(to, leader) = self.s.objects[usize::from(o)]
         {
             // TB-07: measured from the margins.
             let (w, _) = after();
@@ -337,27 +349,27 @@ impl Breaker<'_> {
                 1 => (self.r.width - w) / 2.0,
                 _ => self.r.width - w,
             };
-            return Some(((target - x).max(0.0), limit));
+            return Some(Stop { tab: i, width: (target - x).max(0.0), reach: limit, leader });
         }
         let modern = self.r.mode >= 15;
-        let set = self.f.tabs.iter().filter(|t| t.align != TabAlign::Bar).find(|t| t.at > x + EPS);
+        let set = self.f.stops().find(|t| t.at > x + EPS);
         // A hanging indent works like a tab stop (TB-03).
         let hang = (self.f.first < 0.0 || line_start == 0 && x < self.f.left)
             .then_some(self.f.left)
             .filter(|h| *h > x + EPS && set.is_none_or(|t| t.at > *h));
-        let (at, align) = match (hang, set) {
-            (Some(h), _) => (h, TabAlign::Left),
-            (_, Some(t)) => (t.at, t.align),
+        let (at, align, leader) = match (hang, set) {
+            (Some(h), _) => (h, TabAlign::Left, None),
+            (_, Some(t)) => (t.at, t.align, t.leader),
             _ => {
                 let d = self.r.default_tab;
-                (((x / d + 0.001).floor() + 1.0) * d, TabAlign::Left)
+                (((x / d + 0.001).floor() + 1.0) * d, TabAlign::Left, None)
             }
         };
         if align == TabAlign::Left {
             if at > limit + EPS && modern && x > self.f.left + EPS {
                 return None;
             }
-            return Some((at - x, limit));
+            return Some(Stop { tab: i, width: at - x, reach: limit, leader });
         }
         // TB-05: a stop outside the margin moves to it. One past the indent, where the page numbers of
         // a table of contents stand, does not.
@@ -372,16 +384,14 @@ impl Breaker<'_> {
         if align == TabAlign::Center && x + width + w > margin && modern {
             width = (margin - x - w).max(0.0);
         }
-        Some((
-            width,
-            if at <= limit {
-                limit
-            } else if align == TabAlign::Right {
-                at
-            } else {
-                x + width + w
-            },
-        ))
+        let reach = if at <= limit {
+            limit
+        } else if align == TabAlign::Right {
+            at
+        } else {
+            x + width + w
+        };
+        Some(Stop { tab: i, width, reach, leader })
     }
 
     /// Width of the text from `i` to the next tab or break, and the part before its decimal point.
@@ -422,7 +432,7 @@ impl Breaker<'_> {
         }
         let width_of = |i: usize| {
             if self.is_tab(i) {
-                fill.tabs.iter().find(|(t, _)| *t == i).map_or(0.0, |(_, w)| *w)
+                fill.tabs.iter().find(|t| t.tab == i).map_or(0.0, |t| t.width)
             } else if c[i].kind == Kind::SoftHyphen && i + 1 != content {
                 0.0
             } else {
@@ -433,7 +443,7 @@ impl Breaker<'_> {
         let trailing: f32 = (content..range.end).map(width_of).sum();
         let free = fill.limit - x0 - width;
         // Only what follows the last tab is stretched.
-        let from = fill.tabs.last().map_or(range.start, |(t, _)| t + 1).max(self.s.label.min(content));
+        let from = fill.tabs.last().map_or(range.start, |t| t.tab + 1).max(self.s.label.min(content));
         let stretched = match self.f.align {
             Align::Justify => !last || free < 0.0 && fill.tabs.is_empty(),
             Align::Distribute => true,
@@ -485,7 +495,8 @@ impl Breaker<'_> {
         let mut items = Vec::with_capacity(runs.len());
         for (r, level, gap) in runs {
             let w: f32 = r.clone().map(|i| width_of(i) + if c[i].stretch && i + 1 < content { gap } else { 0.0 }).sum();
-            items.push(Item { clusters: r, x, width: w, rtl: level % 2 == 1, gap });
+            let leader = fill.tabs.iter().find(|t| t.tab == r.start).and_then(|t| t.leader);
+            items.push(Item { clusters: r, x, width: w, rtl: level % 2 == 1, gap, leader });
             x += w;
         }
         Piece { x: start, width: width + if gap != 0.0 { free_used(gap, slack) } else { 0.0 }, items }
@@ -660,7 +671,7 @@ impl ParaBox {
             self.each(item, |c, from, to| {
                 let sign = match c.kind {
                     Kind::Tab => Sign::Tab,
-                    Kind::Object(o) if matches!(s.objects[usize::from(o)], Object::Align(_)) => Sign::Tab,
+                    Kind::Object(o) if matches!(s.objects[usize::from(o)], Object::Align(..)) => Sign::Tab,
                     Kind::Space if c.len > 0 => Sign::Space,
                     Kind::SoftHyphen => Sign::Hyphen,
                     Kind::Break(Force::Line) => Sign::LineBreak,

@@ -1,8 +1,9 @@
 //! What is in the text without being seen: spaces, breaks and hidden letters.
 mod util;
 use util::*;
+use write_doc::{CharChange, PageChange, format::Align};
 use write_layout::line::Sign;
-use write_session::{PdfWishes, Session};
+use write_session::{PdfWishes, Scope, Session};
 
 /// The signs on each line of a paragraph.
 fn signs(s: &Session, para: usize) -> Vec<Vec<Sign>> {
@@ -99,4 +100,15 @@ fn pages_are_counted_as_on_paper() {
     assert_eq!(s.layout().pages.len(), 4);
     let there = [0, 1, 2, 3].map(|n| s.on_paper(n));
     assert_eq!(there, [(0, 3), (1, 3), (1, 3), (2, 3)]);
+}
+
+/// Roman figures have no zero.
+#[test]
+fn a_page_number_that_does_not_show_has_a_look_too() {
+    let mut s = open(&p("one"));
+    s.change_pages(Scope::Sections, &[PageChange::Numbers("upperRoman".into(), Some(0))]).unwrap();
+    s.number_pages(false, Align::Left).unwrap();
+    s.enter_margin(0, false).unwrap();
+    s.format(&CharChange::Bold(true)).unwrap();
+    assert_eq!(s.look().letter(|c| c.bold), Some(true));
 }

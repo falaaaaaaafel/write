@@ -523,6 +523,23 @@ const INSERTS: &[Case] = &[
     ("Header", "<headerReference type=\"default\""),
     ("Footer", "<footerReference type=\"default\""),
     ("Table > Insert Table…", "?Done"),
+    ("Link…", "?This Document"),
+    ("Bookmark…", "?Bookmark name"),
+    ("Cross-reference…", "?Refer to"),
+];
+
+/// The first of them do something only in a table of contents.
+const REFERENCES: &[Case] = &[
+    ("Table of Contents > Contents with a Title", "<pStyle val=\"TOCHeading\"/>"),
+    ("Table of Contents > Contents without a Title", "TOC \\o \"1-3\" \\h \\z \\u"),
+    ("Table of Contents > Custom Table of Contents…", "?Levels"),
+    ("Add Text > Level 1", "<pStyle val=\"Heading1\"/>"),
+    ("Add Text > Level 2", "<pStyle val=\"Heading2\"/>"),
+    ("Add Text > Level 3", "<pStyle val=\"Heading3\"/>"),
+    ("Add Text > Level 1; Add Text > Not Shown", "!<pStyle"),
+    ("Insert Caption…", "?Label"),
+    ("Table of Figures…", "?Captions with the label"),
+    ("Cross-reference…", "?Refer to"),
 ];
 
 #[gpui::test]
@@ -541,6 +558,27 @@ fn insert(cx: &mut TestAppContext) {
         assert_eq!(h.part("document.xml"), start, "{columns} × {rows}: one step back does not undo it");
         h.app.tap(h.tab);
     }
+    h.nothing_is_left();
+}
+
+#[gpui::test]
+fn references(cx: &mut TestAppContext) {
+    let mut h = Hands::new("References tab", written(cx));
+    h.all(REFERENCES.iter().copied());
+    // The rest is for a table that is there.
+    h.press("Add Text > Level 1");
+    h.app.keys("ctrl-home");
+    h.press("Table of Contents > Contents without a Title");
+    h.app.keys("ctrl-end");
+    h.app.typed(" and ebb");
+    h.app.keys("ctrl-home");
+    h.press("Update Table");
+    assert!(h.app.text().starts_with("Tide and ebb"), "{:?}", h.app.text());
+    h.press("Table of Contents > Change This Table…");
+    assert!(h.app.shows("Levels"));
+    h.app.keys("escape");
+    h.press("Table of Contents > Remove This Table");
+    assert_eq!(h.app.text(), "Tide and ebb");
     h.nothing_is_left();
 }
 

@@ -153,6 +153,14 @@ impl Shell {
         opener(image, tone, of, &self.home.spots, self.is_open(of))
     }
 
+    /// The same for a list that has nothing to offer at times.
+    pub(crate) fn opener_if(&self, on: bool, image: &'static str, tone: gpui::Hsla, of: Drop) -> AnyElement {
+        match on {
+            true => self.opener(image, tone, of).into_any_element(),
+            false => big(image, tone, of.name(), Act::Drop(of), false).into_any_element(),
+        }
+    }
+
     pub(crate) fn insert_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         let (blank, page) = self.session(cx, |s| (s.can_break(), s.can_begin_page())).unwrap_or_default();
@@ -177,6 +185,7 @@ impl Shell {
                     .child(big("page-footer", t.rose, "Footer", Act::Margin(true), true))
                     .child(self.opener("page-number", t.rose, Drop::PageNumber)),
             ))
+            .child(self.links())
             .into_any_element()
     }
 
@@ -194,13 +203,7 @@ impl Shell {
                     .child(self.opener("page-turn", t.blue, Drop::Orientation))
                     .child(self.opener("page-size", t.blue, Drop::Size))
                     .child(self.opener("columns", t.blue, Drop::Columns))
-                    .child(match breaks {
-                        true => self.opener("page-break", t.blue, Drop::Breaks).into_any_element(),
-                        false => {
-                            let of = Drop::Breaks;
-                            big("page-break", t.blue, of.name(), Act::Drop(of), false).into_any_element()
-                        }
-                    })
+                    .child(self.opener_if(breaks, "page-break", t.blue, Drop::Breaks))
                     .child(big("page-borders", t.blue, "Page Borders…", Act::PageBorders, true))
                     .child(big("sliders-horizontal", t.quiet, "Page Setup…", Act::PageSetup(0), true)),
             ))

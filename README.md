@@ -5,7 +5,7 @@ ribbon people already know, and shows the parts of a document that are usually h
 
 ![A page with a selected picture in Write, and the pages of each section on the left](docs/gambar/tahap-5-tampilan.png)
 
-> **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures, tables, sections and PDF export work too.
+> **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures, tables, sections, chapter numbers, captions, cross-references, tables of contents and PDF export work too.
 
 Try it (Linux, with [Rust](https://rustup.rs) and the headers of `fontconfig`, `libxkbcommon`, `libxkbcommon-x11` and `libxcb`):
 

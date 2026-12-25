@@ -9,7 +9,7 @@ use krilla::{
 };
 use std::{collections::HashMap, ops::Range, rc::Rc};
 use write_doc::{
-    Pos,
+    Pos, TOP,
     field::{Link, LinkTo, bookmarks},
     model::{Block, IdMap, Para},
 };
@@ -43,8 +43,8 @@ impl<'a> Places<'a> {
 
     /// Finds out about the text in a part, and gives what is in the shapes there.
     fn learn(&mut self, blocks: &'a [Block], part: &'a str) -> Vec<&'a TextBox> {
-        for (name, at) in bookmarks(blocks) {
-            self.bookmarks.entry(name).or_insert(at);
+        for (name, mark) in bookmarks(blocks) {
+            self.bookmarks.entry(name).or_insert(mark.range.start);
         }
         let mut boxes = vec![];
         let mut paras = vec![];
@@ -82,7 +82,17 @@ impl<'a> Places<'a> {
     fn target(&self, to: &LinkTo) -> Option<Target> {
         match to {
             LinkTo::Address(a) => Some(Target::Action(Action::Link(LinkAction::new(plain(a))))),
-            LinkTo::Bookmark(b) => Some(Target::Destination(self.to(*self.bookmarks.get(&b.to_lowercase())?)?.into())),
+            LinkTo::Bookmark(b) => {
+                let to = match self.bookmarks.get(&b.to_lowercase()) {
+                    Some(pos) => self.to(*pos)?,
+                    // The top of the document has a name without a bookmark.
+                    None if b.eq_ignore_ascii_case(TOP) && self.pages.contains(&0) => {
+                        XyzDestination::new(0, Point::from_xy(0.0, 0.0))
+                    }
+                    None => return None,
+                };
+                Some(Target::Destination(to.into()))
+            }
         }
     }
 

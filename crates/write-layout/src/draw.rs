@@ -10,7 +10,7 @@ use crate::{
     shape::{Cluster, Kind, Look, Object},
 };
 use std::sync::Arc;
-use write_doc::format::{Border, CharFormat, LineStyle, Rgb};
+use write_doc::format::{Border, CharFormat, LineStyle, Rgb, TabAlign};
 
 /// What pages are drawn on. Places are in points from the top left corner of the page, and what comes
 /// later covers what came before.
@@ -30,6 +30,10 @@ pub trait Canvas {
     fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, color: Rgb);
     /// The letters of one line.
     fn letters(&mut self, para: &ParaBox, letters: &[Letter]);
+    /// The signs in front of the tab stops of one line, which say nothing.
+    fn leaders(&mut self, para: &ParaBox, letters: &[Letter]) {
+        self.letters(para, letters);
+    }
     /// A picture, cut out along its outline, and whether it could be drawn. Its line is drawn by itself.
     fn image(&mut self, area: Rect, image: &Image) -> bool;
     /// A shape with one path. Its fill is a colour or a blend.
@@ -317,6 +321,7 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
     let mut boxes: Vec<Span<(Border, u16)>> = Vec::new();
     let mut stripes: Vec<Span<(Stripe, Rgb)>> = Vec::new();
     let mut letters: Vec<Letter> = Vec::new();
+    let mut leaders: Vec<Letter> = Vec::new();
     let mut across: Vec<(f32, f32, f32)> = Vec::new();
     for item in l.pieces.iter().flat_map(|p| &p.items) {
         let mut n = item.clusters.start;
@@ -336,6 +341,14 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
             let color = ink(f.color, back.or(ground));
             for s in lines_of(f, look, face, c.kind) {
                 extend(&mut stripes, a, z, (s, s.border.color.unwrap_or(color)));
+            }
+            let leader = item.leader.and_then(|s| shaped.leaders.iter().find(|l| l.sign == s && l.tab == c.look));
+            if let Some(l) = leader {
+                let look = &shaped.looks[usize::from(l.look)];
+                let face = &faces[usize::from(look.face.0)];
+                let y = base - look.rise;
+                let new = |x| Letter { glyph: l.glyph, x, y, color, look, face, cluster: c, label };
+                leaders.extend(l.places(x + a..x + z).map(new));
             }
             if let Kind::Object(o) = c.kind {
                 if let Object::Rule(_) = shaped.objects[usize::from(o)] {
@@ -366,6 +379,15 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
     for (a, z, y) in across {
         let border = Border { style: LineStyle::Single, width: 0.5, space: 0.0, color: None };
         on.rule((x + a, y), (x + z, y), &border, ink(None, ground));
+    }
+    // TB-09
+    for t in para.format.tabs.iter().filter(|t| t.align == TabAlign::Bar) {
+        let x = x + if para.format.bidi { para.width - t.at } else { t.at };
+        let border = Border { style: LineStyle::Single, width: 0.5, space: 0.0, color: None };
+        on.rule((x, y), (x, y + l.height), &border, ink(None, ground));
+    }
+    if !leaders.is_empty() {
+        on.leaders(para, &leaders);
     }
     if !letters.is_empty() {
         on.letters(para, &letters);

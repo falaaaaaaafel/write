@@ -62,7 +62,7 @@ fn told(d: &Document) -> (String, Vec<String>) {
 
 fn go(d: &mut Document, part: std::ops::Range<usize>, to: usize) -> (String, Vec<String>) {
     let before = d.save().unwrap();
-    d.edit(None, |e| e.move_blocks(part, to).map(|_| None)).unwrap();
+    d.edit(None, |e| e.move_blocks(part, to, &mut vec![]).map(|_| None)).unwrap();
     assert!(d.is_current());
     let out = told(d);
     d.undo().unwrap();
@@ -248,7 +248,7 @@ fn what_marks_a_part_goes_along() {
     // Marks alone are no text to move or to take away.
     let mut d = text("<1 a 1>");
     d.edit(None, |e| {
-        assert!(e.remove_blocks(0..1)? && e.move_blocks(0..1, 3)?);
+        assert!(e.remove_blocks(0..1)? && e.move_blocks(0..1, 3, &mut vec![])?);
         Ok(None)
     })
     .unwrap();
@@ -303,7 +303,7 @@ fn nothing_moves_into_a_field() {
     for (part, to, moved) in [(4..5, 3, false), (0..1, 2, false), (4..5, 1, true), (0..1, 4, true)] {
         let mut done = None;
         d.edit(None, |e| {
-            done = Some(e.move_blocks(part.clone(), to)?);
+            done = Some(e.move_blocks(part.clone(), to, &mut vec![])?);
             Ok(None)
         })
         .unwrap();
@@ -325,7 +325,7 @@ fn half_a_field_does_not_move() {
     let mut done = true;
     for (part, moved) in [(1..3, false), (2..4, false), (1..4, true), (2..3, true)] {
         d.edit(None, |e| {
-            done = e.move_blocks(part.clone(), 0)?;
+            done = e.move_blocks(part.clone(), 0, &mut vec![])?;
             Ok(None)
         })
         .unwrap();

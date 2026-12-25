@@ -41,7 +41,9 @@ impl Session {
     }
 
     /// Prepares to make a PDF file of the document as it is now.
-    pub fn pdf(&self, wishes: Wishes) -> MakingPdf {
+    pub fn pdf(&mut self, wishes: Wishes) -> MakingPdf {
+        // As with saving, what cannot be brought up to date stays as it was.
+        _ = self.freshen();
         MakingPdf {
             time: SystemTime::now(),
             layout: self.layout().clone(),

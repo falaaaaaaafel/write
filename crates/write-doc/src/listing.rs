@@ -1,0 +1,213 @@
+//! Making, changing and removing tables of contents and lists of figures.
+use crate::{
+    Editor, Moved, Pos, Result, Selection, Snapshot, StyleDraft,
+    contents::leader,
+    field::{Field, field_items},
+    format::{Formats, leader_name},
+    lists::list_props,
+    model::{Block, Group, GroupKind, NodeId, Obj, Para, Props},
+    toc::Plan,
+};
+use std::{ops::RangeInclusive, sync::Arc};
+
+/// A table of contents or a list of figures as one asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub plan: Plan,
+    /// What fills the space before the pages.
+    pub leader: Option<char>,
+}
+
+impl Contents {
+    /// One of the headings down to a level.
+    pub fn headings(down_to: usize) -> Contents {
+        let headings: Option<RangeInclusive<usize>> = Some(1..=down_to);
+        let plan = Plan { headings, outline: true, links: true, web: true, ..Plan::default() };
+        Contents { plan, leader: Some('.') }
+    }
+
+    /// One of the captions with a label.
+    pub fn figures(label: &str) -> Contents {
+        let captions = Some(label.split_whitespace().collect::<Vec<_>>().join(" "));
+        let plan = Plan { captions, of_figures: true, links: true, web: true, ..Plan::default() };
+        Contents { plan, leader: Some('.') }
+    }
+}
+
+/// The name that Word has for the ready-made ones, by which it finds them.
+const GALLERY: &str = "Table of Contents";
+
+/// The ready-made table that a paragraph is in, with its title.
+fn boxed(blocks: &[Block], para: NodeId) -> Option<&Arc<Group>> {
+    let Block::Group(g) = blocks.iter().find(|b| b.holds(para))? else { return None };
+    let own = g.kind == GroupKind::Wrap && g.shell.contains(&format!("w:docPartGallery w:val=\"{GALLERY}\""));
+    if own { Some(g) } else { boxed(&g.kids, para) }
+}
+
+impl Snapshot {
+    /// The field of the table of contents or the list of figures at a place in the text. Its title is part of it, but
+    /// not the paragraph after it that has nothing of it but its end.
+    pub fn table_at(&self, pos: Pos) -> Option<Field<Pos>> {
+        let body = self.body();
+        let paras = body.paras();
+        let order = |id: NodeId| paras.iter().position(|p| p.id == id);
+        let here = order(pos.para)?;
+        let titled = boxed(&body.blocks, pos.para).map(|g| g.paras().iter().map(|p| p.id).collect::<Vec<_>>());
+        let around = |f: &Field<Pos>| {
+            let (Some(a), Some(z)) = (order(f.range.start.para), order(f.range.end.para)) else { return false };
+            let after = here == a && pos.at < f.range.start.at || here == z && pos.at > f.range.end.at;
+            let empty = a != z && here == z && paras[z].plain_in(0..f.range.end.at).is_empty();
+            let titled = titled.as_ref().is_some_and(|t| t.contains(&f.range.start.para));
+            (a..=z).contains(&here) && !after && !empty || titled && here < a
+        };
+        body.fields().into_iter().find(|f| f.name() == "TOC" && around(f))
+    }
+
+    /// The table at a place in the text, as it was asked for.
+    pub fn contents_at(&self, formats: &Formats, pos: Pos) -> Option<Contents> {
+        let f = self.table_at(pos)?;
+        let ids = self.body().paras().into_iter().map(|p| p.id).skip_while(|id| *id != f.range.start.para);
+        let mut last = false;
+        let lines: Vec<_> = ids.take_while(|id| !std::mem::replace(&mut last, *id == f.range.end.para)).collect();
+        Some(Contents { plan: Plan::read(&f.parts())?, leader: leader(formats, self, &lines) })
+    }
+}
+
+/// Whether nothing can be seen in a part of a paragraph.
+fn bare(p: &Para, from: usize, to: usize) -> bool {
+    p.spans().filter(|(at, r)| *at < to && from < at + r.len).all(|(_, r)| r.obj.as_ref().is_some_and(Obj::is_mark))
+}
+
+/// What the paragraph with the beginning of a table says for the lines that it gets.
+fn tabs_for(leader: Option<char>) -> String {
+    let leader = leader.and_then(leader_name).map(|l| format!(" w:leader=\"{l}\"")).unwrap_or_default();
+    format!("<w:tabs><w:tab w:val=\"right\"{leader} w:pos=\"9016\"/></w:tabs>")
+}
+
+impl Editor<'_> {
+    /// Puts a table at a place in the text, between paragraphs. It has no lines until the fields are brought up to
+    /// date.
+    pub fn insert_contents(&mut self, at: Pos, c: &Contents, titled: bool, moved: &mut Vec<Moved>) -> Result<()> {
+        let p = self.para(at.para)?;
+        let (first, last) = (bare(&p, 0, at.at), bare(&p, at.at, p.len()));
+        let ends = p.props.has("sectPr");
+        // An empty paragraph makes room for it.
+        let instead = p.is_empty() && !titled && !ends;
+        let after = !first && last && !ends;
+        if !first && !after {
+            let to = self.split(at)?;
+            moved.push(Moved::Rest { from: at, to });
+        }
+        let look = Props::default();
+        let tabs = tabs_for(c.leader);
+        let table = format!("<w:p><w:pPr>{tabs}</w:pPr></w:p>");
+        let xml = match titled {
+            true => {
+                let style = self.usual_style("TOC Heading")?;
+                // Where the style gets the number of a chapter only because it looks like one, the title has none.
+                let numbered = style
+                    .as_ref()
+                    .and_then(|s| StyleDraft::of(self.snapshot(), s))
+                    .is_some_and(|d| !d.para.has("numPr") && d.numbered_above(self.snapshot()));
+                let mut style = style.map(|s| format!("<w:pStyle w:val=\"{s}\"/>")).unwrap_or_default();
+                if numbered {
+                    style += &list_props(0, 0);
+                }
+                format!(
+                    "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"{GALLERY}\"/><w:docPartUnique/></w:docPartObj></w:sdtPr>\
+                     <w:sdtContent><w:p><w:pPr>{style}</w:pPr><w:r><w:t>Contents</w:t></w:r></w:p>{table}</w:sdtContent></w:sdt>"
+                )
+            }
+            false => table,
+        };
+        let new = self.insert_xml(at.para, !first, &xml)?.pop();
+        let head = match new {
+            Some(id) if titled => self.paras_in(id)?.pop(),
+            other => other,
+        };
+        // A cell of a table ends with a paragraph, and so does a document.
+        if let Some(id) = new.filter(|_| titled)
+            && self.neighbour(id, true)?.is_none()
+        {
+            self.insert_xml(id, true, "<w:p/>")?;
+        }
+        let Some(head) = head else { return Err(crate::Error::Edit("there is no place for a table".into())) };
+        let end = self
+            .insert_items(Pos { para: head, at: 0 }, &field_items(&self.code_for(&c.plan, None), "", &look, &look))?;
+        if instead {
+            self.remove(at.para)?;
+            moved.push(Moved::Gone { para: at.para, to: end });
+        }
+        Ok(())
+    }
+
+    /// The code for a table, with styles and levels parted as they were, or else as the document parts lists.
+    fn code_for(&self, plan: &Plan, was: Option<Plan>) -> String {
+        let semicolons = match was.filter(|w| !w.styles.is_empty()) {
+            Some(was) => was.semicolons,
+            None => {
+                let sign = self.setting("listSeparator").and_then(|xml| crate::xml::parse_fragment(&xml).ok());
+                sign.is_some_and(|e| e.val() == Some(";"))
+            }
+        };
+        Plan { semicolons, ..plan.clone() }.code()
+    }
+
+    /// Asks for something else from the table with this field. Its lines are written anew when the fields are
+    /// brought up to date.
+    pub fn change_contents(&mut self, f: &Field<Pos>, c: &Contents, moved: &mut Vec<Moved>) -> Result<()> {
+        let head = f.range.start.para;
+        let p = self.para(head)?;
+        // Of a field over more paragraphs, this is what is in the first.
+        let end = |pos: Pos| if pos.para == head { pos.at } else { p.len() };
+        let own = Field {
+            range: f.range.start.at..end(f.range.end),
+            result: end(f.result.start)..end(f.result.end),
+            code: f.code.clone(),
+            locked: f.locked,
+        };
+        self.set_code(head, &own, &self.code_for(&c.plan, Plan::read(&f.parts())), moved)?;
+        let props = self.para(head)?.props.with("tabs", Some(&tabs_for(c.leader)));
+        self.set_props(head, &props)
+    }
+
+    /// Takes a table away with its title, and returns where that was.
+    pub fn remove_contents(&mut self, f: &Field<Pos>) -> Result<Pos> {
+        let snap = self.snapshot().clone();
+        let titled = boxed(&snap.body().blocks, f.range.start.para);
+        let whole = |g: &&Arc<Group>| {
+            let paras = g.paras();
+            paras.iter().any(|p| p.id == f.range.end.para) && !paras.iter().any(|p| p.props.has("sectPr"))
+        };
+        let gone = match titled.filter(whole) {
+            Some(g) => g.id,
+            None => {
+                let at = self.delete(f.range.start, f.range.end)?;
+                let p = self.para(at.para)?;
+                if !p.is_empty() || p.props.has("sectPr") {
+                    return Ok(at);
+                }
+                at.para
+            }
+        };
+        // Something has to be left where it was.
+        let next = match self.neighbour(gone, true)? {
+            Some(id) => id,
+            None => match self.insert_xml(gone, true, "<w:p/>")?.pop() {
+                Some(id) => id,
+                None => return Ok(f.range.start),
+            },
+        };
+        self.remove(gone)?;
+        let para = if self.is_para(next)? { Some(next) } else { self.paras_in(next)?.first().copied() };
+        Ok(para.map_or(f.range.start, |para| Pos { para, at: 0 }))
+    }
+}
+
+impl Snapshot {
+    /// Whether a table can be put at a place: in the text itself, and not in another one.
+    pub fn takes_contents(&self, s: Selection) -> bool {
+        let fits = |pos: Pos| self.body().para(pos.para).is_some() && self.table_at(pos).is_none();
+        fits(s.head) && (s.anchor == s.head || fits(s.anchor))
+    }
+}

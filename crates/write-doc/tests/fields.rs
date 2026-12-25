@@ -98,19 +98,88 @@ fn fields_may_be_inside_others() {
     assert_eq!(p.fields()[1].range, 0..p.len());
 }
 
+/// A table of contents begins in one paragraph and ends in another.
+#[test]
+fn a_field_may_go_over_several_paragraphs() {
+    let entry = |n: &str| field(&format!(" PAGEREF _Toc{n} \\h "), &t(n));
+    let whole = field(" TOC \\o ", &format!("{}</w:p><w:p>{}</w:p><w:p>", entry("4"), entry("5")));
+    let d = open(&format!("<w:p>{}{whole}{}</w:p><w:p>{}</w:p>", t("a"), t("b"), field(" PAGE ", "")));
+    let story = d.snapshot().body();
+    let paras = story.paras();
+    let at = |n: usize, at: usize| Pos { para: paras[n].id, at };
+    let all = story.fields();
+    let names: Vec<_> = all.iter().map(|f| (f.name(), f.parts().arg().unwrap_or_default().to_string())).collect();
+    let is = |name: &str, first: &str| (name.to_string(), first.to_string());
+    assert_eq!(names, [is("PAGEREF", "_Toc4"), is("PAGEREF", "_Toc5"), is("TOC", ""), is("PAGE", "")]);
+    assert_eq!((all[2].range.clone(), all[2].result.clone()), (at(0, 1)..at(2, 1), at(0, 4)..at(2, 0)));
+    // Each paragraph alone knows what of it is its code.
+    assert_eq!(paras[0].fields().iter().map(|f| f.name()).collect::<Vec<_>>(), ["PAGEREF"]);
+    let begun = paras[0].fields_begun();
+    assert_eq!(begun.iter().map(|f| f.name()).collect::<Vec<_>>(), ["PAGEREF", "TOC"]);
+    assert_eq!((begun[1].range.clone(), begun[1].result.clone()), (1..paras[0].len(), 4..paras[0].len()));
+    assert_eq!(paras.iter().map(|p| p.plain()).collect::<Vec<_>>(), ["a4", "5", "b", ""]);
+}
+
+#[test]
+fn the_code_of_a_field_is_no_text() {
+    let hyphen = "<w:r><w:noBreakHyphen/></w:r>";
+    let plain = |xml: &str| {
+        let d = open(&format!("<w:p>{xml}</w:p>"));
+        let p = d.snapshot().body().paras()[0].clone();
+        (p.plain(), p.fields().first().map(|f| f.code.clone()))
+    };
+    let code =
+        |xml: &str| field("X", &t("9")).replacen("</w:instrText></w:r>", &format!("</w:instrText></w:r>{xml}"), 1);
+    let is = |text: &str, code: &str| (text.to_string(), Some(code.to_string()));
+    assert_eq!(plain(&(t("a") + &code(hyphen) + hyphen + &t("b"))), is("a9-b", "X-"));
+    assert_eq!(plain(&code(&t("quoted"))), is("9", "Xquoted"));
+    // One that does not even get to its result is no field.
+    assert_eq!(
+        plain(&(t("a") + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>" + &t("b"))),
+        ("ab".to_string(), None)
+    );
+}
+
+#[test]
+fn a_field_can_be_locked() {
+    let locked = |xml: &str| {
+        let d = open(&format!("<w:p>{xml}</w:p>"));
+        d.snapshot().body().paras()[0].fields()[0].locked
+    };
+    let begin = "w:fldCharType=\"begin\"";
+    let with = |attr: &str| field(" SEQ a ", &t("1")).replacen(begin, &format!("{begin} {attr}"), 1);
+    assert_eq!([with(""), with("w:fldLock=\"1\""), with("w:fldLock=\"0\"")].map(|x| locked(&x)), [false, true, false]);
+    let simple = |attr: &str| format!("<w:fldSimple w:instr=\" SEQ a \" {attr}>{}</w:fldSimple>", t("1"));
+    assert_eq!([simple(""), simple("w:fldLock=\"true\"")].map(|x| locked(&x)), [false, true]);
+}
+
 #[test]
 fn bookmarks_are_found_by_name() {
-    let mark = |name: &str| format!("<w:bookmarkStart w:id=\"1\" w:name=\"{name}\"/><w:bookmarkEnd w:id=\"1\"/>");
+    let begin = |id: u32, name: &str| format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>");
+    let end = |id: u32| format!("<w:bookmarkEnd w:id=\"{id}\"/>");
+    let mark = |name: &str| begin(1, name) + &end(1);
     let cell = format!("<w:tbl><w:tr><w:tc><w:p>{}{}</w:p></w:tc></w:tr></w:tbl>", t("in a cell"), mark("Cell"));
     let d = open(&format!(
-        "<w:p>{}{}</w:p>{}<w:p>{}</w:p>{cell}<w:p/>",
+        "<w:p>{}{}</w:p>{}{}<w:p>{}{}{}</w:p>{}{cell}<w:p/>",
         t("one"),
         mark("A &amp; B"),
         mark("Between"),
-        t("two")
+        begin(2, "Long") + &begin(3, "Endless"),
+        begin(4, "Word"),
+        t("two"),
+        end(4),
+        end(2),
     ));
     let paras = d.snapshot().body().paras();
-    let marks = bookmarks(&d.snapshot().body().blocks);
-    let at = |para: usize, at| Pos { para: paras[para].id, at };
-    assert_eq!((marks["a & b"], marks["between"], marks["cell"]), (at(0, 3), at(1, 0), at(2, 9)));
+    let marks: std::collections::HashMap<String, std::ops::Range<Pos>> =
+        bookmarks(&d.snapshot().body().blocks).into_iter().map(|(key, m)| (key, m.range)).collect();
+    let at = |para: usize, from: usize, to: usize| {
+        Pos { para: paras[para].id, at: from }..Pos { para: paras[para].id, at: to }
+    };
+    assert_eq!(
+        (marks["a & b"].clone(), marks["between"].clone(), marks["cell"].clone()),
+        (at(0, 3, 4), at(1, 0, 0), at(2, 9, 10))
+    );
+    assert_eq!((marks["word"].clone(), marks["long"].clone()), (at(1, 0, 4), at(1, 0, 5)));
+    assert_eq!(marks["endless"], at(1, 0, 0).start..at(3, 0, 0).end);
 }

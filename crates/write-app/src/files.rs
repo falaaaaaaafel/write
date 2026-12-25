@@ -206,6 +206,7 @@ impl Shell {
                 } else if let Some(text) = font_problem() {
                     self.problem = Some(text);
                 }
+                let old = session.asks_for_update().then(|| session.name());
                 let desk = cx.new(|cx| Desk::new(session, w, cx));
                 desk.update(cx, |d, cx| {
                     d.show_structure(self.show_structure, cx);
@@ -226,6 +227,13 @@ impl Shell {
                     self.keep(cx, Some(lost));
                 }
                 self.name_window(w, cx);
+                if let Some(name) = old {
+                    let text = "This document asks for its fields to be updated, such as page numbers, references \
+                                and the table of contents. What they show now may be out of date.";
+                    let answers =
+                        vec![("Update", Act::UpdateAll, Weight::Main), ("Not Now", Act::Escape, Weight::Other)];
+                    self.question = Some(Question::new(format!("Update “{name}”?"), text, answers, w, cx));
+                }
             }
             Err(e) => {
                 log::error!("opening: {}", kind(&e));

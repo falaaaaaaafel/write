@@ -21,7 +21,7 @@ Tanggal riset: 23 Desember 2026. Dokumen ini punya dua bagian: **Bagian A** beri
 | **U** | Saya ukur sendiri di sini |
 | **?** | Tidak diketahui atau sumber saling bertentangan |
 
-Ada 246 aturan ber-ID di Bagian A. Yang statusnya "D" saja (85 aturan) paling perlu diuji ulang sebelum dianggap pasti.
+Ada 249 aturan ber-ID di Bagian A. Yang statusnya "D" saja (85 aturan) paling perlu diuji ulang sebelum dianggap pasti.
 
 Bila S dan M berbeda, **ikuti M**: tujuannya cocok dengan Word, bukan dengan standar.
 
@@ -161,6 +161,8 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | TB-05 | Tab kanan/tengah/desimal melewati indentasi kanan | Selama masih di dalam margin, tab itu tetap dipakai dan teks sesudahnya boleh sampai ke situ (nomor halaman daftar isi). Melewati margin, mode 15 menjepitnya ke margin; mode ≤14 memakainya apa adanya. | PDF Word; DX; DL TA3–TA7 | U, D |
 | TB-06 | Tab desimal, teks tanpa pemisah desimal | Rata setelah digit terakhir. | OI §2.1.548 | M |
 | TB-07 | `w:ptab` | Dihitung terhadap kotak margin, bukan tab paragraf. | DX | D |
+| TB-08 | Tab dengan `leader` | Tanda pengisi digambar dengan font, ukuran, dan warna run tab itu. Jaraknya sama dengan lebar tandanya pada kisi ¼ pt (dibulatkan ke atas mulai 0,46 langkah). Tempatnya kelipatan jarak itu, dihitung dari tepi kiri **halaman**, dan hanya tempat yang utuh di dalam ruang tab yang terisi; karena itu titik antarbaris sejajar, dan tidak menempel ke teks di kedua ujungnya. `heavy` tampak sama dengan `underscore`. | PDF Word `cases/tab-leader-fill`; DX | U, D |
+| TB-09 | `<w:tab w:val="bar"/>` | Bukan tempat berhenti, melainkan garis tegak di setiap baris paragraf itu. Tebalnya belum terukur: tidak ada PDF Word di korpus yang memuatnya. Write memakai 0,5 pt. | P1 §17.3.1.37 | S, ? |
 | HY-01 | `autoHyphenation` tidak ada | Tanpa pemenggalan. | P1 §17.15.1.10 | S |
 | HY-02 | `autoHyphenation` menyala, tanpa `hyphenationZone` | **Bertentangan.** Standar: zona 360 tw. Microsoft: bergantung bahasa sistem operasi. Uji mode 15: zona tidak dipakai sama sekali; Word memenggal bila potongan dua huruf muat, dan kata empat huruf dibiarkan utuh. | P1 §17.15.1.53; OI §2.1.405; DL HY1–HY13 | ? |
 | HY-03 | Run dengan `noProof` | Tidak dipenggal. | OI §2.1.84 | M |
@@ -364,6 +366,7 @@ Diukur dari PDF buatan Word dalam korpus.
 | FD-09 | `SEQ Gambar \* ARABIC`, `\r 5`, `\c`, `\s 1` | Berikutnya; mulai lagi dari 5; ulangi nomor sebelumnya; mulai lagi setelah setiap Heading 1. Huruf besar-kecil nama tidak dibedakan. | P1 §17.16.5.56; DL Q1–Q14 | S, D |
 | FD-10 | `PAGEREF x \p` | "above" atau "below" bila sehalaman, selain itu "on page N". | DL FD2, PF1–PF3 | D |
 | FD-11 | `REF x \r`, `\n`, `\w` | Nomor paragraf dalam konteks relatif, tanpa konteks, dan penuh. | P1 §17.16.5.51; OI §2.1.488 | S, M |
+| FD-12 | Paragraf biasa yang **dimulai** dengan gaya karakter milik sebuah judul (`Heading 2 Char`) | Bagian itu saja yang masuk daftar isi, pada tingkat judulnya, tanpa nomor. Bagian yang sama di tengah kalimat tidak ikut. | dua dokumen simpanan Word di korpus | U |
 | CT-01 | Sumber sitasi | Part `customXml/itemN.xml` dengan namespace `…/officeDocument/2006/bibliography`, akar `b:Sources` (atribut `SelectedStyle`, `StyleName`), tiap `b:Source` punya `b:Tag`. | P1 §22.6 | S |
 | CT-02 | `CITATION Tag \p 12 \n \y \t \f "lihat " \s ", dst." \m Tag2` | `\p` halaman, `\v` jilid, `\f` awalan, `\s` akhiran, `\n` tanpa nama, `\y` tanpa tahun, `\t` tanpa judul, `\m` sumber tambahan. Biasanya dibungkus SDT `w:citation`. | P1 §17.16.5.8; OI §2.1.458 | S, M |
 | CT-03 | `BIBLIOGRAPHY` | Hasilnya disimpan sebagai paragraf biasa di dalam field. Pertahankan hasil lama bila gaya sitasinya tidak dikenal. | P1 §17.16.5.7; OI §2.1.457 | S, M |

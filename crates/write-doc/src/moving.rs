@@ -2,7 +2,7 @@
 //! last paragraph, so that alone would change pages far from there. Here text that stays keeps its pages,
 //! sections that move as a whole take theirs along, and anything else joins the section where it goes.
 use crate::{
-    Editor, Pos, Result,
+    Editor, Moved, Pos, Result,
     format::on,
     model::*,
     order,
@@ -133,11 +133,7 @@ fn whole_fields(blocks: &[Block]) -> bool {
     let mut whole = true;
     let mut look = |p: &std::sync::Arc<Para>| {
         for o in p.runs.iter().filter_map(|r| r.obj.as_ref()).filter(|o| o.name() == "w:fldChar") {
-            match o.el().and_then(|e| e.attr("w:fldCharType").map(str::to_string)).as_deref() {
-                Some("begin") => depth += 1,
-                Some("end") => depth -= 1,
-                _ => {}
-            }
+            depth += o.nests();
             whole &= depth >= 0;
         }
     };
@@ -175,16 +171,16 @@ fn alike(a: &Setup, b: &Setup) -> bool {
 impl Editor<'_> {
     /// Moves a part of the body before another block, or to the end. Returns whether that can be: half of a
     /// field stays where it is.
-    pub fn move_blocks(&mut self, part: Range<usize>, to: usize) -> Result<bool> {
-        self.put_blocks(part, Some(to))
+    pub fn move_blocks(&mut self, part: Range<usize>, to: usize, moved: &mut Vec<Moved>) -> Result<bool> {
+        self.put_blocks(part, Some(to), moved)
     }
 
     /// Takes a part of the body away, with the sections that are all in it.
     pub fn remove_blocks(&mut self, part: Range<usize>) -> Result<bool> {
-        self.put_blocks(part, None)
+        self.put_blocks(part, None, &mut Vec::new())
     }
 
-    fn put_blocks(&mut self, part: Range<usize>, to: Option<usize>) -> Result<bool> {
+    fn put_blocks(&mut self, part: Range<usize>, to: Option<usize>, moved: &mut Vec<Moved>) -> Result<bool> {
         let snap = self.snapshot().clone();
         let all = &snap.body().blocks;
         let last = all.len() - usize::from(matches!(all.last(), Some(Block::Section(_))));
@@ -225,7 +221,7 @@ impl Editor<'_> {
             let (first, second) =
                 if to > part.end { (part.clone(), part.end..to) } else { (to..part.start, part.clone()) };
             self.reorder(blocks, part, to)?;
-            let gone = self.begin_again(&blocks[first], &blocks[second])?;
+            let gone = self.begin_again(&blocks[first], &blocks[second], moved)?;
             self.set_up(blocks, &setups, &stretches)?;
             for id in gone {
                 self.remove(id)?;
@@ -236,7 +232,7 @@ impl Editor<'_> {
 
     /// Two parts have changed places. What began in the first and ended in the second begins with the second
     /// now, or it would end before it begins. Returns the blocks that have to go for it.
-    fn begin_again(&mut self, first: &[Block], second: &[Block]) -> Result<Vec<NodeId>> {
+    fn begin_again(&mut self, first: &[Block], second: &[Block], moved: &mut Vec<Moved>) -> Result<Vec<NodeId>> {
         let mut gone = Vec::new();
         for (what, xml, place) in marks(first, true).into_iter().rev() {
             if !has_mark(second, false, &what) {
@@ -245,7 +241,10 @@ impl Editor<'_> {
             self.insert_xml(second[0].id(), false, &xml)?;
             match place {
                 Place::Block(id) => gone.push(id),
-                Place::Text(at) => self.take_object(at)?,
+                Place::Text(at) => {
+                    self.take_object(at)?;
+                    moved.push(Moved::Text { at, old: 1, new: 0 });
+                }
             }
         }
         Ok(gone)

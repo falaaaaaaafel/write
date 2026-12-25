@@ -2,11 +2,13 @@
 use crate::{
     act::{Act, Work},
     amount::Measure,
+    choices::settings,
     clipboard::{self, Taken},
     files::paper as paper_size,
     grips::{self, Grab, Outcome},
     kit::{Blink, chip, icon, press, scroll_bar},
     lines::{self, Pull},
+    links::LinkSpot,
     pages::margin_name,
     paint::{Painter, View, stroke},
     pictures::Pictures,
@@ -24,9 +26,16 @@ use gpui::{
     ScrollDelta, ScrollEvent, SharedString, Subscription, Task, Window, accesskit::ActionData, canvas, div, fill,
     point, prelude::*, px, size,
 };
-use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use write_doc::{
-    Keep, Like, ParaChange, Pos,
+    Contents, Keep, Like, ParaChange, Pos,
     format::{Align, LineStyle},
     model::IdMap,
 };
@@ -98,6 +107,9 @@ struct Carry {
     copy: bool,
 }
 
+/// How long after a change the fields follow. That is longer than between two keys.
+const SETTLE_AFTER: Duration = Duration::from_millis(400);
+
 /// How far the mouse goes before what it holds comes along.
 const FIRM: f32 = 4.0;
 
@@ -113,10 +125,10 @@ pub struct Desk {
     painter: Rc<RefCell<Painter>>,
     focus: FocusHandle,
     zoom: Zoom,
-    spread: Spread,
+    pub(crate) spread: Spread,
     /// The size of the desk in the window.
     room: (f32, f32),
-    scroll: (f32, f32),
+    pub(crate) scroll: (f32, f32),
     /// Where the desk begins in the window.
     origin: Point<Pixels>,
     hold: Option<Fixed>,
@@ -143,9 +155,16 @@ pub struct Desk {
     landing: Option<(Caret, Vec<PathBuf>)>,
     /// Scrolls on while the mouse is held above or below the desk.
     rolling: Option<Task<()>>,
+    /// Brings fields up to date once the user stops for a moment.
+    settling: Option<Task<()>>,
+    /// How long the user has to stop for that. It is longer in a document where it takes long.
+    settle_after: Duration,
     /// How far from the left the caret stays while it goes by whole screens.
     column: Option<f32>,
     cursor: CursorStyle,
+    /// The link under the mouse, and whether the key is down with which a click goes where it leads.
+    pub(crate) link: Option<LinkSpot>,
+    following: bool,
     /// What is looked for, and how much of the desk is covered at the top while it is.
     query: Option<Query>,
     cover: f32,
@@ -226,8 +245,12 @@ impl Desk {
             spot: None,
             landing: None,
             rolling: None,
+            settling: None,
+            settle_after: SETTLE_AFTER,
             column: None,
             cursor: CursorStyle::IBeam,
+            link: None,
+            following: false,
             query: None,
             cover: 0.0,
             found: None,
@@ -466,7 +489,7 @@ impl Desk {
     }
 
     /// A place in the window as a place on the desk.
-    fn local(&self, p: Point<Pixels>) -> (f32, f32) {
+    pub(crate) fn local(&self, p: Point<Pixels>) -> (f32, f32) {
         (f32::from(p.x - self.origin.x), f32::from(p.y - self.origin.y))
     }
 
@@ -513,8 +536,41 @@ impl Desk {
         }
         self.column = None;
         self.stir(cx);
+        self.settle_soon(cx);
         cx.notify();
         out
+    }
+
+    fn settle_soon(&mut self, cx: &mut Context<Self>) {
+        let after = self.settle_after;
+        self.settling = self.session.borrow().is_stale().then(|| {
+            cx.spawn(async move |me, cx| {
+                loop {
+                    cx.background_executor().timer(after).await;
+                    if me.update(cx, Self::settle).unwrap_or(true) {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
+    /// Brings fields up to date, unless the mouse holds on to something. What is seen stays in its place.
+    fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+        let held = self.held.is_some() || self.grab.is_some() || self.line.is_some() || self.carry.is_some();
+        if held || self.landing.is_some() || cx.has_active_drag() {
+            return false;
+        }
+        let before = self.focus_at();
+        let begun = Instant::now();
+        self.tell(cx, Session::freshen);
+        self.settle_after = SETTLE_AFTER.max(begun.elapsed() * 4);
+        if let (Some((_, a)), Some((_, b))) = (before, self.focus_at())
+            && (self.scroll.1..self.scroll.1 + self.room.1).contains(&a.y)
+        {
+            self.scroll_by(0.0, b.y - a.y, cx);
+        }
+        true
     }
 
     /// Changes the document. When that fails, the user hears why.
@@ -698,6 +754,22 @@ impl Desk {
             Act::SetList(kind) => drop(self.edit(cx, |s| s.set_list(kind.as_ref()))),
             Act::Style(name) => drop(self.edit(cx, |s| s.use_named(name))),
             Act::MatchStyle(name) => drop(self.edit(cx, |s| s.match_named(name))),
+            Act::Contents(levels, titled) => {
+                _ = self.edit(cx, |s| s.insert_contents(&Contents::headings(*levels), *titled));
+            }
+            Act::UpdateContents => drop(self.edit(cx, Session::renew_contents)),
+            Act::RemoveContents => drop(self.edit(cx, Session::remove_contents)),
+            Act::ContentsLevel(level) => drop(self.edit(cx, |s| s.set_contents_level(*level))),
+            Act::UpdateAll => drop(self.edit(cx, Session::renew)),
+            Act::UpdateFields => drop(self.edit(cx, |s| match s.contents_here() {
+                Some(_) => s.renew_contents(),
+                None => s.renew(),
+            })),
+            Act::OpenLink => {
+                let here = self.session.borrow().link_here();
+                here.iter().for_each(|l| self.open_link(&l.to, cx));
+            }
+            Act::RemoveLink => drop(self.edit(cx, Session::remove_link)),
             Act::RestartNumbers => drop(self.edit(cx, |s| s.restart_numbers(1))),
             Act::ContinueNumbers => drop(self.edit(cx, Session::continue_numbers)),
             Act::PageBreak => drop(self.edit(cx, Session::page_break)),
@@ -745,7 +817,12 @@ impl Desk {
             Act::PictureWidth(v) => drop(self.edit(cx, |s| s.size_picture(Some(*v), None))),
             Act::PictureHeight(v) => drop(self.edit(cx, |s| s.size_picture(None, Some(*v)))),
             Act::InsertTable(columns, rows) => {
-                if self.edit(cx, |s| s.insert_table(*columns, *rows)).is_some() {
+                let auto = settings(cx).table_caption;
+                let new = |s: &mut Session| match &auto {
+                    Some(auto) => s.insert_captioned_table(*columns, *rows, auto),
+                    None => s.insert_table(*columns, *rows),
+                };
+                if self.edit(cx, new).is_some() {
                     cx.emit(Event::Tab(Tab::TableDesign));
                 }
             }
@@ -803,7 +880,12 @@ impl Desk {
                     return cx.emit(Event::Problem(text.into()));
                 }
                 if let Some(first) = new.first() {
-                    d.edit(cx, |s| if replace { s.replace_picture(first) } else { s.insert_pictures(&new) });
+                    let auto = settings(cx).picture_caption;
+                    d.edit(cx, |s| match &auto {
+                        _ if replace => s.replace_picture(first),
+                        Some(auto) => s.insert_captioned_pictures(&new, auto),
+                        None => s.insert_pictures(&new),
+                    });
                     cx.emit(Event::Tab(Tab::Picture));
                 }
                 if let Some(wrong) = wrong {
@@ -965,7 +1047,7 @@ impl Desk {
     }
 
     /// The same for a place in the window.
-    fn under(&self, p: Point<Pixels>) -> Option<(usize, f32, f32)> {
+    pub(crate) fn under(&self, p: Point<Pixels>) -> Option<(usize, f32, f32)> {
         let (x, y) = self.local(p);
         self.on_page(x + self.scroll.0, y.clamp(0.0, self.room.1) + self.scroll.1)
     }
@@ -981,6 +1063,7 @@ impl Desk {
         let Some((page, x, y)) = self.under(e.position) else { return };
         match e.button {
             MouseButton::Left if !e.modifiers.shift && self.take_hold(e, (page, x, y), cx) => {}
+            MouseButton::Left if e.modifiers.control && !e.modifiers.shift && self.follow_link(e.position, cx) => {}
             MouseButton::Left if self.take_table(e, (page, x, y), cx) => {}
             MouseButton::Left if self.may_carry((page, x, y)) && e.click_count == 1 && !e.modifiers.shift => {
                 self.carry = Some(Carry { from: e.position, now: e.position, going: false, copy: e.modifiers.control });
@@ -1058,10 +1141,12 @@ impl Desk {
             }
         } else {
             let (cursor, spot) = if over { self.look_at(e.position) } else { (self.cursor, None) };
-            if (self.cursor, self.spot) != (cursor, spot) {
-                (self.cursor, self.spot) = (cursor, spot);
+            let link = if over { self.link_at(e.position) } else { None };
+            if (self.cursor, self.spot, &self.link) != (cursor, spot, &link) {
+                (self.cursor, self.spot, self.link) = (cursor, spot, link);
                 cx.notify();
             }
+            self.following = e.modifiers.control;
         }
     }
 
@@ -1393,7 +1478,9 @@ impl Desk {
 
     /// Listens to the mouse, also outside the desk while its button is held down.
     fn listen(b: Bounds<Pixels>, hitbox: &Hitbox, me: &gpui::Entity<Desk>, window: &mut Window, cx: &App) {
-        window.set_cursor_style(me.read(cx).cursor, hitbox);
+        let d = me.read(cx);
+        let leads = d.following && d.link.is_some();
+        window.set_cursor_style(if leads { CursorStyle::PointingHand } else { d.cursor }, hitbox);
         let (desk, hit) = (me.clone(), hitbox.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
             if phase.bubble() && hit.is_hovered(w) {
@@ -1452,6 +1539,7 @@ impl Render for Desk {
             .overflow_hidden()
             .on_modifiers_changed(cx.listener(|d, e: &ModifiersChangedEvent, _, cx| {
                 d.copies(e.modifiers.control);
+                d.following = e.modifiers.control;
                 cx.notify();
             }))
             .on_scroll(cx.listener(Self::on_scroll))
@@ -1486,6 +1574,7 @@ impl Render for Desk {
             .children(self.signs())
             .children(self.chips())
             .children(self.size_chip(cx))
+            .children(self.link_tip())
             .child(bar)
     }
 }

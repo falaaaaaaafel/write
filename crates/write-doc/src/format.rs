@@ -5,7 +5,7 @@
 use crate::{
     document::Snapshot,
     model::{Block, Group, GroupKind, IdMap, NodeId, Para, Props, Story, key_of},
-    numbering::{Label, Numbering},
+    numbering::{Counters, Label, Numbering},
     table::{Parts, SampleCell},
     theme::Theme,
     xml::{El, Node},
@@ -157,6 +157,20 @@ pub struct Tab {
     pub align: TabAlign,
     /// The character that fills the space, if any.
     pub leader: Option<char>,
+}
+
+impl ParaFormat {
+    /// The places that a tab can go to.
+    pub fn stops(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(|t| t.align != TabAlign::Bar)
+    }
+}
+
+/// The characters that can fill the space before a tab stop, by their names in files.
+const LEADERS: [(char, &str); 4] = [('.', "dot"), ('-', "hyphen"), ('_', "underscore"), ('·', "middleDot")];
+
+pub(crate) fn leader_name(c: char) -> Option<&'static str> {
+    LEADERS.iter().find(|l| l.0 == c).map(|l| l.1)
 }
 
 /// Fully resolved paragraph formatting. Sizes are in points.
@@ -1231,8 +1245,19 @@ impl Formats {
 
     /// List numbers and bullets for every paragraph of a story.
     pub fn labels(&self, story: &Story) -> IdMap<Label> {
-        let mut counters = self.numbering.counters();
         let mut out = IdMap::default();
+        self.number(story, |p, label, _| drop(out.insert(p.id, label)));
+        out
+    }
+
+    /// The list that a number belongs to.
+    pub(crate) fn list(&self, num: i32) -> Option<&str> {
+        self.numbering.list(num)
+    }
+
+    /// Goes through a story and gives each paragraph in a list its label, with the counts so far and the list.
+    pub(crate) fn number(&self, story: &Story, mut f: impl FnMut(&Arc<Para>, Label, (&Counters, i32))) {
+        let mut counters = self.numbering.counters();
         // Few paragraphs differ in what decides this, and there can be many of them.
         let mut known = HashMap::new();
         // An empty paragraph that is there only to end a section has no number (NU-18).
@@ -1241,10 +1266,9 @@ impl Formats {
             if let Some(list) = *known.entry(key).or_insert_with(|| self.list_of(p))
                 && let Some(label) = counters.next(list.0, list.1)
             {
-                out.insert(p.id, label);
+                f(p, label, (&counters, list.0));
             }
         }
-        out
     }
 
     /// The headings that are numbered by their own style, with their level and number. These are the chapters
@@ -1389,7 +1413,7 @@ fn style_info(e: &El) -> Option<StyleInfo> {
     })
 }
 
-fn tab(e: &El) -> Option<Tab> {
+pub(crate) fn tab(e: &El) -> Option<Tab> {
     let align = match e.val() {
         Some("clear") => return None,
         Some("center") => TabAlign::Center,
@@ -1398,14 +1422,14 @@ fn tab(e: &El) -> Option<Tab> {
         Some("bar") => TabAlign::Bar,
         _ => TabAlign::Left,
     };
-    let leader = match e.attr("w:leader") {
-        Some("dot") => Some('.'),
-        Some("hyphen") => Some('-'),
-        Some("underscore" | "heavy") => Some('_'),
-        Some("middleDot") => Some('·'),
-        _ => None,
-    };
-    Some(Tab { at: tw(e, "w:pos")?, align, leader })
+    Some(Tab { at: tw(e, "w:pos")?, align, leader: leader(e) })
+}
+
+/// The character that fills the space in front of a tab stop.
+pub fn leader(e: &El) -> Option<char> {
+    let name = e.attr("w:leader")?;
+    // Word draws a heavy line like any other.
+    if name == "heavy" { Some('_') } else { LEADERS.iter().find(|l| l.1 == name).map(|l| l.0) }
 }
 
 fn width(e: Option<&El>) -> Width {

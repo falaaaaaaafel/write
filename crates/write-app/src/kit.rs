@@ -107,6 +107,11 @@ pub fn tipped(d: Stateful<Div>, text: SharedString) -> Stateful<Div> {
     })
 }
 
+/// Tells what is at a place, and what to press for it.
+pub fn told(d: Stateful<Div>, text: SharedString, key: &'static str) -> Stateful<Div> {
+    d.tooltip(move |_, cx| cx.new(|_| Tip { text: text.clone(), key: Some(key.into()), drop: px(14.) }).into())
+}
+
 /// Asks what has the focus where it is.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = write, no_json)]

@@ -290,7 +290,7 @@ impl Render for FontForm {
 }
 
 impl Form for Entity<FontForm> {
-    fn tabs(&self) -> &'static [&'static str] {
+    fn tabs(&self, _: &App) -> &'static [&'static str] {
         &TABS
     }
     fn turn_to(&self, tab: usize, cx: &mut App) {

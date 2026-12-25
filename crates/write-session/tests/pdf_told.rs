@@ -107,12 +107,12 @@ fn kids(
     text.trim().into()
 }
 
-fn plain(s: &Session) -> Document {
+fn plain(s: &mut Session) -> Document {
     Document::load_mem(&s.pdf(PdfWishes::default()).make().unwrap().bytes).unwrap()
 }
 
 fn structure(body: &str) -> String {
-    told(&plain(&open(body)))
+    told(&plain(&mut open(body)))
 }
 
 const NEXT_PAGE: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
@@ -155,9 +155,9 @@ fn lists() {
     let list = String::from_utf8(p.get("word/numbering1.xml").unwrap().to_vec()).unwrap();
     let inner = "<w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"-\"/></w:lvl></w:abstractNum>";
     p.set("word/numbering1.xml", list.replace("</w:abstractNum>", inner).into_bytes());
-    let s = Session::of(write_doc::Document::open(&p.write().unwrap()).unwrap(), fonts());
+    let mut s = Session::of(write_doc::Document::open(&p.write().unwrap()).unwrap(), fonts());
     assert_eq!(
-        told(&plain(&s)),
+        told(&plain(&mut s)),
         "L{LI{Lbl{1.} LBody{One L{LI{Lbl{•} LBody{Inside}}}}} LI{Lbl{2.} LBody{Two}}} P{Between} L{LI{Lbl{3.} LBody{Three}}}"
     );
 }
@@ -179,7 +179,7 @@ fn tables() {
 #[test]
 fn only_the_rows_on_the_pages_that_were_asked_for() {
     let rows: Vec<String> = (0..70).map(|n| format!("r{n} | x")).collect();
-    let s = open(&(p("Before") + &table_of(&rows.join(" / ")) + &p("After")));
+    let mut s = open(&(p("Before") + &table_of(&rows.join(" / ")) + &p("After")));
     let made = s.pdf(PdfWishes { pages: 1..2, ..Default::default() }).make().unwrap();
     let told = told(&Document::load_mem(&made.bytes).unwrap());
     assert!(told.starts_with("Table{TR{") && told.ends_with("P{After}"), "{told}");
@@ -191,9 +191,9 @@ fn pictures() {
     let mut s = open(&p("Text"));
     s.insert_pictures(&[NewPicture::of(png_bytes(40, 40)).unwrap()]).unwrap();
     s.describe_picture("A black square").unwrap();
-    assert_eq!(told(&plain(&s)), "P{Figure(A black square){} Text}");
+    assert_eq!(told(&plain(&mut s)), "P{Figure(A black square){} Text}");
     s.wrap_picture(Wrapping::Square).unwrap();
-    assert_eq!(told(&plain(&s)), "P{Figure(A black square){} Text}");
+    assert_eq!(told(&plain(&mut s)), "P{Figure(A black square){} Text}");
 }
 
 #[test]
@@ -209,8 +209,8 @@ fn text_in_a_shape_comes_after_its_paragraph() {
 #[test]
 fn notes_come_after_the_text_that_refers_to_them() {
     let s = open(&(p("One") + &p("Two") + NEXT_PAGE + &p("Three")));
-    let s = with_notes(&s, "One", |kind| format!("My {kind}</w:t></w:r><w:r><w:t>"));
-    assert_eq!(told(&plain(&s)), "P{One1i} Note{P{My footnote}} P{Two} P{Three} Note{P{My endnote}}");
+    let mut s = with_notes(&s, "One", |kind| format!("My {kind}</w:t></w:r><w:r><w:t>"));
+    assert_eq!(told(&plain(&mut s)), "P{One1i} Note{P{My footnote}} P{Two} P{Three} Note{P{My endnote}}");
 }
 
 /// Adds a footnote and an endnote after some text. `says` gives what is in them.
@@ -235,7 +235,7 @@ fn with_notes(s: &Session, after: &str, says: impl Fn(&str) -> String) -> Sessio
 #[test]
 fn a_note_that_refers_to_itself_is_told_once() {
     let refer = |kind: &str| format!("My {kind}</w:t></w:r><w:r><w:{kind}Reference w:id=\"2\"/></w:r><w:r><w:t>");
-    let told = told(&plain(&with_notes(&open(&p("One")), "One", refer)));
+    let told = told(&plain(&mut with_notes(&open(&p("One")), "One", refer)));
     assert_eq!((told.matches("My footnote").count(), told.matches("My endnote").count()), (1, 1), "{told}");
 }
 
@@ -253,9 +253,9 @@ fn numbers_are_apart_from_the_text() {
     let heading = item.replace("</w:pPr>", "<w:outlineLvl w:val=\"0\"/></w:pPr>");
     let heading = open(&p("Plant early").replace("<w:p>", &format!("<w:p>{heading}")));
     for suff in ["tab", "space", "nothing"] {
-        assert_eq!(told(&plain(&after(&list, suff))), "L{LI{Lbl{1.} LBody{Plant early}}}", "{suff}");
+        assert_eq!(told(&plain(&mut after(&list, suff))), "L{LI{Lbl{1.} LBody{Plant early}}}", "{suff}");
         let apart = if suff == "nothing" { "" } else { " " };
-        assert_eq!(told(&plain(&after(&heading, suff))), format!("H1{{1.{apart}Plant early}}"), "{suff}");
+        assert_eq!(told(&plain(&mut after(&heading, suff))), format!("H1{{1.{apart}Plant early}}"), "{suff}");
     }
 }
 
@@ -292,6 +292,19 @@ fn tabs_and_line_breaks_keep_words_apart() {
 }
 
 /// Rows may begin later than others or end sooner.
+/// The dots in a table of contents can be copied, but nobody wants to hear them.
+#[test]
+fn what_fills_the_space_before_a_stop_is_not_told() {
+    let stop = "<w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"2000\"/></w:tabs>";
+    let line = format!("<w:p><w:pPr>{stop}</w:pPr><w:r><w:t>Coast</w:t></w:r><w:r><w:tab/><w:t>12</w:t></w:r></w:p>");
+    assert_eq!(structure(&line), "P{Coast 12}");
+    let d = plain(&mut open(&line));
+    let all = d.extract_text(&[1]).unwrap();
+    assert!(all.contains("............") && all.contains("Coast 12"), "{all}");
+    let archive = open(&line).pdf(PdfWishes { archive: true, ..Default::default() }).make().unwrap();
+    assert_eq!(archive.not_archive, None);
+}
+
 #[test]
 fn rows_with_a_part_of_the_columns() {
     let body = table_of("Region | Q1 | Q2 / x | y / z");
@@ -311,7 +324,7 @@ fn text_in_a_font_that_is_not_in_the_file_is_told() {
     let two = p("First words")
         .replace("<w:r>", "<w:r><w:t xml:space=\"preserve\">The </w:t></w:r><w:r><w:rPr><w:b/></w:rPr>");
     let (_folder, fonts) = licensed(2);
-    assert_eq!(told(&plain(&Session::of(document(&two), fonts))), "P{The First words}");
+    assert_eq!(told(&plain(&mut Session::of(document(&two), fonts))), "P{The First words}");
 }
 
 #[test]
@@ -320,7 +333,7 @@ fn headers_are_not_read_out() {
     s.enter_margin(0, false).unwrap();
     s.input("At the top").unwrap();
     s.leave_margin().unwrap();
-    let d = plain(&s);
+    let d = plain(&mut s);
     assert!(d.extract_text(&[1]).unwrap().contains("At the top"));
     assert_eq!(told(&d), "P{Text}");
 }

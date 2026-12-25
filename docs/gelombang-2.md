@@ -50,8 +50,7 @@ dan tangkapan layar.
 1. **Harian dan mode gelap.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 2. **Section dan kolom.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 3. **Bab.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
-4. **Field dan rujukan.** Satu mesin field, menggantikan tiga pembaca yang ada sekarang; lalu caption,
-   rujukan silang, daftar isi, dan daftar gambar.
+4. **Field dan rujukan.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 5. **Catatan kaki dan catatan akhir.**
 6. **Sitasi dan daftar pustaka.**
 7. **Indeks dan rujukan hukum.**

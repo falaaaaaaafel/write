@@ -2,9 +2,12 @@
 use crate::{
     Document, Error, Result,
     document::{Sheet, Snapshot},
+    format::Formats,
+    fresh::Moved,
     model::*,
     order,
     package::Package,
+    refs::Pages,
     store::{self, Item, items_of},
     xml::{El, parse_fragment},
 };
@@ -42,6 +45,9 @@ impl Selection {
 /// Styles, numbering and settings.
 type Sheets = [Arc<Sheet>; 3];
 
+/// Definitions before and after a step, when it changed them.
+type SheetChange = Option<(Sheets, Sheets)>;
+
 /// What one step changed in one story: `old` stood where `new` stands now.
 struct Change {
     story: usize,
@@ -53,11 +59,28 @@ struct Change {
 /// One entry in the undo list. Typing adds to the same entry until something else happens.
 struct Step {
     typing: bool,
+    /// One after the other.
     changes: Vec<Change>,
-    /// Definitions before and after, when they changed.
-    sheets: Option<(Sheets, Sheets)>,
+    sheets: SheetChange,
     before: Option<Selection>,
     after: Option<Selection>,
+    /// What fields show was brought up to date after it, which counts as part of it.
+    fresh: Fresh,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fresh {
+    /// Not since anything was changed.
+    No,
+    /// Some of it was typed after that was done.
+    Once,
+    Yes,
+}
+
+impl Change {
+    fn undone(&self) -> Change {
+        Change { story: self.story, at: self.at, old: self.new.clone(), new: self.old.clone() }
+    }
 }
 
 /// Undo history, kept as the parts of the document that each step replaced.
@@ -120,19 +143,7 @@ impl Document {
         typing: bool,
         f: impl FnOnce(&mut Editor) -> Result<Option<Selection>>,
     ) -> Result<Option<Selection>> {
-        let was = self.snapshot().clone();
-        let result = f(&mut Editor { doc: self });
-        self.commit()?;
-        let after = match result {
-            Ok(a) => a,
-            Err(e) => {
-                self.restore(&was.stories, &was.sheets())?;
-                return Err(e);
-            }
-        };
-        let now = self.snapshot().clone();
-        let changes = changes(&was, &now);
-        let sheets = (was.sheets() != now.sheets()).then(|| (was.sheets(), now.sheets()));
+        let (after, changes, sheets) = self.run(f)?;
         if changes.is_empty() && sheets.is_none() {
             return Ok(after);
         }
@@ -142,18 +153,86 @@ impl Document {
             && sheets.is_none()
             && let Some(last) = self.history.done.last_mut()
             && last.typing
-            && let ([l], [c]) = (&mut last.changes[..], &changes[..])
-            && (l.story, l.at, l.new.len()) == (c.story, c.at, c.old.len())
+            && let [c] = &changes[..]
         {
-            l.new = c.new.clone();
-            last.after = after;
-            return Ok(after);
+            // Bringing fields up to date can have changed anything in between.
+            let since = last.fresh != Fresh::No;
+            if (last.changes.len() == 1 || since)
+                && let Some(l) = last.changes.last_mut()
+                && (l.story, l.at, l.new.len()) == (c.story, c.at, c.old.len())
+            {
+                l.new = c.new.clone();
+                (last.after, last.fresh) = (after, last.fresh.min(Fresh::Once));
+                return Ok(after);
+            }
+            if since {
+                last.changes.extend(changes);
+                (last.after, last.fresh) = (after, Fresh::Once);
+                return Ok(after);
+            }
         }
-        self.history.done.push(Step { typing, changes, sheets, before, after });
+        self.history.done.push(Step { typing, changes, sheets, before, after, fresh: Fresh::No });
         if self.history.done.len() > MAX_STEPS {
             self.history.done.remove(0);
         }
         Ok(after)
+    }
+
+    /// Runs `f`, and tells what it changed. If it fails, all of that is taken back.
+    fn run<T>(&mut self, f: impl FnOnce(&mut Editor) -> Result<T>) -> Result<(T, Vec<Change>, SheetChange)> {
+        let was = self.snapshot().clone();
+        let result = f(&mut Editor { doc: self });
+        self.commit()?;
+        let out = match result {
+            Ok(a) => a,
+            Err(e) => {
+                self.restore(&was.stories, &was.sheets())?;
+                return Err(e);
+            }
+        };
+        let now = self.snapshot().clone();
+        let sheets = (was.sheets() != now.sheets()).then(|| (was.sheets(), now.sheets()));
+        Ok((out, changes(&was, &now), sheets))
+    }
+
+    /// Whether anything was changed since the fields were brought up to date. A document that was only opened
+    /// is left as it is.
+    pub fn is_stale(&self) -> bool {
+        self.history.done.last().is_some_and(|s| s.fresh != Fresh::Yes)
+    }
+
+    /// Says that the fields are up to date with the last step.
+    pub fn settle(&mut self) {
+        if let Some(s) = self.history.done.last_mut() {
+            s.fresh = Fresh::Yes;
+        }
+    }
+
+    /// Brings what fields show up to date, as part of the last step. See [`Editor::freshen`].
+    pub fn freshen(&mut self, formats: &Formats, pages: Pages, anew: Option<Pos>) -> Result<Vec<Moved>> {
+        let (moved, changes, sheets) = self.run(|e| e.freshen(formats, pages, anew))?;
+        if changes.is_empty() && sheets.is_none() {
+            return Ok(moved);
+        }
+        // What was undone begins from the document as it was before this.
+        if let Some(next) = self.history.undone.last_mut() {
+            next.changes.splice(0..0, changes.iter().rev().map(Change::undone));
+            if let Some((old, new)) = &sheets {
+                let end = next.sheets.take().map_or_else(|| old.clone(), |s| s.1);
+                next.sheets = Some((new.clone(), end));
+            }
+            next.before = next.before.map(|s| Moved::selection(&moved, s));
+        }
+        if let Some(last) = self.history.done.last_mut() {
+            last.changes.extend(changes);
+            if let Some((old, new)) = sheets {
+                let from = last.sheets.take().map_or(old, |s| s.0);
+                last.sheets = Some((from, new));
+            }
+            last.after = last.after.map(|s| Moved::selection(&moved, s));
+            last.fresh = last.fresh.max(Fresh::Once);
+        }
+        Ok(moved)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -166,6 +245,22 @@ impl Document {
     /// How many steps can be undone.
     pub fn steps(&self) -> usize {
         self.history.done.len()
+    }
+
+    /// Makes one step of all that were taken since there were `since` of them.
+    pub fn join_steps(&mut self, since: usize) {
+        let mut all = self.history.done.drain(since.min(self.history.done.len())..);
+        let Some(mut one) = all.next() else { return };
+        for next in all {
+            one.changes.extend(next.changes);
+            one.sheets = match (one.sheets, next.sheets) {
+                (Some((from, _)), Some((_, to))) => Some((from, to)),
+                (a, b) => a.or(b),
+            };
+            (one.after, one.fresh) = (next.after, next.fresh);
+        }
+        one.typing = false;
+        self.history.done.push(one);
     }
 
     /// Takes back the last step as if it had never been: it cannot be done again.
@@ -195,7 +290,8 @@ impl Document {
 
     fn replay(&mut self, step: &Step, forward: bool) -> Result<()> {
         let mut want = self.snapshot().stories.clone();
-        for c in &step.changes {
+        for n in 0..step.changes.len() {
+            let c = &step.changes[if forward { n } else { step.changes.len() - 1 - n }];
             let (from, to) = if forward { (&c.old, &c.new) } else { (&c.new, &c.old) };
             let mut blocks = want[c.story].blocks.clone();
             blocks.splice(c.at..c.at + from.len(), to.iter().cloned());
@@ -281,9 +377,9 @@ fn half(o: &Obj) -> Option<Half> {
     match (o.kind, o.name()) {
         (ObjKind::Open, _) => Some(Half::Open("wrap".into())),
         (ObjKind::Close, _) => Some(Half::Close("wrap".into())),
-        (_, "w:fldChar") => Some(match o.el()?.attr("w:fldCharType")? {
-            "begin" => Half::Open("field".into()),
-            "end" => Half::Close("field".into()),
+        (_, "w:fldChar") => Some(match o.nests() {
+            1 => Half::Open("field".into()),
+            -1 => Half::Close("field".into()),
             _ => Half::Inner,
         }),
         (_, "w:instrText") => Some(Half::Inner),
@@ -437,20 +533,28 @@ impl Editor<'_> {
     /// were empty elsewhere stay, and so do content controls. Returns where the range begins now.
     fn prune(&mut self, id: NodeId, at: Range<usize>) -> Result<usize> {
         let (mut from, mut to) = (at.start, at.end);
-        loop {
-            let p = self.para(id)?;
-            let spans: Vec<_> = p.spans().collect();
-            let empty = spans.windows(2).find(|w| {
-                let kind = |i: usize| w[i].1.obj.as_ref().map(|o| (o.kind, o.name() != "w:sdt"));
-                (from..=to).contains(&w[1].0)
-                    && kind(0) == Some((ObjKind::Open, true))
-                    && kind(1).is_some_and(|k| k.0 == ObjKind::Close)
-            });
-            let Some(first) = empty.map(|w| w[0].0) else { return Ok(from) };
-            self.text(id)?.delete(first, 2)?;
+        while let Some(first) = self.prune_one(id, from..to)? {
             let before = |at: usize| usize::from(first < at) + usize::from(first + 1 < at);
             (from, to) = (from - before(from), to - before(to));
         }
+        Ok(from)
+    }
+
+    /// The same for the first of them. Returns where it was; it takes two places.
+    pub(crate) fn prune_one(&mut self, id: NodeId, at: Range<usize>) -> Result<Option<usize>> {
+        let p = self.para(id)?;
+        let spans: Vec<_> = p.spans().collect();
+        let empty = spans.windows(2).find(|w| {
+            let kind = |i: usize| w[i].1.obj.as_ref().map(|o| (o.kind, o.name() != "w:sdt"));
+            (at.start..=at.end).contains(&w[1].0)
+                && kind(0) == Some((ObjKind::Open, true))
+                && kind(1).is_some_and(|k| k.0 == ObjKind::Close)
+        });
+        let first = empty.map(|w| w[0].0);
+        if let Some(first) = first {
+            self.text(id)?.delete(first, 2)?;
+        }
+        Ok(first)
     }
 
     /// Puts text in the place of other text in one paragraph. Links around it and what stands between
@@ -489,10 +593,15 @@ impl Editor<'_> {
         let story = story.ok_or_else(|| Error::Edit("the selection is outside the document".into()))?;
         let from = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
         self.sweep(&story.blocks, from.para, to.para)?;
+        let last = self.para(to.para)?.len();
         self.delete_in(to.para, 0..to.at)?;
         let ((tree, a), (_, b)) = (self.doc.node(from.para)?, self.doc.node(to.para)?);
         if tree.parent(a) == tree.parent(b) {
+            let after = last - to.at.min(last);
+            let kept = self.para(from.para)?.len() + self.para(to.para)?.len().saturating_sub(after);
             self.join(from.para, to.para)?;
+            // What began in the one and ended in the other, such as a table of contents, is whole now and goes.
+            return Ok(Pos { at: self.delete_in(from.para, from.at..kept)?, ..from });
         }
         Ok(from)
     }

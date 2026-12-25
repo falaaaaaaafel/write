@@ -5,11 +5,11 @@ use util::{looks::*, *};
 use write_doc::{Chapter, PageChange, package::Package};
 use write_session::{PdfWishes, Scope, Session};
 
-fn made(s: &Session, wishes: PdfWishes) -> Document {
+fn made(s: &mut Session, wishes: PdfWishes) -> Document {
     Document::load_mem(&s.pdf(wishes).make().unwrap().bytes).unwrap()
 }
 
-fn plain(s: &Session) -> Document {
+fn plain(s: &mut Session) -> Document {
     made(s, PdfWishes::default())
 }
 
@@ -29,8 +29,8 @@ const NEXT_PAGE: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
 
 #[test]
 fn a_page_has_the_size_and_the_text_of_the_document() {
-    let s = open(&(p("Hello there, world") + NEXT_PAGE + &p("And on")));
-    let d = plain(&s);
+    let mut s = open(&(p("Hello there, world") + NEXT_PAGE + &p("And on")));
+    let d = plain(&mut s);
     assert_eq!(d.get_pages().len(), 2);
     assert_eq!(numbers(page(&d, 1).get(b"MediaBox").unwrap()), [0.0, 0.0, 595.0, 842.0]);
     assert_eq!(text(&d, 1), "Hello there, world");
@@ -43,7 +43,7 @@ fn text_that_is_shown_in_another_way_can_be_copied() {
     let field = |code: &str| format!("<w:fldSimple w:instr=\"{code}\"><w:r><w:t>?</w:t></w:r></w:fldSimple>");
     let run =
         |props: &str, text: &str| format!("<w:r><w:rPr>{props}</w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
-    let s = open(&format!(
+    let mut s = open(&format!(
         "<w:p><w:pPr><w:pStyle w:val=\"ListParagraph\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>{}</w:p>\
          <w:p>{}{}{}</w:p><w:p>{}{}</w:p><w:p>{}{}{}</w:p>",
         run("", "First"),
@@ -56,7 +56,7 @@ fn text_that_is_shown_in_another_way_can_be_copied() {
         "<w:r><w:noBreakHyphen/></w:r>",
         run("", "op"),
     ));
-    let said: String = text(&plain(&s), 1).split_whitespace().collect();
+    let said: String = text(&plain(&mut s), 1).split_whitespace().collect();
     assert_eq!(said, "1.FirstPage1of1STRASSEwideco-op");
 }
 
@@ -69,7 +69,7 @@ fn colours_and_lines() {
             "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"800\" w:lineRule=\"exact\"/>{props}</w:pPr></w:p>"
         )
     };
-    let s = open(
+    let mut s = open(
         &[
             para("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFFF00\"/>"),
             para(&format!("<w:pBdr>{}</w:pBdr>", line("top", "single"))),
@@ -79,7 +79,7 @@ fn colours_and_lines() {
         ]
         .concat(),
     );
-    let page = seen(&s);
+    let page = seen(&mut s);
     assert_eq!(page.all(&[(100.0, 73.0), (300.0, 110.0), (60.0, 90.0)]), ["yellow", "yellow", "white"]);
     // How much of a stretch is drawn on, half a point after the other down the page.
     let part = |y: f32| (0..200).filter(|x| page.at(80.0 + *x as f32, y) == "blue").count();
@@ -107,18 +107,18 @@ fn colours_and_lines() {
 
 #[test]
 fn pictures_are_cut_turned_and_mirrored() {
-    let s = with_quarters("<w:p/>");
+    let mut s = with_quarters("<w:p/>");
     // It begins at the margins and is 72 points large.
     let corners = [(80.0, 80.0), (136.0, 80.0), (80.0, 136.0), (136.0, 136.0)];
-    assert_eq!(seen(&s).all(&corners), ["red", "green", "blue", "yellow"]);
-    assert_eq!(seen(&s).all(&[(70.0, 80.0), (146.0, 80.0), (80.0, 146.0)]), ["white"; 3]);
+    assert_eq!(seen(&mut s).all(&corners), ["red", "green", "blue", "yellow"]);
+    assert_eq!(seen(&mut s).all(&[(70.0, 80.0), (146.0, 80.0), (80.0, 146.0)]), ["white"; 3]);
     let xfrm = "<a:xfrm>";
-    assert_eq!(seen(&with(&s, xfrm, "<a:xfrm flipH=\"1\">")).all(&corners), ["green", "red", "yellow", "blue"]);
-    assert_eq!(seen(&with(&s, xfrm, "<a:xfrm rot=\"5400000\">")).all(&corners), ["blue", "red", "yellow", "green"]);
+    assert_eq!(seen(&mut with(&s, xfrm, "<a:xfrm flipH=\"1\">")).all(&corners), ["green", "red", "yellow", "blue"]);
+    assert_eq!(seen(&mut with(&s, xfrm, "<a:xfrm rot=\"5400000\">")).all(&corners), ["blue", "red", "yellow", "green"]);
     // Only the right half is left, and takes all of the place.
-    let cut = with(&s, "<a:stretch>", "<a:srcRect l=\"50000\"/><a:stretch>");
-    assert_eq!(seen(&cut).all(&corners), ["green", "green", "yellow", "yellow"]);
-    assert_eq!(seen(&cut).all(&[(70.0, 80.0), (60.0, 80.0)]), ["white"; 2]);
+    let mut cut = with(&s, "<a:stretch>", "<a:srcRect l=\"50000\"/><a:stretch>");
+    assert_eq!(seen(&mut cut).all(&corners), ["green", "green", "yellow", "yellow"]);
+    assert_eq!(seen(&mut cut).all(&[(70.0, 80.0), (60.0, 80.0)]), ["white"; 2]);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn shapes() {
         )
     };
     let places = [(150.0, 150.0), (150.0, 100.0), (103.0, 103.0), (150.0, 210.0)];
-    let look = |kind: &str, fill: &str, line: &str| seen(&open(&shape(kind, fill, line))).all(&places);
+    let look = |kind: &str, fill: &str, line: &str| seen(&mut open(&shape(kind, fill, line))).all(&places);
     assert_eq!(look("rect", red, blue), ["red", "blue", "blue", "white"]);
     assert_eq!(look("ellipse", red, blue), ["red", "blue", "white", "white"]);
     assert_eq!(look("rect", "<a:noFill/>", blue), ["white", "blue", "blue", "white"]);
@@ -178,7 +178,7 @@ fn links_can_be_followed() {
     let run = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
     let place = "<w:bookmarkStart w:id=\"1\" w:name=\"There\"/><w:bookmarkEnd w:id=\"1\"/>";
     let code = "<w:fldSimple w:instr=\"HYPERLINK &quot;https://example.org/é ü&quot;\">";
-    let s = open(&format!(
+    let mut s = open(&format!(
         "<w:p>{}{code}{}</w:fldSimple></w:p><w:p><w:hyperlink w:anchor=\"there\">{}</w:hyperlink></w:p>\
          <w:p><w:hyperlink w:anchor=\"nowhere\">{}</w:hyperlink></w:p>{NEXT_PAGE}<w:p>{}{place}</w:p>",
         run("See "),
@@ -187,7 +187,7 @@ fn links_can_be_followed() {
         run("nothing"),
         run("Here it is"),
     ));
-    let d = plain(&s);
+    let d = plain(&mut s);
     let all = links(&d, 1);
     assert_eq!(all.len(), 2, "{all:?}");
     let [x0, y0, x1, y1] = all[0].0;
@@ -197,7 +197,18 @@ fn links_can_be_followed() {
     assert_eq!((all[1].0[0], all[1].1.as_str()), (72.0, "page 2, 7 down"));
     // What a link leads to may not be among the pages.
     let first = PdfWishes { pages: 0..1, ..PdfWishes::default() };
-    assert_eq!(links(&made(&s, first), 1).len(), 1);
+    assert_eq!(links(&made(&mut s, first), 1).len(), 1);
+}
+
+/// Word knows this name in every document.
+#[test]
+fn a_link_can_lead_to_the_top() {
+    let run = "<w:r><w:t>Top</w:t></w:r>";
+    let mut s = open(&format!("<w:p/>{NEXT_PAGE}<w:p><w:hyperlink w:anchor=\"_top\">{run}</w:hyperlink></w:p>"));
+    let all = links(&plain(&mut s), 2);
+    assert_eq!(all.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["page 1, 0 down"]);
+    let second = PdfWishes { pages: 1..2, ..PdfWishes::default() };
+    assert_eq!(links(&made(&mut s, second), 1).len(), 0);
 }
 
 /// A link says where it leads in the part of the document that it is in, also from inside of a shape.
@@ -219,12 +230,12 @@ fn links_in_shapes_can_be_followed() {
         xml
     });
     let header = "word/header1.xml";
-    let s = changed(&s, header, |xml, p| {
+    let mut s = changed(&s, header, |xml, p| {
         let id = p.add_rel(header, "hyperlink", "https://company.example/", true).unwrap();
         let shape = text_in_shape(&link(&format!("r:id=\"{id}\"")));
         xml.replacen("<w:r>", &(shape + "<w:r>"), 1)
     });
-    let to: Vec<String> = links(&plain(&s), 1).into_iter().map(|l| l.1).collect();
+    let to: Vec<String> = links(&plain(&mut s), 1).into_iter().map(|l| l.1).collect();
     // The box is 257 points down the page, with its text a little lower.
     assert_eq!(to, ["https://company.example/", "page 2, 26 down"]);
 }
@@ -233,9 +244,9 @@ fn links_in_shapes_can_be_followed() {
 fn many_links_in_one_paragraph() {
     let link = "<w:hyperlink w:anchor=\"there\"><w:r><w:t xml:space=\"preserve\">a </w:t></w:r></w:hyperlink>";
     let place = "<w:bookmarkStart w:id=\"1\" w:name=\"There\"/><w:bookmarkEnd w:id=\"1\"/>";
-    let s = open(&format!("<w:p>{place}{}</w:p>", link.repeat(20_000)));
+    let mut s = open(&format!("<w:p>{place}{}</w:p>", link.repeat(20_000)));
     let from = std::time::Instant::now();
-    let d = plain(&s);
+    let d = plain(&mut s);
     assert!(from.elapsed().as_secs() < 8, "{:?}", from.elapsed());
     let all: usize = d.get_pages().keys().map(|n| links(&d, *n).len()).sum();
     assert_eq!(all, 20_000);
@@ -244,13 +255,13 @@ fn many_links_in_one_paragraph() {
 #[test]
 fn hidden_text_stays_hidden() {
     let run = |props: &str, t: &str| format!("<w:r><w:rPr>{props}</w:rPr><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
-    let s = open(&format!(
+    let mut s = open(&format!(
         "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr>{}{}<w:r><w:tab/></w:r>{}</w:p>",
         run("", "Visible "),
         run("<w:vanish/>", "SECRET "),
         run("<w:caps/>", "title"),
     ));
-    let d = plain(&s);
+    let d = plain(&mut s);
     let titles = d.get_toc().unwrap().toc.into_iter().map(|t| t.title).collect::<Vec<_>>();
     assert_eq!(titles, ["Visible TITLE"]);
     let named = |key: &[u8]| -> Vec<String> {
@@ -266,14 +277,14 @@ fn headings_are_bookmarks() {
         format!("<w:p><w:pPr><w:outlineLvl w:val=\"{level}\"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
     };
     let first = [h(0, "One"), h(2, "Deep"), h(1, "Inside"), p("text"), h(0, "")].concat();
-    let s = open(&(first + NEXT_PAGE + &h(0, "Two")));
+    let mut s = open(&(first + NEXT_PAGE + &h(0, "Two")));
     let toc = |d: &Document| -> Vec<(usize, String, usize)> {
         d.get_toc().map_or(vec![], |t| t.toc.into_iter().map(|t| (t.level, t.title, t.page)).collect())
     };
     let is = |l: usize, t: &str, p: usize| (l, t.to_string(), p);
-    assert_eq!(toc(&plain(&s)), [is(1, "One", 1), is(2, "Deep", 1), is(2, "Inside", 1), is(1, "Two", 2)]);
-    assert_eq!(toc(&made(&s, PdfWishes { pages: 1..2, ..Default::default() })), [is(1, "Two", 1)]);
-    assert_eq!(toc(&made(&s, PdfWishes { bookmarks: false, ..Default::default() })), []);
+    assert_eq!(toc(&plain(&mut s)), [is(1, "One", 1), is(2, "Deep", 1), is(2, "Inside", 1), is(1, "Two", 2)]);
+    assert_eq!(toc(&made(&mut s, PdfWishes { pages: 1..2, ..Default::default() })), [is(1, "Two", 1)]);
+    assert_eq!(toc(&made(&mut s, PdfWishes { bookmarks: false, ..Default::default() })), []);
 }
 
 #[test]
@@ -284,7 +295,7 @@ fn page_numbers_are_those_of_the_document() {
         )
     };
     let mut s = open(&(section("w:fmt=\"lowerRoman\"") + &section("w:start=\"5\"") + &p("end")));
-    let labels = |s: &Session| -> Vec<(i64, String)> {
+    let labels = |s: &mut Session| -> Vec<(i64, String)> {
         let d = plain(s);
         let Ok(tree) = d.catalog().unwrap().get(b"PageLabels") else { return vec![] };
         let tree = d.dereference(tree).unwrap().1.as_dict().unwrap();
@@ -299,32 +310,32 @@ fn page_numbers_are_those_of_the_document() {
             })
             .collect()
     };
-    assert_eq!(labels(&s), [(0, "r1".to_string()), (1, "D5".into()), (2, "D6".into())]);
+    assert_eq!(labels(&mut s), [(0, "r1".to_string()), (1, "D5".into()), (2, "D6".into())]);
     s = open(&(p("one") + NEXT_PAGE + &p("two")));
-    assert_eq!(labels(&s), [], "a file that counts from 1 needs none");
+    assert_eq!(labels(&mut s), [], "a file that counts from 1 needs none");
     // The number of the chapter belongs to it.
     let chapter = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Chapter</w:t></w:r></w:p>";
     s = open(&(chapter.to_string() + NEXT_PAGE + chapter));
     s.set_chapters(Some(0)).unwrap();
     let sign = Chapter { level: 0, sign: '-' };
     s.change_pages(Scope::Document, &[PageChange::ChapterNumber(Some(sign))]).unwrap();
-    assert_eq!(labels(&s), [(0, "1-1".to_string()), (1, "2-2".into())]);
+    assert_eq!(labels(&mut s), [(0, "1-1".to_string()), (1, "2-2".into())]);
 }
 
 #[test]
 fn the_file_says_what_it_is() {
-    let s = open(&p("Hello"));
+    let mut s = open(&p("Hello"));
     let mut p = Package::read(&s.draft().save().unwrap()).unwrap();
     let info = |d: &Document, key: &[u8]| -> Option<String> {
         let info = d.dereference(d.trailer.get(b"Info").unwrap()).unwrap().1.as_dict().unwrap();
         info.get(key).ok().map(|v| lopdf::decode_text_string(v).unwrap())
     };
     // Without a title of its own it is called like its file.
-    assert_eq!(info(&plain(&s), b"Title").as_deref(), Some("Untitled"));
+    assert_eq!(info(&plain(&mut s), b"Title").as_deref(), Some("Untitled"));
     let core = "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Wäter</dc:title><dc:creator>A. Person;B. Person</dc:creator><dc:subject>Rain</dc:subject><cp:keywords>wet, blue</cp:keywords></cp:coreProperties>";
     p.set("docProps/core.xml", core.as_bytes().to_vec());
-    let s = Session::of(write_doc::Document::open(&p.write().unwrap()).unwrap(), fonts());
-    let d = plain(&s);
+    let mut s = Session::of(write_doc::Document::open(&p.write().unwrap()).unwrap(), fonts());
+    let d = plain(&mut s);
     assert_eq!(info(&d, b"Title").as_deref(), Some("Wäter"));
     assert_eq!(info(&d, b"Author").as_deref(), Some("A. Person, B. Person"));
     assert_eq!(info(&d, b"Subject").as_deref(), Some("Rain"));
@@ -346,7 +357,7 @@ fn languages(d: &Document, n: u32) -> Vec<String> {
 #[test]
 fn languages_are_named_as_in_the_standard() {
     let run = |lang: &str| format!("<w:p><w:r><w:rPr><w:lang w:val=\"{lang}\"/></w:rPr><w:t>Text</w:t></w:r></w:p>");
-    let d = plain(&open(&(run("en-US") + &run("de-CH") + &run("es-ES_tradnl"))));
+    let d = plain(&mut open(&(run("en-US") + &run("de-CH") + &run("es-ES_tradnl"))));
     assert_eq!(languages(&d, 1), ["de-CH", "es-ES"]);
 }
 
@@ -371,13 +382,13 @@ fn pictures_of_all_kinds() {
     for (format, ext) in [(Png, "png"), (Jpeg, "jpg"), (Gif, "gif"), (Bmp, "bmp"), (Tiff, "tif")] {
         let mut out = std::io::Cursor::new(Vec::new());
         i.write_to(&mut out, format).unwrap();
-        let s = with_picture(out.get_ref(), ext);
-        assert_eq!(seen(&s).all(&corners), ["red", "green", "blue", "yellow"], "{ext}");
+        let mut s = with_picture(out.get_ref(), ext);
+        assert_eq!(seen(&mut s).all(&corners), ["red", "green", "blue", "yellow"], "{ext}");
         assert_eq!(s.pdf(PdfWishes::default()).make().unwrap().left_out, [""; 0], "{ext}");
     }
     // One for printing goes into the file with colours for screens.
-    let s = with_picture(include_bytes!("files/four-colours.jpg"), "jpg");
-    let page = seen(&s);
+    let mut s = with_picture(include_bytes!("files/four-colours.jpg"), "jpg");
+    let page = seen(&mut s);
     let colour = |(x, y): (f32, f32)| page.rgb(x, y).map(|part| part > 128);
     assert_eq!(
         corners.map(colour),
@@ -392,7 +403,7 @@ fn pictures_of_all_kinds() {
 fn a_picture_without_end_is_left_out() {
     let mut out = std::io::Cursor::new(Vec::new());
     image::GrayImage::new(14_200, 14_200).write_to(&mut out, image::ImageFormat::Png).unwrap();
-    let s = with_picture(out.get_ref(), "png");
+    let mut s = with_picture(out.get_ref(), "png");
     assert_eq!(s.pdf(PdfWishes::default()).make().unwrap().left_out, ["PNG picture"]);
 }
 
@@ -402,10 +413,10 @@ fn a_picture_that_cannot_be_drawn_is_left_out() {
     let png = quarters();
     for (bytes, ext, name) in [(&png[..png.len() / 2], "png", "PNG picture"), (b"\x01\0\0\0 EMF", "emf", "EMF picture")]
     {
-        let s = with_picture(bytes, ext);
+        let mut s = with_picture(bytes, ext);
         let made = s.pdf(PdfWishes::default()).make().unwrap();
         assert_eq!(made.left_out, [name]);
-        assert_eq!(seen(&s).rgb(80.0, 80.0), [0xF2, 0xF2, 0xF7], "a grey box holds its place");
+        assert_eq!(seen(&mut s).rgb(80.0, 80.0), [0xF2, 0xF2, 0xF7], "a grey box holds its place");
     }
 }
 
@@ -416,21 +427,21 @@ fn a_font_that_may_not_be_put_into_files_is_drawn() {
         let of = |f: &Object| f.as_dict().is_ok_and(|f| f.has(b"FontFile2") || f.has(b"FontFile3"));
         d.objects.values().filter(|o| of(o)).count()
     };
-    assert_eq!(fonts(&plain(&open(&text))), 1);
+    assert_eq!(fonts(&plain(&mut open(&text))), 1);
     // The licence forbids it, or allows only the pictures of letters that some fonts have.
     for bits in [2, 0x200] {
         let (_folder, licensed) = licensed(bits);
-        let s = Session::of(document(&text), licensed);
-        assert_eq!(fonts(&plain(&s)), 0, "{bits}");
+        let mut s = Session::of(document(&text), licensed);
+        assert_eq!(fonts(&plain(&mut s)), 0, "{bits}");
         assert_eq!(s.pdf(PdfWishes::default()).make().unwrap().drawn, ["Liberation Sans"], "{bits}");
-        let page = seen(&s);
+        let page = seen(&mut s);
         assert!((72..200).any(|x| page.at(x as f32, 95.0) == "black"));
     }
 }
 
 #[test]
 fn a_file_for_archives_says_so() {
-    let claims = |s: &Session, archive: bool| {
+    let claims = |s: &mut Session, archive: bool| {
         let made = s.pdf(PdfWishes { archive, ..PdfWishes::default() }).make().unwrap();
         let d = Document::load_mem(&made.bytes).unwrap();
         let about = d.catalog().unwrap().get(b"Metadata").unwrap();
@@ -438,17 +449,17 @@ fn a_file_for_archives_says_so() {
         let about = about.decompressed_content().unwrap_or_else(|_| about.content.clone());
         (String::from_utf8(about).unwrap().contains("pdfaid:part"), made.not_archive.is_some())
     };
-    let s = with_quarters(&p("Text"));
-    assert_eq!((claims(&s, false), claims(&s, true)), ((false, false), (true, false)));
+    let mut s = with_quarters(&p("Text"));
+    assert_eq!((claims(&mut s, false), claims(&mut s, true)), ((false, false), (true, false)));
     // None of the fonts here has this letter, and such a file must have all of them.
-    let s = open(&p("\u{10900}"));
-    assert_eq!(claims(&s, true), (false, true));
+    let mut s = open(&p("\u{10900}"));
+    assert_eq!(claims(&mut s, true), (false, true));
 }
 
 #[test]
 fn some_pages_or_none() {
-    let s = open(&(p("One") + NEXT_PAGE + &p("Two") + NEXT_PAGE + &p("Three")));
-    let d = made(&s, PdfWishes { pages: 1..2, ..Default::default() });
+    let mut s = open(&(p("One") + NEXT_PAGE + &p("Two") + NEXT_PAGE + &p("Three")));
+    let d = made(&mut s, PdfWishes { pages: 1..2, ..Default::default() });
     assert_eq!((d.get_pages().len(), text(&d, 1).as_str()), (1, "Two"));
     let none = s.pdf(PdfWishes { pages: 7..9, ..Default::default() }).make();
     assert!(none.unwrap_err().to_string().contains("None of these pages"));
@@ -458,7 +469,7 @@ fn some_pages_or_none() {
 fn it_is_saved_as_a_file() {
     let folder = tempfile::tempdir().unwrap();
     let to = folder.path().join("a file.pdf");
-    let s = open(&p("Hello"));
+    let mut s = open(&p("Hello"));
     s.pdf(PdfWishes::default()).save(&to).unwrap();
     assert!(std::fs::read(&to).unwrap().starts_with(b"%PDF-"));
     assert!(s.pdf(PdfWishes::default()).save(&folder.path().join("none/a.pdf")).is_err());

@@ -288,6 +288,19 @@ impl Canvas for Sheet<'_, '_, '_> {
         }
     }
 
+    fn leaders(&mut self, para: &ParaBox, letters: &[Letter]) {
+        self.mark_line();
+        // Nobody reads them out, but they are there for those who copy the text.
+        let sign = |l: &Letter| para.shaped.leaders.iter().find(|s| s.glyph == l.glyph).map(|s| s.sign);
+        let says = |l: &Letter| sign(l).map_or(String::new(), String::from);
+        let all = letters.iter().map(|l| Told { letter: *l, says: says(l), apart: false, piece: 0 });
+        for run in all.collect::<Vec<_>>().chunk_by(|a, b| alike(&a.letter, &b.letter)) {
+            if let Some(face) = self.book.stock.typeface(usize::from(run[0].letter.look.face.0)) {
+                self.run(run, face);
+            }
+        }
+    }
+
     fn line(&mut self, para: &ParaBox, n: usize, (x, y): (f32, f32), _: Option<Rgb>) {
         let (l, id) = (&para.lines[n], para.para.id);
         // The first rows of a table may be there again on the next page.

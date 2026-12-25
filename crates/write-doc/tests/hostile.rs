@@ -1,6 +1,7 @@
 //! Small files that ask for a lot. None may take Write down, and with it every other open document.
 use write_doc::{
-    Document, Error, Paper, Pos, Selection,
+    Document, Error, PageChange, Paper, Pos, Selection,
+    format::Formats,
     numbering::number,
     package::Package,
     xml::{namespace, parse_part},
@@ -100,4 +101,50 @@ fn definitions_with_one_name_stay_apart_and_in_order() {
     let again = Package::read(&doc.save_rewritten().unwrap()).unwrap();
     let text = String::from_utf8(again.get("word/styles.xml").unwrap().to_vec()).unwrap();
     assert!(text.contains(twice), "{text}");
+}
+
+/// Texts that say what others say, so that each is twice as long as the one before, or that go on and on.
+#[test]
+fn references_to_references() {
+    let field = |code: &str| {
+        let c = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+        let code = format!("<w:r><w:instrText>{code}</w:instrText></w:r>");
+        format!("{}{code}{}<w:r><w:t>x</w:t></w:r>{}", c("begin"), c("separate"), c("end"))
+    };
+    let named = |n: usize, text: &str| {
+        format!("<w:p><w:bookmarkStart w:id=\"{n}\" w:name=\"b{n}\"/>{text}<w:bookmarkEnd w:id=\"{n}\"/></w:p>")
+    };
+    let chain = |long: usize, times: usize| {
+        (0..long).map(|n| named(n, &field(&format!("REF b{}", n + 1)).repeat(times))).collect::<String>()
+            + &named(long, "<w:r><w:t>end</w:t></w:r>")
+    };
+    let crowd = named(1, &field("SEQ a").repeat(10_000)) + &named(2, &field("REF b1"));
+    for body in [chain(40, 2), chain(4_000, 1), crowd] {
+        let p = package("", &[], &body);
+        small(move || {
+            let mut d = Document::open(&p.write().unwrap()).unwrap();
+            let formats = Formats::new(d.snapshot());
+            d.freshen(&formats, &|_| None, None).unwrap();
+            let longest = d.snapshot().body().paras().iter().map(|p| p.len()).max();
+            assert!(longest.unwrap() < 200_000, "{longest:?}");
+        });
+    }
+}
+
+#[test]
+fn numbers_at_the_end_of_what_there_is() {
+    let marks = "<w:p><w:bookmarkStart w:id=\"18446744073709551615\" w:name=\"_Toc18446744073709551615\"/>\
+        <w:bookmarkEnd w:id=\"18446744073709551615\"/></w:p>";
+    let toc = "<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:pos=\"-2147483648\"/></w:tabs></w:pPr>\
+        <w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText>TOC \\o \\u \\t \"a,0,b,99999999999999999999\"</w:instrText></w:r>\
+        <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let head = "<w:p><w:pPr><w:outlineLvl w:val=\"0\"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>";
+    let end = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>";
+    let mut d = Document::open(&package("", &[], &format!("{marks}{toc}{head}{end}")).write().unwrap()).unwrap();
+    let last = d.snapshot().body().blocks.last().unwrap().id();
+    d.edit(None, |e| e.change_page(last, &[PageChange::Landscape(true)]).map(|()| None)).unwrap();
+    let formats = Formats::new(d.snapshot());
+    d.freshen(&formats, &|_| None, None).unwrap();
+    let names: Vec<String> = d.snapshot().bookmarks().into_iter().map(|b| b.name).collect();
+    assert_eq!(names, ["_Toc18446744073709551615", "_Toc200000001"]);
 }

@@ -12,6 +12,7 @@ use crate::{
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
+    references::{contents_items, level_items},
     ribbon::room,
     size::px,
     theme::{color, theme, window_color},
@@ -672,6 +673,8 @@ impl Shell {
                 items
             }
             Drop::Appearance => appearance_items(cx),
+            Drop::Contents => contents_items(s),
+            Drop::ContentsLevel => level_items(s),
             Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::Table
             | Drop::SelectCells

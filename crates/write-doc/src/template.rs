@@ -71,10 +71,27 @@ pub const WITHOUT_STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr>\
     <w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr></w:rPrDefault>\
     <w:pPrDefault><w:pPr><w:spacing w:after=\"160\" w:line=\"278\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>";
 
-/// The styles of an empty document, one by one.
+/// The styles of an empty document, one by one, and those that it gets once something needs them.
 pub fn styles() -> Vec<El> {
-    let all = parse_fragment(&format!("<x>{}</x>", sheet())).expect("the built-in styles are valid");
+    let all = format!("<x>{}{}</x>", sheet(), for_tables());
+    let all = parse_fragment(&all).expect("the built-in styles are valid");
     all.els().cloned().collect()
+}
+
+/// The styles for the lines in tables of contents and lists of figures.
+fn for_tables() -> String {
+    let style = |id: &str, name: &str, more: &str, order: u32, after: u32| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+             {more}<w:uiPriority w:val=\"{order}\"/><w:unhideWhenUsed/><w:pPr><w:spacing w:after=\"{after}\"/></w:pPr></w:style>"
+        )
+    };
+    let level = |n: u32| style(&format!("TOC{n}"), &format!("toc {n}"), "<w:autoRedefine/>", 39, 100);
+    // It looks like a heading, but is none.
+    let title = "<w:style w:type=\"paragraph\" w:styleId=\"TOCHeading\"><w:name w:val=\"TOC Heading\"/><w:basedOn w:val=\"Heading1\"/>\
+                 <w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:unhideWhenUsed/><w:qFormat/>\
+                 <w:pPr><w:outlineLvl w:val=\"9\"/></w:pPr></w:style>";
+    (1..=9).map(level).collect::<String>() + &style("TableofFigures", "table of figures", "", 99, 0) + title
 }
 
 fn sheet() -> String {

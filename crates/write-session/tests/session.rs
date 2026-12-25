@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use write_doc::{
-    Chapter, CharChange, Columns, Document, Edge, Keep, Line, PageChange, ParaChange, Pos, Start, Wrapping,
+    Caption, CaptionNumbers, Chapter, CharChange, Columns, Contents, Document, Edge, Keep, Line, LinkGoal, PageChange,
+    ParaChange, Pos, Reference, Start, TargetKind, Wrapping,
+    field::Field,
     format::*,
     levels::CHAPTERS,
     lists::ListKind,
@@ -566,6 +568,27 @@ enum Op {
     Cells(usize, usize),
     Table(TableChange),
     AlignCells(Align, VAlign),
+    /// Brings fields up to date.
+    Freshen,
+    /// The same when asked, with the table of contents at the caret written anew or not.
+    Renew(bool),
+    Refer(Refer),
+}
+
+/// What leads from one place in the text to another.
+#[derive(Clone, Debug)]
+enum Refer {
+    Caption(bool, bool, Option<char>),
+    /// To one of the things of a kind, with one of what it can say.
+    Reference(TargetKind, usize, usize, bool),
+    Bookmark(&'static str),
+    Forget(&'static str),
+    Link(Option<&'static str>, Option<&'static str>),
+    Unlink,
+    Contents(usize, bool),
+    Change(usize, bool),
+    Figures,
+    RemoveContents,
 }
 
 /// What is done with a picture.
@@ -589,6 +612,27 @@ fn op() -> impl Strategy<Value = Op> {
     ]);
     let unit = prop::sample::select(vec![Unit::Char, Unit::Word, Unit::Sentence, Unit::Line, Unit::Para]);
     let on = any::<bool>;
+    let kind = prop_oneof![
+        Just(TargetKind::Heading),
+        Just(TargetKind::Numbered),
+        Just(TargetKind::Bookmark),
+        Just(TargetKind::Caption("Figure".into())),
+    ];
+    let name = || prop_oneof![Just("b"), Just("place")];
+    let sign = prop_oneof![Just(None), Just(Some('-')), Just(Some('.'))];
+    let refer = prop_oneof![
+        3 => (any::<bool>(), any::<bool>(), sign).prop_map(|(a, b, s)| Refer::Caption(a, b, s)),
+        4 => (kind, 0usize..6, 0usize..6, any::<bool>()).prop_map(|(k, n, s, l)| Refer::Reference(k, n, s, l)),
+        2 => name().prop_map(Refer::Bookmark),
+        1 => name().prop_map(Refer::Forget),
+        3 => (prop_oneof![Just(None), Just(Some("example.org"))], prop_oneof![Just(None), Just(Some("here")), Just(Some(""))])
+            .prop_map(|(t, w)| Refer::Link(t, w)),
+        1 => Just(Refer::Unlink),
+        2 => (1usize..4, any::<bool>()).prop_map(|(l, t)| Refer::Contents(l, t)),
+        2 => (1usize..4, any::<bool>()).prop_map(|(l, t)| Refer::Change(l, t)),
+        1 => Just(Refer::Figures),
+        1 => Just(Refer::RemoveContents),
+    ];
     let letters = prop_oneof![
         on().prop_map(CharChange::Bold),
         on().prop_map(CharChange::Italic),
@@ -691,9 +735,9 @@ fn op() -> impl Strategy<Value = Op> {
         3 => any::<[usize; 4]>().prop_map(Op::Across),
         10 => table.prop_map(Op::Table),
         1 => (side.clone(), down).prop_map(|(a, d)| Op::AlignCells(a, d)),
-        2 => on().prop_map(Op::Insert),
-        2 => any::<usize>().prop_map(Op::Take),
-        5 => picture.prop_map(Op::Picture),
+        3 => on().prop_map(Op::Insert),
+        6 => any::<usize>().prop_map(Op::Take),
+        10 => picture.prop_map(Op::Picture),
         4 => (scope, pages).prop_map(|(s, c)| Op::Pages(s, c)),
         3 => prop::option::weighted(0.8, starts).prop_map(Op::Part),
         2 => (any::<usize>(), on()).prop_map(|(n, first)| Op::Join(n, first)),
@@ -733,8 +777,67 @@ fn op() -> impl Strategy<Value = Op> {
         1 => "[a-z\n]{1,5}".prop_map(Op::Text),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
+        3 => Just(Op::Freshen),
+        2 => on().prop_map(Op::Renew),
+        8 => refer.prop_map(Op::Refer),
         3 => (0.0f32..600.0, 0.0f32..300.0, unit, any::<bool>()).prop_map(|(x, y, u, e)| Op::Click(x, y, u, e)),
     ]
+}
+
+fn refer(s: &mut Session, r: Refer) -> Result<(), Error> {
+    match r {
+        Refer::Caption(above, bare, sign) => {
+            let numbers = CaptionNumbers { chapter: sign.map(|sign| Chapter { level: 0, sign }), ..Default::default() };
+            let new = Caption { label: "Figure".into(), text: "text".into(), numbers, bare };
+            let can = s.captioned().is_some();
+            s.next_caption(&new, above);
+            s.insert_caption(&new, above)?;
+            assert!(!can || s.caption_kinds().iter().any(|k| k.label == "Figure"));
+            Ok(())
+        }
+        Refer::Reference(kind, nth, show, link) => {
+            let all = s.targets(&kind);
+            let Some(to) = all.get(nth % all.len().max(1)) else { return Ok(()) };
+            let shows = kind.shows();
+            s.insert_reference(to, &Reference { show: shows[show % shows.len()], link, ..Default::default() })
+        }
+        Refer::Bookmark(name) => {
+            let before = see(s);
+            s.set_bookmark(name)?;
+            assert!(s.go_to_bookmark(name).unwrap(), "from {before}\nto {}: {:?}", see(s), s.bookmarks());
+            Ok(())
+        }
+        Refer::Forget(name) => {
+            s.delete_bookmark(name).unwrap();
+            assert!(!s.go_to_bookmark(name).unwrap());
+            Ok(())
+        }
+        Refer::Link(to, text) => {
+            let to = to.map_or(LinkGoal::Top, |a| LinkGoal::Address(a.into()));
+            s.set_link(&to, text)
+        }
+        Refer::Unlink => {
+            let was = s.link_here();
+            s.remove_link()?;
+            // Another one may begin right where it ended.
+            assert!(s.link_here().is_none_or(|l| was.is_some_and(|w| w.to != l.to)), "{}", see(s));
+            Ok(())
+        }
+        Refer::Contents(levels, titled) => s.insert_contents(&Contents::headings(levels), titled),
+        Refer::Figures => s.insert_contents(&Contents::figures("Figure"), false),
+        Refer::Change(levels, led) => {
+            let Some(now) = s.contents() else { return Ok(()) };
+            let new = Contents { leader: led.then_some('.'), ..Contents::headings(levels) };
+            s.change_contents(&new)?;
+            let is = s.contents();
+            assert!(is.as_ref().is_some_and(|c| c.plan == new.plan), "{now:?} is {is:?}: {}", see(s));
+            Ok(())
+        }
+        Refer::RemoveContents => {
+            s.remove_contents().unwrap();
+            Ok(())
+        }
+    }
 }
 
 fn mixed() -> String {
@@ -744,7 +847,35 @@ fn mixed() -> String {
     let chapter =
         |t: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>");
     let text = p(&"some words to wrap ".repeat(12));
-    [link, &table(), item, &chapter("one"), &text, page, &chapter("two"), "<w:p/>"].concat()
+    let field = |code: &str| {
+        let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+        let code = format!("<w:r><w:instrText>{code}</w:instrText></w:r>");
+        format!("{}{code}{}<w:r><w:t>8</w:t></w:r>{}", mark("begin"), mark("separate"), mark("end"))
+    };
+    let figure = |id: usize| {
+        let (from, to) =
+            (format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"f{id}\"/>"), format!("<w:bookmarkEnd w:id=\"{id}\"/>"));
+        format!("<w:p>{from}<w:r><w:t>Figure </w:t></w:r>{}{to}</w:p>", field("SEQ Figure"))
+    };
+    let told = format!("<w:p>{}{}{}</w:p>", field("REF f7"), field("PAGEREF f7 \\p"), field("STYLEREF 1"));
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let begin = format!("{}<w:r><w:instrText>TOC \\o \\h</w:instrText></w:r>{}", mark("begin"), mark("separate"));
+    let contents = format!("<w:p>{begin}<w:r><w:t>old</w:t></w:r></w:p><w:p>{}</w:p>", mark("end"));
+    [
+        link,
+        &table(),
+        item,
+        &contents,
+        &chapter("one"),
+        &figure(6),
+        &text,
+        page,
+        &chapter("two"),
+        &figure(7),
+        &told,
+        "<w:p/>",
+    ]
+    .concat()
 }
 
 fn picture(wide: bool) -> NewPicture {
@@ -848,13 +979,14 @@ fn spared(s: &Session, scope: Scope) -> Vec<NodeId> {
     let find = |id: NodeId| blocks.iter().position(|b| b.find_para(&mut |p| (p.id == id).then_some(())).is_some());
     let Some((from, to)) = s.snapshot().ordered(s.selection()) else { return vec![] };
     let (Some(a), Some(z)) = (find(from.para), find(to.para)) else { return vec![] };
-    // The setup at the end is written anew when it changes, so it is not looked for.
-    let all = blocks.iter().filter(|b| !matches!(b, Block::Section(_))).map(Block::id).enumerate();
+    // Marks between the paragraphs show nothing. The setup at the end is written anew when it changes, so it is not
+    // looked for either.
+    let shows = |b: &Block| matches!(b, Block::Para(_) | Block::Group(_));
+    let all = blocks.iter().enumerate().filter(|b| shows(b.1)).map(|(n, b)| (n, b.id()));
     match scope {
         Scope::Selection => {
             // An empty paragraph right below, where the section ends, is there for just that.
-            let text = |n: &usize| matches!(blocks[*n], Block::Para(_) | Block::Group(_));
-            let end = (z + 1..blocks.len()).find(text).filter(|n| {
+            let end = (z + 1..blocks.len()).find(|n| shows(&blocks[*n])).filter(|n| {
                 blocks[*n].find_para(&mut |p| (p.is_empty() && p.props.has("sectPr")).then_some(())).is_some()
             });
             all.filter(|(n, _)| *n < a || *n > z && Some(*n) != end).map(|b| b.1).collect()
@@ -897,6 +1029,14 @@ fn chapter_blocks(s: &Session, n: usize) -> HashSet<NodeId> {
     own.chain(blocks.last()).map(Block::id).collect()
 }
 
+/// What came of a change, unless it was refused because Write keeps the text there up to date itself.
+fn made<T>(done: Result<T, Error>) -> Option<T> {
+    match done {
+        Err(Error::Told) => None,
+        done => Some(done.unwrap()),
+    }
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -910,13 +1050,18 @@ proptest! {
             let what = format!("{op:?}");
             match op {
                 Op::Go(m, e) => s.go(m, e),
-                Op::Input(t) => s.input(&t).unwrap(),
-                Op::Enter => s.enter().unwrap(),
-                Op::Break => s.line_break().unwrap(),
-                Op::Tab(b) => s.tab(b).unwrap(),
+                Op::Input(t) => {
+                    let was = s.snapshot().clone();
+                    if made(s.input(&t)).is_none() {
+                        prop_assert!(was.same(s.snapshot()), "{} changed something: {}", what, see(&s));
+                    }
+                }
+                Op::Enter => _ = made(s.enter()),
+                Op::Break => _ = made(s.line_break()),
+                Op::Tab(b) => _ = made(s.tab(b)),
                 Op::Erase(m) => {
                     let (was, spared) = (section_of_blocks(&s), untouched(&s));
-                    s.erase(m).unwrap();
+                    made(s.erase(m));
                     let now = section_of_blocks(&s);
                     for id in spared {
                         prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that goes: {}", see(&s));
@@ -924,21 +1069,52 @@ proptest! {
                 }
                 Op::CopyPaste(cut) => {
                     let (was, spared) = (section_of_blocks(&s), untouched(&s));
-                    let clip = if cut { s.cut().unwrap() } else { s.copy() };
+                    let clip = if cut { made(s.cut()).flatten() } else { s.copy() };
                     if let Some(c) = clip {
                         // Text that is not selected comes before it then.
                         s.go(ParaDown, false);
                         s.go(ParaDown, false);
-                        s.paste(&c).unwrap();
+                        made(s.paste(&c));
                     }
                     let now = section_of_blocks(&s);
                     for id in spared {
                         prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that moves: {}", see(&s));
                     }
                 }
-                Op::Text(t) => s.paste_text(&t).unwrap(),
+                Op::Text(t) => _ = made(s.paste_text(&t)),
                 Op::Undo => s.undo().unwrap(),
                 Op::Redo => s.redo().unwrap(),
+                Op::Freshen => {
+                    let (undo, redo, was) = (s.can_undo(), s.can_redo(), s.is_stale());
+                    s.freshen().unwrap();
+                    prop_assert!(!s.is_stale());
+                    prop_assert_eq!((undo, redo), (s.can_undo(), s.can_redo()));
+                    let figures = s.snapshot().body().fields().into_iter().filter(|f| f.name() == "SEQ");
+                    let shown = |f: Field<Pos>| s.snapshot().para(f.result.start.para).unwrap().plain_in(f.result.start.at..f.result.end.at);
+                    let numbers: Vec<String> = figures.map(shown).collect();
+                    let right: Vec<String> = (1..=numbers.len()).map(|n| n.to_string()).collect();
+                    let anew = s.snapshot().body().fields().iter().any(|f| f.name() == "SEQ" && f.parts().has('s'));
+                    prop_assert!(!was || anew || numbers == right, "{:?}", numbers);
+                    // There is nothing left to do then.
+                    if was {
+                        let done = s.snapshot().clone();
+                        s.renew().unwrap();
+                        prop_assert!(std::sync::Arc::ptr_eq(&done, s.snapshot()), "not settled: {}", see(&s));
+                    }
+                }
+                Op::Refer(r) => {
+                    let (was, before) = (s.snapshot().clone(), s.selection());
+                    let done = refer(&mut s, r);
+                    // What cannot be done leaves all as it was.
+                    if done.is_err() {
+                        prop_assert!(was.stories == s.snapshot().stories, "{} left something: {}", what, see(&s));
+                        prop_assert_eq!(before, s.selection());
+                    }
+                }
+                Op::Renew(contents) => match if contents { s.renew_contents() } else { s.renew() } {
+                    Err(Error::Stays(_)) => {}
+                    done => done.unwrap(),
+                },
                 Op::Click(x, y, u, e) => s.press(0, x, y, u, e).unwrap(),
                 Op::Letters(c) => {
                     s.format(&c).unwrap();
@@ -1011,8 +1187,9 @@ proptest! {
                 }
                 Op::NewHeading(n, beside) => {
                     let new = s.headings().get(n).filter(|h| h.moves()).map(|h| h.level + usize::from(beside == Beside::Below));
-                    s.add_heading(n, beside).unwrap();
-                    if let Some(level) = new {
+                    let added = s.add_heading(n, beside);
+                    if let Some(level) = new.filter(|_| !matches!(added, Err(Error::Told))) {
+                        added.unwrap();
                         s.input("new").unwrap();
                         let here = s.selection().head.para;
                         let found = s.headings().iter().find(|h| h.para == here).map(|h| h.level);
@@ -1055,11 +1232,11 @@ proptest! {
                 Op::Part(start) => {
                     let (can, was) = (s.can_begin_section(), section_of_blocks(&s));
                     let (all, lone) = (s.layout().sections.len(), !s.any_selected());
-                    match start {
-                        Some(start) => s.section_break(start).unwrap(),
-                        None => s.column_break().unwrap(),
-                    }
-                    if start.is_some() {
+                    let done = made(match start {
+                        Some(start) => s.section_break(start),
+                        None => s.column_break(),
+                    });
+                    if start.is_some() && done.is_some() {
                         let now = s.layout().sections.len();
                         prop_assert!(now <= all + usize::from(can));
                         prop_assert!(!lone || now == all + usize::from(can), "one more section: {}", see(&s));
@@ -1095,19 +1272,19 @@ proptest! {
                     s.leave_margin().unwrap();
                     prop_assert_eq!(s.margin(), None);
                 }
-                Op::PageBreak(blank) => if blank { s.blank_page() } else { s.page_break() }.unwrap(),
+                Op::PageBreak(blank) => _ = made(if blank { s.blank_page() } else { s.page_break() }),
                 Op::Numbers(footer, align) => {
                     s.number_pages(footer, align).unwrap();
                     prop_assert!(s.has_numbers());
                 }
-                Op::Number(total) => s.number_here(total).unwrap(),
+                Op::Number(total) => _ = made(s.number_here(total)),
                 Op::NoNumbers => {
                     s.remove_numbers().unwrap();
                     prop_assert!(!s.has_numbers());
                 }
                 Op::Insert(wide) => {
-                    s.insert_pictures(&[picture(wide)]).unwrap();
-                    prop_assert!(s.picture().is_some(), "the new picture is selected: {}", see(&s));
+                    let done = made(s.insert_pictures(&[picture(wide)]));
+                    prop_assert!(done.is_none() || s.picture().is_some(), "the new picture is selected: {}", see(&s));
                 }
                 Op::Take(n) => {
                     let all: Vec<Pos> = s.snapshot().body().paras().iter().flat_map(|p| {
@@ -1136,9 +1313,10 @@ proptest! {
                     prop_assert_eq!(was.is_some(), s.picture().is_some(), "{} keeps it: {}", what, see(&s));
                 }
                 Op::NewTable(rows, columns) => {
-                    s.insert_table(columns, rows).unwrap();
-                    let look = s.table_look().expect("the caret is in the new table");
-                    prop_assert_eq!((look.rows, look.columns), (rows, columns));
+                    if made(s.insert_table(columns, rows)).is_some() {
+                        let look = s.table_look().expect("the caret is in the new table");
+                        prop_assert_eq!((look.rows, look.columns), (rows, columns));
+                    }
                 }
                 Op::Across([m, n, from, to]) => {
                     s.leave_margin().unwrap();

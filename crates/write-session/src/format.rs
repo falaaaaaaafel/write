@@ -103,7 +103,8 @@ impl Session {
             if let Some(word) = self.word_around() {
                 p.range = word;
             } else if first && last {
-                p.mark = true;
+                // What does not show, as a page number 0 in Roman figures, looks like the rest of the line.
+                (p.range, p.mark) = (0..p.para.len(), true);
             } else {
                 let now = self.typing();
                 let formats = &self.layout().formats;

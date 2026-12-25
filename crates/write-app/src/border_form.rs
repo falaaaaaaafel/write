@@ -319,7 +319,7 @@ impl Render for BorderForm {
 }
 
 impl Form for Entity<BorderForm> {
-    fn tabs(&self) -> &'static [&'static str] {
+    fn tabs(&self, _: &App) -> &'static [&'static str] {
         &TABS
     }
     fn turn_to(&self, tab: usize, cx: &mut App) {

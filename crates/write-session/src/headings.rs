@@ -2,7 +2,7 @@
 use crate::{Error, Session, format::put_on, sections};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use write_doc::{
-    Editor, ParaChange, Pos, Selection, StyleDraft, between_fields,
+    Editor, Moved, ParaChange, Pos, Selection, StyleDraft, between_fields,
     format::{Formats, Merge},
     model::*,
     table::{CellRange, Grid},
@@ -220,7 +220,12 @@ impl Session {
             return Ok(());
         }
         let mut whole = true;
-        self.dress(|e| e.move_blocks(part, to).map(|done| whole = done))?;
+        self.dress_near(|e, selection| {
+            let mut moved = Vec::new();
+            whole = e.move_blocks(part, to, &mut moved)?;
+            *selection = Moved::selection(&moved, *selection);
+            Ok(())
+        })?;
         if whole { Ok(()) } else { Err(Error::HalfField) }
     }
 
@@ -352,6 +357,11 @@ impl Session {
         let level = (h.level + usize::from(beside == Beside::Below)).min(LEVELS - 1);
         let last = blocks[h.blocks.clone()].iter().rev().find(|b| b.is_text()).map_or(h.para, Block::id);
         let end = snap.para(last).filter(|p| p.props.has("sectPr") && beside == Beside::Below).cloned();
+        let place = match beside {
+            Beside::Before => Some(Pos { para: h.para, at: 0 }),
+            _ => self.last_place(&blocks[h.blocks.clone()]),
+        };
+        self.check_told(place.as_slice())?;
         self.dress_near(|e, selection| {
             let style = own.map_or_else(|| heading_style(e, &formats, level), Ok)?;
             let looks = sections::styled(&style);

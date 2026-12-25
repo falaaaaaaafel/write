@@ -66,6 +66,16 @@ pub struct Item {
     pub obj: Option<Obj>,
 }
 
+impl Item {
+    pub fn letter(ch: char, props: &Props) -> Item {
+        Item { ch, props: props.clone(), obj: None }
+    }
+
+    pub fn object(kind: ObjKind, xml: &str, props: &Props) -> Item {
+        Item { ch: OBJECT, props: props.clone(), obj: Some(Obj { kind, xml: xml.into() }) }
+    }
+}
+
 /// Text of an element: Word ignores space at the ends unless told to keep it.
 fn run_text(t: &El) -> String {
     let s = t.text();

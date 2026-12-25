@@ -21,7 +21,7 @@ pub struct Says {
 fn is_gap(s: &Shaped, c: &Cluster) -> bool {
     match c.kind {
         Kind::Tab | Kind::Break(_) => true,
-        Kind::Object(n) => matches!(s.objects[usize::from(n)], Object::Align(_)),
+        Kind::Object(n) => matches!(s.objects[usize::from(n)], Object::Align(..)),
         _ => false,
     }
 }

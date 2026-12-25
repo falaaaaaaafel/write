@@ -219,7 +219,7 @@ impl Counters<'_> {
                 *slot = None;
             }
         }
-        let (text, number) = self.numbering.text(num, at, values);
+        let (text, number) = self.numbering.text(num, at, values, |_| true);
         Some(Label {
             text,
             number,
@@ -232,9 +232,34 @@ impl Counters<'_> {
     }
 }
 
+impl Counters<'_> {
+    /// The label of a level as it reads now without words and other signs that do not part numbers, and the
+    /// highest level that it tells the number of.
+    pub fn bare(&self, num: i32, at: usize) -> (String, usize) {
+        let values = self.numbering.list(num).and_then(|l| self.lists.get(l)).copied().unwrap_or_default();
+        let parts = |c: char| ".,:;-()[]{}/\\|".contains(c);
+        let bullet = self.numbering.level(num, at).is_none_or(|l| l.format == "bullet");
+        let text = if bullet { String::new() } else { self.numbering.text(num, at, &values, parts).0 };
+        let told = self.numbering.level(num, at).and_then(|l| highest(&l.text));
+        (text, told.unwrap_or(at).min(at))
+    }
+}
+
+/// The highest level whose number is in a label, as the first one for `%1.%2`.
+fn highest(text: &str) -> Option<usize> {
+    let digit = |(i, _): (usize, &str)| text[i + 1..].chars().next()?.to_digit(10)?.checked_sub(1).map(|d| d as usize);
+    text.match_indices('%').filter_map(digit).min()
+}
+
 impl Numbering {
-    /// What a label says, and where the number in it is.
-    fn text(&self, num: i32, at: usize, values: &[Option<i32>; 9]) -> (String, Range<usize>) {
+    /// What a label says, and where the number in it is. `keep` tells which signs around numbers to keep.
+    fn text(
+        &self,
+        num: i32,
+        at: usize,
+        values: &[Option<i32>; 9],
+        keep: impl Fn(char) -> bool,
+    ) -> (String, Range<usize>) {
         let Some(level) = self.level(num, at) else { return Default::default() };
         if level.format == "bullet" {
             return (level.text.clone(), 0..0);
@@ -245,7 +270,7 @@ impl Numbering {
         while let Some(c) = chars.next() {
             let digit = chars.peek().and_then(|d| d.to_digit(10)).filter(|d| c == '%' && *d > 0);
             let Some(d) = digit else {
-                out.push(c);
+                out.extend(Some(c).filter(|c| keep(*c)));
                 continue;
             };
             chars.next();

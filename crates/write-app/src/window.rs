@@ -2,9 +2,12 @@
 use crate::{
     act::{Act, After, Do, Named},
     amount::Measure,
+    bookmark_form::BookmarkForm,
     border_form::BorderForm,
+    caption_form::CaptionForm,
     choices::{self, Chosen, choose, settings},
     column_form::ColumnForm,
+    contents_form::ContentsForm,
     desk::{Desk, Event},
     dialog::{Closed, Dialog, StartForm},
     export::{ExportForm, Exported, Exporting},
@@ -18,6 +21,7 @@ use crate::{
         zoom_slider,
     },
     level_form::LevelForm,
+    link_form::LinkForm,
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
     page_border_form::PageBorderForm,
@@ -25,6 +29,8 @@ use crate::{
     pages::Boxes,
     picture_tab::{AltForm, picture_menu},
     popup::{Item, Menu, Question, Turn},
+    reference_form::ReferenceForm,
+    references::reference_menu,
     rulers::{ROOM, Rulers},
     size::{self, px},
     sort_form::SortForm,
@@ -48,6 +54,7 @@ pub enum Tab {
     Home,
     Insert,
     Layout,
+    References,
     View,
     /// Headers and footers. It is there while one is being written.
     Margin,
@@ -65,11 +72,12 @@ impl Tab {
     }
 }
 
-pub(crate) const TABS: [(Tab, &str); 9] = [
+pub(crate) const TABS: [(Tab, &str); 10] = [
     (Tab::File, "File"),
     (Tab::Home, "Home"),
     (Tab::Insert, "Insert"),
     (Tab::Layout, "Layout"),
+    (Tab::References, "References"),
     (Tab::View, "View"),
     (Tab::Margin, "Header & Footer"),
     (Tab::TableDesign, "Table Design"),
@@ -419,6 +427,10 @@ impl Shell {
             Act::Frame | Act::Sort | Act::ChapterLevels | Act::ListLevels => self.ask(act, w, cx),
             Act::PageSetup(_) | Act::PageNumbers | Act::MoreColumns | Act::PageBorders => self.ask(act, w, cx),
             Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
+            Act::MoreContents | Act::Figures | Act::ChangeContents => self.ask(act, w, cx),
+            Act::Link | Act::Bookmark | Act::CrossReference => self.ask(act, w, cx),
+            // In headers and notes there is nothing that a caption could be for.
+            Act::Caption if self.session(cx, |s| s.captioned().is_some()) == Some(true) => self.ask(act, w, cx),
             Act::SectionMenu(first, last) => self.section_menu(*first..=*last, w, cx),
             Act::JoinSections(first) if self.keeps_which(*first, w, cx) => {}
             // What takes the end of a section away may change how many pages look.
@@ -511,6 +523,32 @@ impl Shell {
                 let form = cx.new(|cx| LevelForm::new(desk.clone(), levels, measure, w, cx));
                 Dialog::of(if of { "Chapter Numbers" } else { "Multilevel List" }, form, 0, desk, w, cx)
             }
+            Act::MoreContents | Act::Figures | Act::ChangeContents => {
+                let title = match act {
+                    Act::MoreContents => "Table of Contents",
+                    Act::Figures => "Table of Figures",
+                    _ => "Change Table",
+                };
+                let form = cx.new(|cx| ContentsForm::new(desk.clone(), *act == Act::Figures, w, cx));
+                Dialog::of(title, form, 0, desk, w, cx)
+            }
+            Act::Link => {
+                let form = cx.new(|cx| LinkForm::new(desk.clone(), w, cx));
+                let title = if session.borrow().link_here().is_some() { "Edit Link" } else { "Insert Link" };
+                Dialog::of(title, form, 0, desk, w, cx)
+            }
+            Act::Caption => {
+                let form = cx.new(|cx| CaptionForm::new(desk.clone(), w, cx));
+                Dialog::of("Insert Caption", form, 0, desk, w, cx)
+            }
+            Act::CrossReference => {
+                let form = cx.new(|cx| ReferenceForm::new(desk.clone(), w, cx));
+                Dialog::of("Cross-reference", form, 0, desk, w, cx)
+            }
+            Act::Bookmark => {
+                let form = cx.new(|cx| BookmarkForm::new(desk.clone(), w, cx));
+                Dialog::of("Bookmarks", form, 0, desk, w, cx)
+            }
             Act::NumberValue => {
                 let form = cx.new(|cx| StartForm::new(w, cx));
                 Dialog::of("Set Numbering Value", form, 0, desk, w, cx)
@@ -600,9 +638,9 @@ impl Shell {
             Event::Menu(at) => {
                 let t = theme();
                 let Some((desk, _)) = &self.desk else { return };
-                let (some, numbers, picture, table) = {
+                let (some, numbers, picture, table, references) = {
                     let s = desk.read(cx).session().borrow();
-                    (s.any_selected(), s.numbers(), picture_menu(&s), table_menu(&s))
+                    (s.any_selected(), s.numbers(), picture_menu(&s), table_menu(&s), reference_menu(&s))
                 };
                 let mut items = vec![
                     Item::act("scissors", t.blue, "Cut", Act::Cut, some),
@@ -617,6 +655,7 @@ impl Shell {
                     return cx.notify();
                 }
                 items.extend(table);
+                items.extend(references);
                 items.extend([Item::act("selection-all", t.violet, "Select All", Act::SelectAll, true), Item::Line]);
                 if let Some(n) = numbers {
                     let act = |image, name, act, on| Item::act(image, t.green, name, act, on);

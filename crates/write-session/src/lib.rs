@@ -1,5 +1,6 @@
 //! An open document and everything that can be done with it. The window only shows what is here and
 //! passes on what the user does, so all of it can be tested without one.
+mod captions;
 mod caret;
 mod case;
 mod chapters;
@@ -9,11 +10,14 @@ mod format;
 mod frames;
 mod headings;
 mod heard;
+mod links;
+mod listing;
 mod look;
 mod pages;
 mod pdf;
 mod picture_file;
 mod pictures;
+mod places;
 pub mod recent;
 mod ruler;
 mod safety;
@@ -25,6 +29,7 @@ mod sort;
 mod tables;
 mod typing;
 
+pub use captions::Captioned;
 pub use caret::{Marked, Motion, Unit};
 pub use case::Case;
 pub use chapters::{Chapters, ListLevels};
@@ -34,6 +39,7 @@ pub use format::{Numbers, StyleChoice};
 pub use frames::{Frame, Framed};
 pub use headings::{Beside, Heading};
 pub use heard::{Drawing, InCell, Line, Step, Told};
+pub use listing::Listed;
 pub use look::{Look, Toggle};
 pub use pages::Margin;
 pub use pdf::MakingPdf;
@@ -44,7 +50,7 @@ pub use safety::{Lost, Safety};
 pub use sample::Sample;
 pub use sections::Scope;
 pub use session::{Error, Session, guarded, session_name};
-pub use settings::{Appearance, Settings};
+pub use settings::{Appearance, AutoCaption, Settings};
 pub use sort::{Sort, SortAs, SortKey, Sortable};
 pub use tables::{Hold, TableLook, TableSpot};
 pub use write_pdf::{Made as MadePdf, Wishes as PdfWishes};

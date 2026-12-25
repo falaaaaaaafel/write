@@ -116,8 +116,10 @@ impl Combo {
         self.field.update(cx, |f, cx| f.set(&value, cx));
     }
 
+    /// The option that a text means. Some differ from others only in their capital letters.
     fn find(&self, text: &str) -> Option<usize> {
-        self.options.iter().position(|o| o.eq_ignore_ascii_case(text.trim()))
+        let (text, mut all) = (text.trim(), self.options.iter());
+        all.position(|o| **o == *text).or_else(|| self.options.iter().position(|o| o.eq_ignore_ascii_case(text)))
     }
 
     fn point_at(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
@@ -151,8 +153,10 @@ impl Combo {
         match e {
             Typed::Changed(more) => {
                 let text = field.read(cx).text().to_string();
+                let same = |o: &SharedString| o.starts_with(&text);
                 let begins = |o: &SharedString| o.get(..text.len()).is_some_and(|b| b.eq_ignore_ascii_case(&text));
-                let fits = self.options.iter().position(begins).filter(|_| !text.is_empty());
+                let fits = self.options.iter().position(same).or_else(|| self.options.iter().position(begins));
+                let fits = fits.filter(|_| !text.is_empty());
                 // Of numbers, what was typed is a value of its own.
                 let number = text.trim().parse::<f32>().is_ok();
                 if let (Some(i), true) = (fits, *more && !number) {
@@ -162,6 +166,8 @@ impl Combo {
                 if self.open.is_some() {
                     self.point_at(fits, cx);
                 }
+                // What shows the value elsewhere follows each letter.
+                cx.notify();
             }
             Typed::Step(down) => {
                 let Some(now) = self.open else { return self.unfold(cx) };

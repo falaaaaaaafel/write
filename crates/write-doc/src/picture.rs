@@ -367,11 +367,14 @@ impl Editor<'_> {
         let run = p.run_at(from.at).ok_or_else(|| Error::Edit("there is no picture here".into()))?;
         let Some(obj) = run.obj.clone() else { return Err(Error::Edit("there is no picture here".into())) };
         let item = Item { ch: OBJECT, props: run.props.clone(), obj: Some(Obj { ..obj }) };
-        self.delete(from, Pos { at: from.at + 1, ..from })?;
-        let behind = to.para == from.para && to.at > from.at;
-        let to = Pos { at: to.at - usize::from(behind), ..to };
         self.insert_items(to, &[item])?;
-        Ok(to)
+        let same = to.para == from.para;
+        let from = Pos { at: from.at + usize::from(same && to.at <= from.at), ..from };
+        // A link that had nothing else in it goes too.
+        let long = self.para(from.para)?.len();
+        self.delete(from, Pos { at: from.at + 1, ..from })?;
+        let gone = if same && from.at < to.at { long - self.para(from.para)?.len() } else { 0 };
+        Ok(Pos { at: to.at - gone, ..to })
     }
 }
 

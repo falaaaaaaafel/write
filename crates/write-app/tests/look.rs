@@ -53,7 +53,7 @@ fn the_next_start_looks_the_same(cx: &mut TestAppContext) {
 fn a_pdf_stays_as_the_document_is(cx: &mut TestAppContext) {
     let mut app = start(Some(sample()), cx);
     let made = |app: &mut App| {
-        let mut job = app.session(|s| s.pdf(PdfWishes::default()));
+        let mut job = app.desk(|d| d.session().borrow_mut().pdf(PdfWishes::default()));
         job.time = std::time::UNIX_EPOCH;
         job.make().unwrap()
     };

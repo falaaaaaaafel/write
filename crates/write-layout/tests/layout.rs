@@ -1,7 +1,14 @@
 //! Rules from docs/riset/03-aturan-tata-letak-word.md about where things go on the page.
 use std::path::Path;
+use write_doc::format::{Border, Rgb};
 use write_doc::{Document, Paper, Pos, package::Package, xml::namespace};
-use write_layout::{Area, Engine, Layout, Placed, Rect, What, fonts::Fonts, line::ParaBox};
+use write_layout::{
+    Area, Engine, Layout, Placed, Rect, What,
+    draw::{self, Canvas, Inside, Letter},
+    fonts::Fonts,
+    line::ParaBox,
+    object::{Image, Shape},
+};
 
 const W: f32 = 451.3;
 
@@ -346,6 +353,101 @@ fn alignment_and_tabs() {
     near(tab("<w:tab w:val=\"decimal\" w:pos=\"2880\"/>").1, 72.0 + 144.0);
     let (a, _, z) = tab("<w:tab w:val=\"center\" w:pos=\"2880\"/>");
     near((a + z) / 2.0, 72.0 + 144.0);
+}
+
+/// What stands in front of tab stops on a page, by line: where every sign begins. And the lines that are drawn.
+#[derive(Default)]
+struct Drawn {
+    leaders: Vec<Vec<f32>>,
+    rules: Vec<((f32, f32), (f32, f32))>,
+}
+
+impl Drawn {
+    fn of(l: &Layout, page: usize) -> Drawn {
+        let mut out = Drawn::default();
+        draw::page(l, page, &mut out);
+        out
+    }
+}
+
+impl Canvas for Drawn {
+    fn within(&mut self, _: Rect, what: Inside) {
+        what.draw(self);
+    }
+    fn fill(&mut self, _: Rect, _: Rgb) {}
+    fn rule(&mut self, from: (f32, f32), to: (f32, f32), _: &Border, _: Rgb) {
+        self.rules.push((from, to));
+    }
+    fn letters(&mut self, _: &ParaBox, _: &[Letter]) {}
+    fn leaders(&mut self, _: &ParaBox, letters: &[Letter]) {
+        self.leaders.push(letters.iter().map(|l| l.x).collect());
+    }
+    fn image(&mut self, _: Rect, _: &Image) -> bool {
+        true
+    }
+    fn shape(&mut self, _: Rect, _: &Shape) {}
+    fn missing(&mut self, _: Rect, _: &str) {}
+}
+
+const MARGIN: &str = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" \
+                      w:left=\"1418\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr>";
+
+/// The signs stand in the same columns on the whole page. Measured in Word: cases tab-leader-fill.
+#[test]
+fn tb08_signs_fill_the_space_in_front_of_a_stop() {
+    let line = |kind: &str, leader: &str, at: u32, before: &str, look: &str, after: &str| {
+        format!(
+            "<w:p><w:pPr><w:tabs><w:tab w:val=\"{kind}\" w:leader=\"{leader}\" w:pos=\"{at}\"/></w:tabs></w:pPr>\
+             <w:r><w:t>{before}</w:t></w:r><w:r><w:rPr>{look}</w:rPr><w:tab/></w:r><w:r><w:t>{after}</w:t></w:r></w:p>"
+        )
+    };
+    let small = "<w:sz w:val=\"18\"/>";
+    let cases = [
+        (line("right", "dot", 6300, "dot right", "", "Page 7"), (89, 107.25, 2.75)),
+        (line("center", "dot", 5200, "dot centre", "", "centred"), (72, 115.5, 2.75)),
+        (line("decimal", "dot", 7400, "dot decimal", "", "12.50"), (111, 123.75, 2.75)),
+        (line("left", "hyphen", 4100, "hyphen left", "", "after"), (47, 120.25, 3.25)),
+        (line("right", "underscore", 6300, "underscore right", "", "Page 7"), (37, 148.5, 5.5)),
+        (line("left", "heavy", 4100, "heavy left", "", "after"), (29, 115.5, 5.5)),
+        (line("left", "middleDot", 4100, "middleDot left", "", "after"), (43, 133.25, 3.25)),
+        (line("right", "underscore", 1569, "Narrowlll", "", "9"), (6, 110.0, 5.5)),
+        (line("right", "dot", 7000, "Smalltab", small, "12"), (0, 0.0, 2.5)),
+    ];
+    let body: String = cases.iter().map(|c| c.0.as_str()).collect();
+    let drawn = Drawn::of(&lay(&open(&(body + MARGIN))), 0).leaders;
+    assert_eq!(drawn.len(), cases.len());
+    for (n, (all, (_, (count, from, step)))) in drawn.iter().zip(&cases).enumerate() {
+        assert!(all.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.01), "{n}: {all:?}");
+        if *count > 0 {
+            assert_eq!((all.len(), all[0]), (*count, *from), "{n}");
+        }
+    }
+    // Nothing fills a stop without a sign, or the space to the next usual one.
+    let none = line("left", "none", 4100, "a", "", "b") + "<w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>";
+    assert!(Drawn::of(&lay(&open(&(none + MARGIN))), 0).leaders.is_empty());
+    // A place at the margins can have one too.
+    let far = "<w:p><w:r><w:t>a</w:t><w:ptab w:relativeTo=\"margin\" w:alignment=\"right\" w:leader=\"dot\"/><w:t>b</w:t></w:r></w:p>";
+    let far = Drawn::of(&lay(&open(&(far.to_string() + MARGIN))), 0).leaders;
+    assert!(far.len() == 1 && far[0].len() > 160, "{far:?}");
+    // A stop far away from the page asks for no more signs than a page has room for.
+    let old = "<w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:leader=\"dot\" w:pos=\"900000000\"/></w:tabs></w:pPr><w:r><w:tab/></w:r></w:p>";
+    let settings = "<w:settings><w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+                    w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"14\"/></w:compat></w:settings>";
+    let old = open_with(&[("settings.xml", "settings", settings.into())], &(old.to_string() + MARGIN));
+    assert!(Drawn::of(&lay(&old), 0).leaders.iter().flatten().count() < 1000);
+}
+
+/// A bar is no stop: it is a line down through the paragraph.
+#[test]
+fn tb09_a_bar_goes_down_through_every_line() {
+    let l = lay(&open(&p("<w:tabs><w:tab w:val=\"bar\" w:pos=\"1440\"/></w:tabs>", LONG)));
+    let (text, rules) = (body(&l), Drawn::of(&l, 0).rules);
+    assert!(text.len() > 1 && rules.len() == text.len(), "{rules:?}");
+    for (t, ((x0, y0), (x1, y1))) in text.iter().zip(rules) {
+        assert_eq!((x0, x1), (144.0, 144.0));
+        near(y0, t.top);
+        near(y1, t.top + t.height);
+    }
 }
 
 /// As in most tables of contents: the text keeps clear of the right edge, the page numbers do not.
@@ -1515,6 +1617,43 @@ fn paragraphs_without_room_still_have_a_caret() {
 }
 
 #[test]
+fn links_in_a_table_of_contents_look_like_the_text_around_them() {
+    let look = "<w:color w:val=\"0000FF\"/><w:u w:val=\"single\"/>";
+    let style = |id: &str, name: &str| {
+        format!(
+            "<w:style w:type=\"character\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:rPr>{look}</w:rPr></w:style>"
+        )
+    };
+    let styles = format!("<w:styles>{}{}</w:styles>", style("Link", "Hyperlink"), style("Other", "Other"));
+    let run = |props: &str, text: &str| format!("<w:r><w:rPr>{props}</w:rPr><w:t>{text}</w:t></w:r>");
+    let link = |to: &str, inner: &str| format!("<w:hyperlink w:anchor=\"{to}\">{inner}</w:hyperlink>");
+    let linked = "<w:rStyle w:val=\"Link\"/>";
+    let field = "<w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>HYPERLINK \\l \"_Toc1\"</w:instrText>\
+                 <w:fldChar w:fldCharType=\"separate\"/></w:r>";
+    let body = [
+        link("_Toc1", &(run(linked, "a") + &run("<w:rStyle w:val=\"Other\"/>", "b"))),
+        link("_Toc1", &run(&format!("{linked}<w:color w:val=\"FF0000\"/>"), "c")),
+        link("Place", &run(linked, "d")),
+        field.to_string() + &run(linked, "e") + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>",
+        run(linked, "f"),
+    ];
+    let d = open_with(&[("styles.xml", "styles", styles)], &format!("<w:p>{}</w:p>", body.concat()));
+    let l = lay(&d);
+    let What::Text { para, .. } = &l.pages[0].items[0].what else { panic!() };
+    let look = |(at, c): (usize, char)| {
+        let cluster = para.shaped.clusters.iter().find(|k| k.at == at as u32).unwrap();
+        let f = &para.shaped.looks[usize::from(cluster.look)].format;
+        (c, f.color.map(|c| [c.0, c.1, c.2]), f.underline.is_some())
+    };
+    let looks: Vec<(char, Option<[u8; 3]>, bool)> =
+        para.para.text.chars().enumerate().filter(|(_, c)| c.is_ascii()).map(look).collect();
+    let (red, blue) = (Some([255, 0, 0]), Some([0, 0, 255]));
+    let want = [('a', None, false), ('b', blue, true), ('c', red, false), ('d', blue, true)];
+    assert_eq!(looks[..4], want);
+    assert_eq!(looks[4..], [('e', None, false), ('f', blue, true)]);
+}
+
+#[test]
 fn text_boxes_in_footers_know_the_number_of_pages() {
     let field = "<w:p><w:fldSimple w:instr=\"NUMPAGES\"><w:r><w:t>7</w:t></w:r></w:fldSimple></w:p>";
     let shape = float("<wp:wrapNone/>", 0, 0, 100, 40);
@@ -2004,4 +2143,59 @@ fn one_chapter_less_counts_on_all_pages_after_it() {
     d.edit(None, |e| e.set_props(id, &Default::default()).map(|()| None)).unwrap();
     let then = told_on(&e.layout(d.snapshot()));
     assert_eq!(then[..4], [["1"; 2], ["1-2"; 2], ["2-3"; 2], ["2-4"; 2]]);
+}
+
+fn next(text: String) -> String {
+    text.replacen("<w:pPr>", "<w:pPr><w:pageBreakBefore/>", 1)
+}
+
+/// A document with headings in one style and a header with these fields.
+fn running(codes: &[&str], body: &str) -> Document {
+    let field = |c: &&str| {
+        let code = c.replace('"', "&quot;");
+        format!("<w:fldSimple w:instr=\" {code} \"><w:r><w:t>old</w:t></w:r></w:fldSimple>")
+    };
+    let fields: Vec<String> = codes.iter().map(field).collect();
+    let header = format!(
+        "<w:hdr><w:p><w:r><w:t xml:space=\"preserve\">header </w:t></w:r>{}</w:p></w:hdr>",
+        fields.join("<w:r><w:t>;</w:t></w:r>")
+    );
+    let styles = "<w:styles><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/></w:style></w:styles>";
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT1\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>";
+    open_with(&[("styles.xml", "styles", styles.into()), ("header1.xml", "header", header)], &format!("{body}{sect}"))
+}
+
+fn titled(text: &str) -> String {
+    p("<w:pStyle w:val=\"Heading1\"/>", text)
+}
+
+#[test]
+fn a_header_tells_the_chapter_of_its_page() {
+    let body = p("", "before")
+        + &next(titled("One"))
+        + &titled("Two")
+        + &next(p("<w:keepNext/>", "more"))
+        + &p("", "text")
+        + &titled("Three");
+    let mut d = running(&["STYLEREF 1", "STYLEREF \"Heading 1\" \\l", "STYLEREF Gone"], &body);
+    let headers = |l: &Layout| told_on(l).into_iter().map(|p| p[0].clone()).collect::<Vec<_>>();
+    let mut e = engine();
+    // A page without one goes on with the last one before it, or else tells the next.
+    assert_eq!(headers(&e.layout(d.snapshot())), ["One;One;old", "One;Two;old", "Three;Three;old"]);
+    let third = d.snapshot().body().paras()[5].id;
+    d.edit(None, |e| e.replace_text(write_doc::Pos { para: third, at: 0 }, 5, "", None).map(|_| None)).unwrap();
+    assert_eq!(headers(&e.layout(d.snapshot())), ["One;One;old", "One;Two;old", "Two;Two;old"]);
+    let second = d.snapshot().body().paras()[2].id;
+    d.edit(None, |e| e.insert_text(write_doc::Pos { para: second, at: 3 }, "nd", None).map(|_| None)).unwrap();
+    assert_eq!(headers(&e.layout(d.snapshot())), ["One;One;old", "One;Twond;old", "Twond;Twond;old"]);
+}
+
+#[test]
+fn fields_about_pages_need_no_result() {
+    let say = |code: &str| {
+        format!("<w:p><w:r><w:t xml:space=\"preserve\">page </w:t></w:r><w:fldSimple w:instr=\"{code}\"/></w:p>")
+    };
+    let sect = "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>";
+    let l = lay(&open(&(say("PAGE") + sect + &say("SECTION \\* roman") + &say("NUMPAGES"))));
+    assert_eq!(told_on(&l), [vec!["1".to_string()], vec!["ii".into(), "2".into()]]);
 }

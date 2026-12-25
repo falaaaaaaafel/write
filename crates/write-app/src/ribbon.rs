@@ -30,6 +30,7 @@ impl Shell {
             Tab::TableDesign => self.table_design_tab(w, cx),
             Tab::TableLayout => self.table_layout_tab(w, cx),
             Tab::Picture => self.picture_tab(cx),
+            Tab::References => self.references_tab(cx),
             Tab::View => self.view_tab(cx),
         };
         let ribbon = div()

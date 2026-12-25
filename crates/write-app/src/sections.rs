@@ -35,7 +35,7 @@ pub fn part_name(of: Scope, s: &Session) -> &'static str {
 }
 
 /// A choice with a picture, its name and what it means.
-fn choice(
+pub fn choice(
     name: impl Into<SharedString>,
     more: Option<String>,
     act: Act,

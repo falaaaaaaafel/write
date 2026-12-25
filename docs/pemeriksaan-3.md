@@ -74,7 +74,7 @@ berat dan sedang diperbaiki sebelum tahapnya ditutup; sisanya dicatat di sini.
 | Teks nomor yang terlalu panjang untuk Word diterima | Ditolak dengan penjelasan: paling banyak 31 karakter dan 9 nomor (NU-08) |
 | `start` dan `lvlRestart` di dalam `lvlOverride/lvl` dipatuhi | Diabaikan seperti di Word (NU-03) |
 
-Nomor judul dibandingkan dengan daftar isi yang disimpan Word di 153 dokumen korpus: 4517 sama. Yang
+Nomor judul dibandingkan dengan daftar isi yang disimpan Word di 153 dokumen korpus: 4518 sama. Yang
 berbeda, semuanya bukan karena cara menghitung:
 
 | Dokumen | Berbeda | Sebabnya |
@@ -82,7 +82,6 @@ berbeda, semuanya bukan karena cara menghitung:
 | `sd-2517-localized-heading-styles` | 131 | Kata di dalam nomornya diganti teks tiruan; angkanya cocok |
 | `complex2005_12rtm` | 29 | Nomor judulnya dihapus setelah daftar isinya dibuat |
 | `test15` | 25 | Satu judul dihapus dengan track changes, tetapi masih dihitung. Menyusul di gelombang track changes |
-| `input` | 1 | Tanda hubung di dalam kode field terbaca sebagai teks oleh alat pembandingnya. Menyusul di tahap 4 |
 
 ### Belum
 
@@ -93,3 +92,73 @@ berbeda, semuanya bukan karena cara menghitung:
 - Memilih skema lalu "None" tidak mengembalikan indentasi yang tadinya ditulis di style Heading. Undo mengembalikannya.
 - Nomor yang diketik dalam bentuk lain dari skemanya, seperti "1. Intro" untuk skema "BAB I", tidak ikut dihapus.
 - Belum bisa dipastikan tanpa Word: apa yang terjadi pada daftar biasa saat galeri mengganti nomor bab, dan pada bookmark yang melintasi batas bab.
+
+## Tahap 4: field dan rujukan
+
+| Temuan | Sekarang |
+| --- | --- |
+| Memasang atau menghapus daftar isi ikut menghapus gambar, persamaan, atau sebagian bookmark di sekitarnya | Yang bukan bagian daftar isi tidak tersentuh |
+| Beberapa daftar isi di satu paragraf, atau daftar isi yang dikunci, ikut ditulis ulang atau rusak | Tiap daftar berdiri sendiri. Yang dikunci, dan yang memuat batas section, dibiarkan dengan penjelasan |
+| Rujukan yang saling menunjuk bisa membuat Write berhenti merespons | Ada batas kedalaman dan panjang; yang melewatinya memakai hasil terakhirnya |
+| Menyisipkan satu caption menulis ulang semua caption berlabel sama, termasuk yang dikunci dan yang bernomor lampiran | Hanya nomor yang memang berubah |
+| Label seperti "Abb." atau "Supplementary Figure" menghasilkan daftar gambar yang kosong | Daftarnya terisi, dengan nama yang dipakai Word |
+| Bookmark yang kosong menghapus isi rujukannya | Rujukan memakai hasil terakhirnya |
+| Mengubah alamat tautan membuang ScreenTip dan targetnya | Bertahan |
+| Teks yang diketik di dalam daftar isi atau nomor caption hilang tanpa kabar saat diperbarui | Ditolak dengan penjelasan. Backspace memilih seluruhnya dulu, lalu menghapusnya |
+| Judul baru dari panel kiri bisa masuk ke dalam daftar isi | Ditolak dengan penjelasan |
+| Dokumen yang meminta pembaruan field (`dirty`, `updateFields`) dibuka tanpa pertanyaan | Bertanya "Update?" saat dibuka, seperti Word |
+| Judul yang dimulai dengan pemisah halaman mendapat nomor halaman sebelumnya | Nomor halamannya sendiri |
+| Judul "Contents" mendapat nomor bab | Tidak bernomor. Di korpus, 41 dari 65 dokumen seperti itu mematikannya di style |
+| Garis titik di depan nomor halaman dan tab "bar" tidak pernah tergambar, sejak gelombang 1 | Tergambar menurut aturan yang diukur dari PDF Word (TB-08, TB-09), dan tidak dibacakan pembaca layar |
+| Style karakter milik judul di awal paragraf biasa tidak masuk daftar isi | Masuk, hanya bagian itu (FD-12) |
+| Gambar yang menjadi satu-satunya isi sebuah tautan tidak bisa dijatuhkan di belakang tautan itu | Pindah, dan tautan yang kosong ikut hilang |
+| Gambar melayang yang paragrafnya pindah ke halaman berikut tidak lagi terpilih | Tetap terpilih |
+
+### Dibandingkan dengan Word
+
+Write menghitung ulang field di 10.000 lebih berkas korpus, lalu hasilnya dibandingkan dengan yang
+disimpan Word. Yang berbeda diperiksa per dokumen sampai ketemu sebabnya.
+
+| Field | Sama | Berbeda | Sebab yang berbeda |
+| --- | --- | --- | --- |
+| Daftar isi dan daftar gambar | 136 tabel | 129 tabel | Lihat di bawah |
+| `REF` | 3396 | 783 | 655 di `cn-1-labels`, yang hasil simpanannya berupa "?"; 76 di dua dokumen yang kata-katanya diganti teks tiruan; 21 di `cn-1-labels-word365`, karena paragraf yang dihapus dengan track changes masih mendapat nomor; sisanya berkas uji dengan hasil kosong atau teks yang diubah belakangan |
+| `SEQ` | 413 | 171 | Kebanyakan di berkas uji yang hasilnya dikosongkan (`word-seq`, `word-seq-clean`, `complex0`); sisanya caption yang dihapus atau dipotong setelah disimpan |
+| `STYLEREF` | 36 | 21 | 18 di `complex2005_12rtm`, yang nomor judulnya dihapus belakangan; sisanya hasil sementara, dan satu titik di akhir label |
+
+Daftar isi yang berbeda, 129 tabel di 98 berkas (sebagian di antaranya salinan):
+
+- **Belum pernah diisi.** Hasil simpanannya kosong, "No table of contents entries found.", atau "Update
+  field in Word.", padahal dokumennya punya judul (`docx_lots_of_comments`, `solar-system`, sebagian `input`).
+- **Dibuat program lain.** `sample`, `typing-perf-521pp`, dan turunannya menaruh `w:ptab` di depan nomor
+  halamannya, yang tidak dibaca alat pembandingnya. Judulnya sama, tetapi setiap baris terhitung berbeda;
+  `typing-perf-521pp` sendirian menyumbang 26.800 baris.
+- **Dokumennya disunting setelah tabelnya dibuat.** Judul ditambah, dihapus, diberi nama baru, atau kehilangan
+  nomornya (`tdf164499`, `tdf164905`, `complex2005_12rtm`, `FssWopi…`, `File Server SMB2…`, `comment`, `HC031`).
+- **Isinya dipotong.** Tabelnya masih utuh, badannya tinggal sebagian atau diganti teks tiruan
+  (`tdf158360`, `floattable-from-bottom`, `complex_400p`, `partitionedFieldInstructions`, `sd-2517-localized-heading-styles`).
+- **Bentuk tanda hubung.** Write memakai tanda hubung tetap di daftar isi bila judulnya memakainya. Hasilnya
+  tampak sama; alat pembandingnya yang membedakan keduanya (tiga undang-undang bernama `input`).
+- **Berkas uji buatan tangan.** Isi tabelnya tidak pernah dihitung (`redline-ends-before-toc`, `toc0`, `hl-fields`).
+
+Garis titik dibandingkan dengan PDF Word di 78 dokumen: 956 baris bertanda sama persis, 161 berbeda jumlah
+tandanya. Pada semua yang berbeda, teks di sekitarnya berada di tempat lain, karena font pengganti,
+pembulatan lebar teks di Word, atau baris rata "distributed". Tidak ada yang berbeda karena aturan garisnya.
+
+### Belum
+
+- Mengunci, membuka kunci, dan mengubah field menjadi teks (Ctrl+F11, Ctrl+Shift+F11, Ctrl+Shift+F9), menampilkan kode field (Shift+F9, Alt+F9), dan dialog Field umum belum ada. Yang dikunci di berkas dihormati.
+- Dihitung sendiri: daftar isi, daftar gambar, `SEQ`, `STYLEREF`, `REF`, `PAGEREF`, dan nomor halaman. Yang lain, seperti `IF`, `DATE`, `LISTNUM`, dan `AUTONUM`, menampilkan hasil terakhirnya. `NOTEREF` menyusul di tahap 5.
+- `REF` yang mencakup beberapa paragraf dan `\p` dalam bahasa selain Inggris memakai hasil terakhirnya.
+- Rujukan ke sesuatu yang sudah dihapus tetap menampilkan hasil terakhirnya. Word menampilkan pesan kesalahan; Write belum memberi tahu.
+- Paragraf yang dihapus dengan track changes masih mendapat nomor. Menyusul di gelombang track changes.
+- Judul bernomor di dalam kotak teks masuk daftar isi tanpa nomornya. Titik di akhir nomor pada `\w` belum dibuang.
+- Judul yang menyatu di awal paragraf (FD-12) belum tampil di panel judul.
+- Caption gambar melayang ditaruh sebagai paragraf biasa di dekat jangkarnya, bukan di dalam kotak teks.
+- Caption otomatis hanya untuk gambar dan tabel yang dipasang dengan tombol Write.
+- Bab yang bernomor "BAB I" memberi "Gambar I.1", sama seperti Word. Angka Arab untuk caption belum ditawarkan.
+- ScreenTip tautan tersimpan utuh, tetapi belum bisa diubah. Tautan hanya ke `http`, `https`, dan `mailto`; yang lain sengaja ditolak.
+- "No table of contents entries found." dan teks sejenis selalu berbahasa Inggris.
+- Paragraf dengan lebih dari 500 field, hasil yang lebih panjang dari 20.000 huruf, dan rantai lebih dari 40 rujukan memakai hasil terakhirnya. Itu batas terhadap berkas jahat.
+- Baris rata "distributed" yang memuat tab belum disebar seperti di Word. Tebal garis tab "bar" belum terukur.
+- Yang tidak bisa dipastikan tanpa Word: apa yang terjadi bila bagian berstyle judul (FD-12) berada di tengah paragraf. Satu dokumen Word menunjukkan bagian itu tidak ikut.

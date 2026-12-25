@@ -1,13 +1,13 @@
 //! Page setup: the paper, its margins, and the headers and footers that stand in them.
 use crate::{
-    Editor, Error, Result, StyleDraft,
+    Editor, Error, Result, Snapshot, StyleDraft,
     change::twentieths,
     edit::Pos,
+    field::field_items,
     format::{Edges, Formats, VAlign, on, twips},
     lines::Line,
-    model::{NodeId, OBJECT, Obj, ObjKind, Props},
+    model::{Block, GroupKind, NodeId, ObjKind, Props},
     order,
-    store::Item,
     xml::{El, Node, parse_fragment},
 };
 use std::sync::Arc;
@@ -278,6 +278,33 @@ impl Now {
     }
 }
 
+/// How wide the text is around a paragraph: the column of its section, or the table cell that it is in.
+pub(crate) fn text_width(snap: &Snapshot, id: NodeId) -> f32 {
+    let blocks = &snap.body().blocks;
+    let from = blocks.iter().position(|b| b.holds(id)).unwrap_or(0);
+    let (mut cell, mut inside) = (None, &blocks[from..]);
+    while let Some(Block::Group(g)) = inside.iter().find(|b| b.holds(id)) {
+        let width = g.props.el("tcW").filter(|w| g.kind == GroupKind::Cell && w.attr("w:type") == Some("dxa"));
+        cell = width.and_then(|w| twips(w.attr("w:w")?)).or(cell);
+        inside = &g.kids;
+    }
+    if let Some(width) = cell {
+        // Less the usual space on both sides of the text in a cell.
+        return width - 10.8;
+    }
+    let setup = blocks[from..].iter().find_map(|b| match b {
+        Block::Section(s) => parse_fragment(&s.xml).ok(),
+        b => b.find_para(&mut |p| p.props.el("sectPr")),
+    });
+    let setup = setup.unwrap_or_else(|| El::new("w:sectPr"));
+    first_width(&setup, snap.gutter_at_top())
+}
+
+/// How wide the first column is on pages like these.
+fn first_width(setup: &El, above: bool) -> f32 {
+    Widths::of(setup).over(Now::of(setup, above).room().0)[0].0
+}
+
 /// The element with this name inside a page setup, made when there is none.
 pub(crate) fn part<'a>(s: &'a mut El, name: &str) -> &'a mut El {
     if s.get(name).is_none() {
@@ -543,23 +570,61 @@ impl Editor<'_> {
         let above = self.binds_above()?;
         if above != was {
             for s in self.sections(section)? {
+                let mut widths = (0.0, 0.0);
                 self.change_setup(s, |e| {
                     let room = Now::of(e, was).room().0;
+                    widths.0 = first_width(e, was);
                     fit_columns(e, room, above);
+                    widths.1 = first_width(e, above);
                     has_room(e, above, narrowest(e, room))
                 })?;
+                self.fit_contents(s, widths)?;
             }
         }
         if changes.iter().all(PageChange::is_for_all) {
             return Ok(());
         }
+        let mut widths = (0.0, 0.0);
         self.change_setup(section, |e| {
+            widths.0 = first_width(e, above);
             // Columns that were too narrow before are no reason to refuse something else.
             let set = changes.iter().any(|c| matches!(c, PageChange::Columns(_)));
             let before = narrowest(e, Now::of(e, above).room().0).filter(|_| !set);
             changes.iter().for_each(|c| c.apply(e, above));
+            widths.1 = first_width(e, above);
             has_room(e, above, before)
-        })
+        })?;
+        self.fit_contents(section, widths)
+    }
+
+    /// Keeps the page numbers of the tables of contents in a section at the right side of its text, which was so
+    /// wide before and is so wide now.
+    fn fit_contents(&mut self, section: NodeId, (was, now): (f32, f32)) -> Result<()> {
+        let (was, by) = ((was * 20.0).round() as i32, ((now - was) * 20.0).round() as i32);
+        if by == 0 {
+            return Ok(());
+        }
+        let snap = self.snapshot().clone();
+        let body = snap.body();
+        let paras = body.paras();
+        for f in body.fields().iter().filter(|f| f.name() == "TOC") {
+            if self.section_end(f.range.start.para)? != section {
+                continue;
+            }
+            let from = paras.iter().skip_while(|p| p.id != f.range.start.para);
+            let mut done = false;
+            for p in from.take_while(|p| !std::mem::replace(&mut done, p.id == f.range.end.para)) {
+                let Some(mut tabs) = self.para(p.id)?.props.el("tabs") else { continue };
+                let place = |e: &El| e.attr("w:pos").and_then(|v| v.parse::<i32>().ok());
+                let at_side = |e: &El| place(e).filter(|at| at.abs_diff(was) <= 20);
+                let last = tabs.els_mut().filter(|e| e.attr("w:val") == Some("right")).last();
+                if let Some((e, at)) = last.and_then(|e| at_side(e).map(|at| (e, at))) {
+                    e.set("w:pos", at.saturating_add(by));
+                    self.set_prop(p.id, "tabs", Some(&tabs.to_string()))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether the room for the binding is above the text, also when this edit has just moved it.
@@ -613,15 +678,7 @@ impl Editor<'_> {
             Some(p) => p.clone(),
             None => self.typing_props(pos)?,
         };
-        let object = |xml: String| {
-            let obj = Some(Obj { kind: ObjKind::InRun, xml: xml.into() });
-            Item { ch: OBJECT, props: props.clone(), obj }
-        };
-        let char = |kind: &str| object(format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
-        let code = object(format!("<w:instrText xml:space=\"preserve\"> {code} </w:instrText>"));
-        let at = self.insert_items(pos, &[char("begin"), code, char("separate")])?;
-        let at = self.insert_text(at, shown, Some(&props))?;
-        self.insert_items(at, &[char("end")])
+        self.insert_items(pos, &field_items(code, shown, &props, &props))
     }
 
     /// Ends the page at `pos` and returns the start of what follows on the next one.

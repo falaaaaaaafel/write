@@ -22,7 +22,7 @@ pub fn load(cx: &mut App) {
 }
 
 pub fn settings(cx: &App) -> Settings {
-    cx.try_global::<Chosen>().map_or_else(Settings::default, |c| c.0)
+    cx.try_global::<Chosen>().map_or_else(Settings::default, |c| c.0.clone())
 }
 
 /// Changes something. All windows hear of it.

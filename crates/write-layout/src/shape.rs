@@ -5,16 +5,20 @@
 //! document it stands for, so that a click on it finds its way back.
 use crate::{
     fonts::{FaceId, Fonts, heights, symbol},
+    leader::Leader,
     object::{Drawing, Place, read_drawing},
+    running::{Told, told},
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use unicode_script::{Script, UnicodeScript};
 use write_doc::{
     Snapshot,
-    format::{Baseline, CellText, CharFormat, Formats, ParaFormat, Rgb, TabAlign},
-    model::{NodeId, OBJECT, ObjKind, Para, Props},
-    numbering::{Label, Suffix, number},
+    code::Code,
+    field::{self, Field, LinkTo},
+    format::{Baseline, CellText, CharFormat, Formats, ParaFormat, Rgb, TabAlign, leader},
+    model::{NodeId, OBJECT, Obj, ObjKind, Para, Props},
+    numbering::{Label, Suffix},
 };
 
 /// How a cluster is drawn and how much height it asks for. Sizes are in points.
@@ -80,8 +84,8 @@ pub enum Object {
     Drawing(Arc<Drawing>),
     /// The line above footnotes. `None` runs across the whole column.
     Rule(Option<f32>),
-    /// A tab to a place of the margins instead of a tab stop: 0 start, 1 centre, 2 end.
-    Align(u8),
+    /// A tab to a place of the margins instead of a tab stop: 0 start, 1 centre, 2 end. A sign can fill the space.
+    Align(u8, Option<char>),
 }
 
 /// A reference to a footnote or endnote.
@@ -102,6 +106,8 @@ pub struct Shaped {
     pub notes: Vec<(u32, NoteRef)>,
     /// Points and commas in the text, for lining up decimal numbers. Empty without such tabs.
     pub points: Vec<(u32, char)>,
+    /// The signs that the tabs in the text may need.
+    pub leaders: Vec<Leader>,
     /// The look of the paragraph mark, which gives an empty line its height.
     pub mark: Look,
     /// Length of the paragraph in characters.
@@ -143,6 +149,10 @@ pub struct PageValues {
     pub chapter: Arc<str>,
     pub pages: i32,
     pub section_pages: i32,
+    /// The number of the section.
+    pub section: i32,
+    /// What fields show that are about the text of the page. Only headers and footers have such fields.
+    pub told: Option<Told>,
 }
 
 /// Everything besides the paragraph itself that decides what it looks like.
@@ -189,15 +199,26 @@ struct Display {
     hides: bool,
 }
 
-struct Field {
-    code: String,
-    /// The result follows, after the separator.
-    result: bool,
-    /// Computed text that replaces the stored result, taken when it is written.
-    value: Option<String>,
+/// A field in a paragraph that is laid out.
+struct Shows {
+    field: Field,
+    /// Write works out what it shows, and does not take the stored result.
     computed: bool,
-    /// Ends with a field mark of its own, not with the end of a wrapper.
-    marks: bool,
+    /// The text that is still to be shown for that.
+    value: Option<String>,
+}
+
+impl Shows {
+    /// Whether what stands here is not to be seen: the code, or a result that Write knows better.
+    fn hides(&self, at: usize) -> bool {
+        self.field.range.contains(&at) && (at < self.field.result.start || self.computed)
+    }
+
+    /// The new value goes where the first text of the result is, or else to the end of the field.
+    fn value_at(&mut self, at: usize, text: bool) -> Option<String> {
+        let r = &self.field.result;
+        if text && r.contains(&at) || r.end == at { self.value.take() } else { None }
+    }
 }
 
 impl Display {
@@ -243,35 +264,51 @@ impl Display {
 }
 
 impl PageValues {
-    /// The number of the page as it shows. Spelled out, it has small letters, unlike in lists (HD-11).
+    /// The number of the page as it shows.
     pub(crate) fn number(&self, format: &str) -> String {
-        let n = number(self.page, format);
-        match format {
-            "cardinalText" | "ordinalText" => format!("{}{}", self.chapter, n.to_lowercase()),
-            _ => format!("{}{n}", self.chapter),
-        }
+        self.coded(&Code::default(), format)
+    }
+
+    /// The same in a field that may say more about its looks.
+    fn coded(&self, code: &Code, format: &str) -> String {
+        format!("{}{}", self.chapter, code.number(self.page, format))
     }
 }
 
-fn field_value(code: &str, v: &PageValues) -> Option<String> {
-    let mut words = code.split_whitespace();
-    let (count, format) = match words.next()?.to_ascii_uppercase().as_str() {
-        "PAGE" => (None, &*v.format),
-        "NUMPAGES" => (Some(v.pages), "decimal"),
-        "SECTIONPAGES" => (Some(v.section_pages), "decimal"),
+fn field_value(f: &Field, v: &PageValues) -> Option<String> {
+    let count = match f.name().as_str() {
+        "PAGE" => None,
+        "NUMPAGES" => Some(v.pages),
+        "SECTIONPAGES" => Some(v.section_pages),
+        "SECTION" => Some(v.section),
+        "STYLEREF" => return told(v.told.as_ref()?, f),
         _ => return None,
     };
-    let switch = words.skip_while(|w| !w.starts_with("\\*")).nth(1).unwrap_or_default();
-    let format = match switch {
-        "roman" => "lowerRoman",
-        "ROMAN" | "Roman" => "upperRoman",
-        "alphabetic" => "lowerLetter",
-        "ALPHABETIC" => "upperLetter",
-        s if s.eq_ignore_ascii_case("arabic") => "decimal",
-        s if s.eq_ignore_ascii_case("ordinal") => "ordinal",
-        _ => format,
-    };
-    Some(count.map_or_else(|| v.number(format), |n| number(n, format)))
+    let code = f.parts();
+    Some(match count {
+        Some(n) => code.number(n, "decimal"),
+        None => v.coded(&code, &v.format),
+    })
+}
+
+/// The links of a table of contents, which look like the text around them.
+fn plain_links(p: &Para) -> Vec<Range<usize>> {
+    let of_contents = |f: &Field| f.code.contains("_Toc") && field::leads(f).is_some_and(|to| to.is_of_contents());
+    let mut out: Vec<_> = p.fields().into_iter().filter(of_contents).map(|f| f.result).collect();
+    let mut open = Vec::new();
+    for (at, run) in p.spans() {
+        let Some(o) = &run.obj else { continue };
+        match o.kind {
+            ObjKind::Open => {
+                let to = |o: &Obj| Some(LinkTo::Bookmark(o.el()?.attr("w:anchor")?.into()));
+                let of_contents = o.name() == "w:hyperlink" && to(o).is_some_and(|to| to.is_of_contents());
+                open.push(of_contents.then_some(at));
+            }
+            ObjKind::Close => out.extend(open.pop().flatten().map(|from| from..at)),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Works out what a paragraph shows.
@@ -288,55 +325,57 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
         hides: false,
     };
     let mut cache: Vec<(Props, Arc<CharFormat>)> = Vec::new();
-    let mut fields: Vec<Field> = Vec::new();
-    // Wrappers around text that is not shown, such as deletions, and simple fields.
-    let mut wraps: Vec<(bool, bool)> = Vec::new();
     // A field that never ends in this paragraph must not swallow the rest of it (FD-03).
-    let ends_later = |from: usize| {
-        let mut depth = 0;
-        p.spans().filter(|(s, _)| *s > from).filter_map(|(_, r)| r.obj.as_ref()).any(|o| {
-            if o.name() != "w:fldChar" {
-                return false;
-            }
-            if o.xml.contains("\"begin\"") {
-                depth += 1;
-            } else if o.xml.contains("\"end\"") {
-                depth -= 1;
-            }
-            depth < 0 || (depth == 0 && o.xml.contains("\"separate\""))
-        })
+    let shows = |field: Field| {
+        let value = field_value(&field, a.values);
+        Shows { computed: value.is_some(), value, field }
     };
+    let mut fields: Vec<Shows> = p.fields_begun().into_iter().map(shows).collect();
+    let follows = |f: &Shows| f.computed || a.values.told.is_some() && f.field.name() == "STYLEREF";
+    d.paged = fields.iter().any(follows);
+    // What another field hides is not shown, whatever its value. Those around others come later.
+    for i in 0..fields.len() {
+        let at = fields[i].field.range.start;
+        if fields[i + 1..].iter().any(|outer| outer.hides(at)) {
+            fields[i].value = None;
+        }
+    }
+    // Wrappers around text, and whether they hide it, as those around deletions do.
+    let mut wraps: Vec<bool> = Vec::new();
+    let plain = plain_links(p);
+    let link = a.formats.named("Hyperlink").filter(|_| !plain.is_empty()).map(|s| s.id.clone());
     let mut chars = p.text.chars();
     for (start, run) in p.spans() {
         let at = start as u32;
-        let format = match cache.iter().find(|(props, _)| *props == run.props) {
+        let props = match link.as_deref().filter(|_| plain.iter().any(|r| r.contains(&start))) {
+            Some(id) if run.props.el("rStyle").is_some_and(|e| e.val() == Some(id)) => &run.props.with("rStyle", None),
+            _ => &run.props,
+        };
+        let format = match cache.iter().find(|(of, _)| of == props) {
             Some((_, f)) => f.clone(),
             None => {
-                let mut f = a.formats.run(style, a.cell, &run.props);
+                let mut f = a.formats.run(style, a.cell, props);
                 if f.color.is_none() {
                     f.color = a.ink;
                 }
                 let f = Arc::new(f);
-                cache.push((run.props.clone(), f.clone()));
+                cache.push((props.clone(), f.clone()));
                 f
             }
         };
-        let gone = wraps.iter().any(|(hidden, _)| *hidden);
+        let gone = wraps.contains(&true);
         d.hides |= format.hidden;
         let unseen = format.hidden && !a.reveal;
-        let hidden = gone || unseen || fields.iter().any(|f| !f.result || f.computed);
+        let hidden = gone || unseen || fields.iter().any(|f| f.hides(start));
+        if !gone
+            && !unseen
+            && let Some(v) = fields.iter_mut().find_map(|f| f.value_at(start, run.obj.is_none()))
+        {
+            d.text(&v, at, &format);
+            d.replaced.extend(run.obj.is_none().then_some(at));
+        }
         let Some(obj) = &run.obj else {
             let text: String = chars.by_ref().take(run.len).collect();
-            // The first piece of a computed result carries the new value.
-            if let Some(f) = fields.last_mut()
-                && f.result
-                && let Some(v) = f.value.take()
-                && !gone
-                && !unseen
-            {
-                d.text(&v, at, &format);
-                d.replaced.push(at);
-            }
             if hidden {
                 continue;
             }
@@ -354,57 +393,8 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
         };
         chars.next();
         match (obj.kind, obj.name()) {
-            (ObjKind::Open, "w:del" | "w:moveFrom") => wraps.push((true, false)),
-            (ObjKind::Open, "w:fldSimple") => {
-                let code = obj.el().and_then(|e| e.attr("w:instr").map(str::to_string)).unwrap_or_default();
-                let value = field_value(&code, a.values);
-                d.paged |= value.is_some();
-                fields.push(Field { code, result: true, computed: value.is_some(), value, marks: false });
-                wraps.push((false, true));
-            }
-            (ObjKind::Open, _) => wraps.push((false, false)),
-            (ObjKind::Close, _) => {
-                if let Some((_, true)) = wraps.pop()
-                    && fields.last().is_some_and(|f| !f.marks)
-                {
-                    fields.pop();
-                }
-            }
-            (_, "w:fldChar") => {
-                if obj.xml.contains("\"begin\"") {
-                    if ends_later(start) {
-                        fields.push(Field {
-                            code: String::new(),
-                            result: false,
-                            value: None,
-                            computed: false,
-                            marks: true,
-                        });
-                    }
-                } else if fields.last().is_some_and(|f| f.marks) {
-                    let end = obj.xml.contains("\"end\"");
-                    let outer = fields.len() > 1 && fields[..fields.len() - 1].iter().any(|f| !f.result || f.computed);
-                    let f = fields.last_mut().expect("checked above");
-                    if !f.result {
-                        f.result = true;
-                        f.value = field_value(&f.code, a.values).filter(|_| !outer);
-                        f.computed = f.value.is_some();
-                        d.paged |= f.computed;
-                    }
-                    if end {
-                        // A field without a stored result shows its value here.
-                        if let Some(v) = f.value.take().filter(|_| !gone && !unseen) {
-                            d.text(&v, at, &format);
-                        }
-                        fields.pop();
-                    }
-                }
-            }
-            (_, "w:instrText") => {
-                if let Some(f) = fields.last_mut().filter(|f| !f.result) {
-                    f.code.push_str(&obj.el().map(|e| e.text()).unwrap_or_default());
-                }
-            }
+            (ObjKind::Open, name) => wraps.push(matches!(name, "w:del" | "w:moveFrom")),
+            (ObjKind::Close, _) => drop(wraps.pop()),
             _ if hidden => {}
             (ObjKind::InRun, name) => in_run(&mut d, name, obj, at, &format, a),
             (_, "m:oMath" | "m:oMathPara") => {
@@ -424,7 +414,7 @@ fn display(p: &Para, a: &Around, style: &str) -> Display {
     d
 }
 
-fn in_run(d: &mut Display, name: &str, obj: &write_doc::model::Obj, at: u32, format: &Arc<CharFormat>, a: &Around) {
+fn in_run(d: &mut Display, name: &str, obj: &Obj, at: u32, format: &Arc<CharFormat>, a: &Around) {
     let el = || obj.el();
     match name {
         "w:br" => {
@@ -443,7 +433,7 @@ fn in_run(d: &mut Display, name: &str, obj: &write_doc::model::Obj, at: u32, for
                 Some("right") => 2,
                 _ => 0,
             };
-            d.object(Object::Align(to), at, format);
+            d.object(Object::Align(to, el().as_ref().and_then(leader)), at, format);
         }
         "w:noBreakHyphen" => d.push('\u{2011}', at, format, Kind::Text),
         "w:softHyphen" => d.push('\u{AD}', at, format, Kind::SoftHyphen),
@@ -762,6 +752,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
         glyphs: Vec::with_capacity(d.shown.len()),
         looks: vec![],
         objects: vec![],
+        leaders: vec![],
         anchors: d.anchors,
         notes: d.notes,
         mark: look(looks.fonts, &Arc::new(mark_format), Slot::Ascii, false)?,
@@ -786,7 +777,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
                 Kind::Object(n) => match &d.objects[usize::from(n)] {
                     Object::Drawing(d) => d.size.0,
                     Object::Rule(w) => w.unwrap_or(0.0),
-                    Object::Align(_) => 0.0,
+                    Object::Align(..) => 0.0,
                 },
                 _ => 0.0,
             };
@@ -843,9 +834,42 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
             out.clusters[i].len = 0;
         }
     }
-    out.looks = looks.list;
     out.objects = d.objects;
+    out.leaders = leaders(&out, format, &mut looks);
+    out.looks = looks.list;
     Some(out)
+}
+
+/// The signs that may stand in front of the stops of a paragraph, in the look of each of its tabs.
+fn leaders(s: &Shaped, format: &ParaFormat, looks: &mut Looks) -> Vec<Leader> {
+    let mut out: Vec<Leader> = Vec::new();
+    for c in &s.clusters {
+        let own = match c.kind {
+            Kind::Object(n) => match s.objects[usize::from(n)] {
+                Object::Align(_, sign) => sign,
+                _ => None,
+            },
+            _ => None,
+        };
+        let all = format.stops().filter(|_| c.kind == Kind::Tab).filter_map(|t| t.leader);
+        for sign in all.chain(own) {
+            if out.iter().any(|l| l.sign == sign && l.tab == c.look) {
+                continue;
+            }
+            let tab = &looks.list[usize::from(c.look)];
+            let (bold, italic) = (tab.format.bold, tab.format.italic);
+            let look = match looks.fonts.face(tab.face).has(sign) {
+                true => c.look,
+                false => looks.fonts.fallback(sign, bold, italic).map_or(c.look, |f| looks.with(c.look, f)),
+            };
+            let l = &looks.list[usize::from(look)];
+            let face = looks.fonts.face(l.face);
+            let Some(glyph) = face.glyph(sign) else { continue };
+            let width = face.font.glyph_metrics().h_advance(glyph.into()) * l.size / face.upem * l.format.scale;
+            out.push(Leader { sign, tab: c.look, look, glyph, width });
+        }
+    }
+    out
 }
 
 /// The text that is shown for objects, and for a page number that was kept as it was elsewhere.

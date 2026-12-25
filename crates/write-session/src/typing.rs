@@ -4,8 +4,8 @@ use crate::{
     look::shows,
     sections::{Crossing, put_on, styled},
 };
-use std::sync::Arc;
-use write_doc::{Clip, Editor, Keep, ParaChange, Pos, Selection, model::*, table::Reach};
+use std::{ops::Range, sync::Arc};
+use write_doc::{Clip, Editor, Keep, Moved, ParaChange, Pos, Selection, field::Field, model::*, table::Reach};
 
 /// What a change is for undo. Steps of one kind that follow each other can be taken back together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl Session {
         before: Selection,
         f: impl FnOnce(&mut Editor, Pos) -> write_doc::Result<Pos>,
     ) -> Result<(), Error> {
-        let selection = self.selection;
+        let selection = self.whole_kept(self.selection)?;
         if step != self.last {
             self.doc.break_typing();
         }
@@ -55,6 +55,65 @@ impl Session {
         }
         self.show(after.map_err(Error::Edit)?);
         Ok(())
+    }
+
+    /// Nothing can be added where Write writes what is there itself.
+    pub(crate) fn check_told(&self, places: &[Pos]) -> Result<(), Error> {
+        if places.iter().any(|p| self.kept(*p).is_some()) { Err(Error::Told) } else { Ok(()) }
+    }
+
+    /// The field around a place whose text Write keeps up to date.
+    fn kept(&self, pos: Pos) -> Option<Field<Pos>> {
+        self.snapshot().kept_at(&self.layout().formats, pos)
+    }
+
+    /// A selection with all of the fields that it holds everything of that shows. It can't end in the midst of others.
+    fn whole_kept(&self, s: Selection) -> Result<Selection, Error> {
+        let snap = self.snapshot();
+        let Some((mut from, mut to)) = snap.ordered(s).filter(|_| !s.is_caret()) else {
+            return self.check_told(&[s.head]).map(|()| s);
+        };
+        let (first, last) = (self.kept(from), self.kept(to));
+        if first.is_none() && last.is_none() {
+            return Ok(s);
+        }
+        let shows = |r: Range<Pos>| !snap.text_between(&r).trim().is_empty();
+        if let Some(f) = first {
+            (!shows(f.range.start..from)).then_some(()).ok_or(Error::Told)?;
+            from = f.range.start;
+        }
+        if let Some(f) = last {
+            (!shows(to..f.range.end)).then_some(()).ok_or(Error::Told)?;
+            to = f.range.end;
+        }
+        Ok(Selection { anchor: from, head: to })
+    }
+
+    /// Puts something with fields in place of what is selected. `f` gets where, the look of text there, and what moved
+    /// when the selection went.
+    pub(crate) fn replace_with(
+        &mut self,
+        f: impl FnOnce(&mut Editor, Pos, Option<&Props>, &mut Vec<Moved>) -> write_doc::Result<Pos>,
+    ) -> Result<(), Error> {
+        self.end_composing();
+        self.settle_typing();
+        self.check_told(&[self.selection.anchor, self.selection.head])?;
+        let before = self.selection;
+        self.let_go();
+        self.spare_mark();
+        let look = self.letters();
+        self.spare_names();
+        let mut moved = match self.snapshot().ordered(self.selection) {
+            Some((a, z)) if a.para == z.para => vec![Moved::Text { at: a, old: z.at - a.at, new: 0 }],
+            Some((a, z)) => vec![Moved::Text { at: a, old: usize::MAX - a.at, new: 0 }, Moved::Rest { from: z, to: a }],
+            None => Vec::new(),
+        };
+        let done = self.step(Step::Other, before, |e, at| f(e, at, look.as_ref(), &mut moved));
+        if done.is_err() {
+            self.selection = before;
+        }
+        done?;
+        self.freshen()
     }
 
     /// Lays out what changed and puts the caret in its place.
@@ -102,8 +161,24 @@ impl Session {
         }
     }
 
+    /// The bookmarks around exactly what is selected in a paragraph are no part of that, so that they stay for what
+    /// is written there next.
+    fn spare_names(&mut self) {
+        let snap = self.snapshot().clone();
+        if let Some((from, to)) = snap.ordered(self.selection).filter(|(a, b)| a.para == b.para)
+            && let Some(p) = snap.para(from.para)
+        {
+            let place = p.typing_place(from.at..to.at);
+            self.selection = Selection { anchor: Pos { at: place.start, ..from }, head: Pos { at: place.end, ..to } };
+        }
+    }
+
     /// Types text where the caret is, in place of what is selected.
     pub fn input(&mut self, text: &str) -> Result<(), Error> {
+        self.begin_input(text).map(drop)
+    }
+
+    fn begin_input(&mut self, text: &str) -> Result<Pos, Error> {
         let before = self.selection;
         self.let_go();
         self.spare_mark();
@@ -113,8 +188,8 @@ impl Session {
         self.type_over(text, before)
     }
 
-    /// Puts text in place of the selection, as part of what is being typed.
-    fn type_over(&mut self, text: &str, before: Selection) -> Result<(), Error> {
+    /// Puts text in place of the selection, as part of what is being typed. Returns where it ends.
+    fn type_over(&mut self, text: &str, before: Selection) -> Result<Pos, Error> {
         let letters = self.letters();
         let space = text.starts_with(char::is_whitespace);
         if self.typed >= STRETCH && self.was_space && !space {
@@ -123,21 +198,30 @@ impl Session {
         }
         self.typed += text.chars().count();
         self.was_space = space;
-        self.step(Step::Typing, before, |e, at| e.insert_text(at, text, letters.as_ref()))
+        let selection = self.selection;
+        self.spare_names();
+        let mut end = self.selection.head;
+        let done = self.step(Step::Typing, before, |e, at| {
+            end = e.insert_text(at, text, letters.as_ref())?;
+            Ok(end)
+        });
+        if done.is_err() {
+            self.selection = selection;
+        }
+        done.map(|()| end)
     }
 
     /// Text that an input method is still putting together. The next call replaces it. `caret` counts
     /// its characters. Empty text ends it without a trace.
     pub fn compose(&mut self, text: &str, caret: usize) -> Result<(), Error> {
-        if let Some((from, to)) = self.composed.take() {
+        let to = if let Some((from, to)) = self.composed.take() {
             self.stand(from, to, false);
-            self.type_over(text, Selection::caret(from))?;
+            self.type_over(text, Selection::caret(from))?
         } else if text.is_empty() {
             return Ok(());
         } else {
-            self.input(text)?;
-        }
-        let to = self.selection.head;
+            self.begin_input(text)?
+        };
         let len = text.chars().count();
         let from = Pos { at: to.at.saturating_sub(len), ..to };
         if len > 0 {
@@ -253,6 +337,7 @@ impl Session {
             return self.join_sections(section, Keep::Second);
         }
         if self.any_selected() {
+            self.spare_names();
             return if motion == Motion::Left { self.take_away() } else { self.change(|_, at| Ok(at)) };
         }
         let here = self.selection.head;
@@ -280,6 +365,14 @@ impl Session {
             return self.step(Step::Other, before, |_, at| Ok(at));
         }
         let Some((to, _)) = self.target(motion) else { return Ok(()) };
+        // What Write keeps up to date goes as a whole. One sees first what that is.
+        if let Some(f) = [here, to].into_iter().find_map(|p| self.kept(p)) {
+            if f.range.start.para != f.range.end.para {
+                return Err(Error::Told);
+            }
+            self.stand(f.range.start, f.range.end, false);
+            return Ok(());
+        }
         // Letters deleted one by one come back together.
         let step = if matches!(motion, Motion::Left | Motion::Right) { Step::Erasing } else { Step::Other };
         if let Some(parts) = self.erase_beside_pictures(to) {
@@ -338,7 +431,9 @@ impl Session {
     pub fn move_selection(&mut self, to: Pos, copy: bool) -> Result<(), Error> {
         let snap = self.snapshot().clone();
         let selection = snap.with_pairs(self.selection);
+        let selection = if copy { selection } else { self.whole_kept(selection)? };
         let Some(Reach::Text(from, end)) = snap.reach(selection) else { return Ok(()) };
+        self.check_told(&[to])?;
         let before = |a: Pos, b: Pos| snap.ordered(Selection { anchor: a, head: b }).is_some_and(|(x, _)| x == a);
         let (is_after, is_before) = (before(end, to), before(to, from));
         // Text goes nowhere inside of itself, and a copy can stand right beside it.

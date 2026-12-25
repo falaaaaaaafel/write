@@ -61,14 +61,7 @@ impl Stops {
         // Links and fields begin and end somewhere in what does not show. Outside of them is best.
         let mut depth = vec![0i32; len + 1];
         for (at, r) in p.spans() {
-            let Some(o) = &r.obj else { continue };
-            depth[at + 1] = match (o.kind, o.name()) {
-                (ObjKind::Open, _) => 1,
-                (ObjKind::Close, _) => -1,
-                (_, "w:fldChar") if o.xml.contains("\"begin\"") => 1,
-                (_, "w:fldChar") if o.xml.contains("\"end\"") => -1,
-                _ => 0,
-            };
+            depth[at + 1] = r.obj.as_ref().map_or(0, Obj::nests);
         }
         for i in 1..=len {
             depth[i] += depth[i - 1];
@@ -591,7 +584,10 @@ impl Session {
         let Some((pos, end)) = self.under(page, x, column.map_or(y, |c| y.max(c.rect.y + 1.0))) else {
             return Ok(());
         };
-        self.near = page;
+        // A selection in a header stays in that one, wherever the mouse is.
+        if !extend || self.margin().is_none() {
+            self.near = page;
+        }
         if extend {
             let anchor = self.selection.anchor;
             self.grab = Some((unit, (anchor, anchor)));

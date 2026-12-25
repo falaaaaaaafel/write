@@ -1,40 +1,30 @@
 //! Fields and links: text that leads somewhere, or that Word works out itself.
 use crate::{
     Pos, Snapshot,
-    model::{Block, ObjKind, Para},
-    xml::parse_fragment,
+    code::Code,
+    model::{Block, Obj, ObjKind, Para, Props, Story},
+    store::Item,
+    xml::{El, parse_fragment},
 };
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
-/// A field that begins and ends in one paragraph, such as a page number.
+/// A field, such as a page number. Its places are those in one paragraph, or in a whole story for one that
+/// goes over several, such as a table of contents.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Field {
+pub struct Field<P = usize> {
     /// All that belongs to it, and the part that shows.
-    pub range: Range<usize>,
-    pub result: Range<usize>,
+    pub range: Range<P>,
+    pub result: Range<P>,
     /// What Word is told to do.
     pub code: String,
+    /// Whether its result has to stay as it is.
+    pub locked: bool,
 }
 
-impl Field {
-    /// The parts of the code, with those between quotes as one.
-    pub fn words(&self) -> Vec<String> {
-        let (mut out, mut word, mut quoted) = (Vec::new(), None::<String>, false);
-        let mut chars = self.code.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => {
-                    quoted = !quoted;
-                    word.get_or_insert_default();
-                }
-                // A backslash keeps its meaning for a quote or another one, and begins a switch otherwise.
-                '\\' if matches!(chars.peek(), Some('"' | '\\')) => word.get_or_insert_default().extend(chars.next()),
-                c if c.is_whitespace() && !quoted => out.extend(word.take()),
-                c => word.get_or_insert_default().push(c),
-            }
-        }
-        out.extend(word);
-        out
+impl<P> Field<P> {
+    /// The parts of the code.
+    pub fn parts(&self) -> Code {
+        Code::read(&self.code)
     }
 
     /// Its name in capitals, such as `PAGE`.
@@ -52,6 +42,14 @@ pub enum LinkTo {
     Bookmark(String),
 }
 
+impl LinkTo {
+    /// Whether this is how the lines of a table of contents lead to their headings. Word shows these as plain text on
+    /// the page, although they have the style of a link.
+    pub fn is_of_contents(&self) -> bool {
+        matches!(self, LinkTo::Bookmark(b) if b.starts_with("_Toc"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub range: Range<usize>,
@@ -59,48 +57,191 @@ pub struct Link {
 }
 
 impl Para {
-    /// The fields in it. One inside another comes first.
+    /// The fields that are all in it. One inside another comes first.
     pub fn fields(&self) -> Vec<Field> {
-        struct Open {
-            from: usize,
-            result: usize,
-            code: String,
-        }
-        impl Open {
-            /// `at` is where the mark of its end is, and `after` what follows that.
-            fn ends(self, at: usize, after: usize) -> Field {
-                Field { range: self.from..after, result: self.result.min(at)..at, code: self.code }
-            }
-        }
-        let mut out = Vec::new();
-        let mut open: Vec<Open> = Vec::new();
-        for (at, r) in self.spans() {
-            let Some(o) = &r.obj else { continue };
-            let after = at + r.len;
-            match (o.name(), o.kind) {
-                ("w:fldChar", _) if o.xml.contains("\"begin\"") => {
-                    open.push(Open { from: at, result: after, code: String::new() });
-                }
-                ("w:fldChar", _) if o.xml.contains("\"separate\"") => {
-                    if let Some(f) = open.last_mut() {
-                        f.result = after;
-                    }
-                }
-                ("w:instrText", _) => {
-                    if let (Some(f), Some(e)) = (open.last_mut(), o.el()) {
-                        f.code.push_str(&e.text());
-                    }
-                }
-                ("w:fldSimple", ObjKind::Open) => {
-                    let code = o.el().and_then(|e| e.attr("w:instr").map(str::to_string)).unwrap_or_default();
-                    open.push(Open { from: at, result: after, code });
-                }
-                ("w:fldChar", _) if o.xml.contains("\"end\"") => out.extend(open.pop().map(|f| f.ends(at, after))),
-                ("w:fldSimple", ObjKind::Close) => out.extend(open.pop().map(|f| f.ends(at, after))),
-                _ => {}
-            }
-        }
+        self.read_fields().0
+    }
+
+    /// The same with those that begin in it and show their result, but end in a later paragraph. Of these it
+    /// is the part in this one.
+    pub fn fields_begun(&self) -> Vec<Field> {
+        let (mut out, open) = self.read_fields();
+        let end = self.len();
+        out.extend(open.into_iter().rev().filter(|o| o.result.is_some()).map(|o| o.ends(end, end)));
         out
+    }
+
+    fn read_fields(&self) -> (Vec<Field>, Vec<Open<usize>>) {
+        let (mut done, mut open) = (Vec::new(), Vec::new());
+        self.pass_fields(&mut open, |at| at, &mut done);
+        (done, open)
+    }
+
+    /// Goes on with the fields that are open where it begins. `pos` makes a place of one in this paragraph.
+    fn pass_fields<P: Copy>(&self, open: &mut Vec<Open<P>>, pos: impl Fn(usize) -> P, done: &mut Vec<Field<P>>) {
+        for (at, r) in self.spans() {
+            match &r.obj {
+                Some(o) => done.extend(pass(open, o, pos(at), pos(at + r.len))),
+                None if open.iter().any(|f| f.result.is_none()) => {
+                    add_code(open, &self.text.chars().skip(at).take(r.len).collect::<String>());
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+impl Story {
+    /// All fields that end in it. One inside another comes first.
+    pub fn fields(&self) -> Vec<Field<Pos>> {
+        let (mut done, mut open) = (Vec::new(), Vec::new());
+        let mut read = |p: &Arc<Para>| p.pass_fields(&mut open, |at| Pos { para: p.id, at }, &mut done);
+        self.blocks.iter().for_each(|b| b.each_para(&mut read));
+        done
+    }
+
+    /// Whether a place is in a field, or in one that goes on from there without an end. This does not read
+    /// what comes after the place.
+    pub(crate) fn has_field_at(&self, pos: Pos) -> bool {
+        let mut open: Vec<Open<usize>> = Vec::new();
+        let mut read = |p: &Arc<Para>| {
+            let here = p.id == pos.para;
+            let marks = p.spans().filter_map(|(at, r)| r.obj.as_ref().map(|o| (at, o)));
+            for (at, o) in marks.take_while(|(at, _)| !here || *at < pos.at) {
+                pass(&mut open, o, at, at + 1);
+            }
+            here.then_some(!open.is_empty())
+        };
+        self.blocks.iter().find_map(|b| b.find_para(&mut read)).unwrap_or(false)
+    }
+}
+
+/// A field as Word writes it. `look` is that of its marks, and `shown` that of its result.
+pub(crate) fn field_items(code: &str, result: &str, look: &Props, shown: &Props) -> Vec<Item> {
+    let mark = |kind: &str| El::new("w:fldChar").with("w:fldCharType", kind);
+    let text = El::new("w:instrText").with("xml:space", "preserve").text_child(&format!(" {code} "));
+    let part = |e: El| Item::object(ObjKind::InRun, &e.to_string(), look);
+    let mut out = vec![part(mark("begin")), part(text), part(mark("separate"))];
+    out.extend(result.chars().map(|c| Item::letter(c, shown)));
+    out.push(part(mark("end")));
+    out
+}
+
+/// What an object is for the field around it.
+pub(crate) enum Mark {
+    Begin {
+        locked: bool,
+    },
+    /// A field that has its whole code in one place, and its result between here and its end, if it has any.
+    Simple {
+        code: String,
+        locked: bool,
+        ends: bool,
+    },
+    Code(String),
+    Result,
+    End,
+    SimpleEnd,
+}
+
+impl Obj {
+    /// How much deeper in links, fields and the like the text after it is than the text before.
+    pub fn nests(&self) -> i32 {
+        match self.kind {
+            ObjKind::Open => 1,
+            ObjKind::Close => -1,
+            _ if self.name() != "w:fldChar" => 0,
+            _ => match self.mark() {
+                Some(Mark::Begin { .. }) => 1,
+                Some(Mark::End) => -1,
+                _ => 0,
+            },
+        }
+    }
+
+    pub(crate) fn mark(&self) -> Option<Mark> {
+        let locked = |e: &El| e.attr("w:fldLock").is_some_and(|v| matches!(v, "1" | "true" | "on"));
+        match (self.name(), self.kind) {
+            ("w:fldChar", _) => {
+                let e = self.el()?;
+                match e.attr("w:fldCharType")? {
+                    "begin" => Some(Mark::Begin { locked: locked(&e) }),
+                    "separate" => Some(Mark::Result),
+                    "end" => Some(Mark::End),
+                    _ => None,
+                }
+            }
+            ("w:instrText", _) => Some(Mark::Code(self.el()?.text())),
+            ("w:fldSimple", ObjKind::Close) => Some(Mark::SimpleEnd),
+            ("w:fldSimple", kind) => {
+                let e = self.el()?;
+                let code = e.attr("w:instr").unwrap_or_default().into();
+                Some(Mark::Simple { code, locked: locked(&e), ends: kind != ObjKind::Open })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A field whose end is still to come.
+struct Open<P> {
+    from: P,
+    /// Where its result begins, once that is known.
+    result: Option<P>,
+    code: String,
+    locked: bool,
+    simple: bool,
+}
+
+impl<P: Copy> Open<P> {
+    /// `at` is where the mark of its end is, and `after` what follows that.
+    fn ends(self, at: P, after: P) -> Field<P> {
+        Field { range: self.from..after, result: self.result.unwrap_or(at)..at, code: self.code, locked: self.locked }
+    }
+}
+
+/// Some text belongs to the code that it stands in. So does what another field in the code shows.
+fn add_code<P>(open: &mut [Open<P>], text: &str) {
+    if let Some(f) = open.iter_mut().rev().find(|f| f.result.is_none()) {
+        f.code.push_str(text);
+    }
+}
+
+/// Goes past an object that stands at `at`, with `after` behind it. Returns the field that ends with it.
+fn pass<P: Copy>(open: &mut Vec<Open<P>>, o: &Obj, at: P, after: P) -> Option<Field<P>> {
+    match o.mark() {
+        Some(Mark::Begin { locked }) => {
+            open.push(Open { from: at, result: None, code: String::new(), locked, simple: false });
+            None
+        }
+        // There is no place in it for a result. It shows where the field stands.
+        Some(Mark::Simple { code, locked, ends: true }) => {
+            Some(Field { range: at..after, result: at..at, code, locked })
+        }
+        Some(Mark::Simple { code, locked, .. }) => {
+            open.push(Open { from: at, result: Some(after), code, locked, simple: true });
+            None
+        }
+        Some(Mark::Code(text)) => {
+            add_code(open, &text);
+            None
+        }
+        Some(Mark::Result) => {
+            open.last_mut()?.result.get_or_insert(after);
+            None
+        }
+        // Neither kind can end the other. What is still open in a simple field ends nowhere.
+        Some(Mark::End) => open.pop_if(|f| !f.simple).map(|f| f.ends(at, after)),
+        Some(Mark::SimpleEnd) => {
+            open.truncate(open.iter().rposition(|f| f.simple)? + 1);
+            open.pop().map(|f| f.ends(at, after))
+        }
+        None => {
+            if o.name() == "w:noBreakHyphen" {
+                add_code(open, "-");
+            }
+            None
+        }
     }
 }
 
@@ -152,69 +293,105 @@ fn address(to: &str) -> Option<LinkTo> {
 }
 
 /// Where a click on a field leads.
-fn leads(f: &Field) -> Option<LinkTo> {
-    let words = f.words();
-    let switch = |s: &str| words.iter().position(|w| w.eq_ignore_ascii_case(s));
-    // The word after some switches belongs to them.
-    let first = || {
-        let taken = |i: usize| matches!(words[i - 1].to_ascii_lowercase().as_str(), "\\l" | "\\o" | "\\t" | "\\*");
-        (1..words.len()).find(|i| !words[*i].starts_with('\\') && !taken(*i)).map(|i| words[i].as_str())
-    };
-    match f.name().as_str() {
-        "HYPERLINK" => {
-            let place = switch("\\l").and_then(|i| words.get(i + 1)).filter(|p| !p.is_empty());
-            match (first().filter(|a| !a.is_empty()), place) {
-                (Some(a), Some(p)) => address(&format!("{a}#{p}")),
-                (Some(a), None) => address(a),
-                (None, p) => p.map(|p| LinkTo::Bookmark(p.clone())),
-            }
-        }
-        "REF" | "PAGEREF" | "NOTEREF" if switch("\\h").is_some() => first().map(|b| LinkTo::Bookmark(b.into())),
+pub fn leads(f: &Field) -> Option<LinkTo> {
+    if !matches!(f.name().as_str(), "HYPERLINK" | "REF" | "PAGEREF" | "NOTEREF") {
+        return None;
+    }
+    let code = f.parts();
+    let (to, place) = (code.arg().filter(|a| !a.is_empty()), code.after('l').filter(|p| !p.is_empty()));
+    match (code.name.as_str(), to, place) {
+        ("HYPERLINK", Some(a), Some(p)) => address(&format!("{a}#{p}")),
+        ("HYPERLINK", Some(a), None) => address(a),
+        ("HYPERLINK", None, p) => p.map(|p| LinkTo::Bookmark(p.into())),
+        (_, Some(b), _) if code.has('h') => Some(LinkTo::Bookmark(b.into())),
         _ => None,
     }
 }
 
-/// Where the bookmarks in some text are, by their names in small letters, as Word does not tell capitals
-/// apart.
-pub fn bookmarks(blocks: &[Block]) -> HashMap<String, Pos> {
-    let (mut out, mut waiting) = (HashMap::new(), Vec::new());
-    blocks.iter().for_each(|b| find_bookmarks(b, &mut out, &mut waiting));
-    out
+/// A name for a part of the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bookmark {
+    pub name: String,
+    pub range: Range<Pos>,
 }
 
-/// The name of the bookmark that begins with some XML.
-fn begun(xml: &str) -> Option<String> {
-    let mark = xml.starts_with("<w:bookmarkStart").then(|| parse_fragment(xml).ok()).flatten()?;
-    mark.attr("w:name").map(str::to_lowercase)
+/// The bookmarks in some text, by their names in small letters, as Word does not tell capitals apart.
+pub fn bookmarks(blocks: &[Block]) -> HashMap<String, Bookmark> {
+    let mut found = Found::default();
+    blocks.iter().for_each(|b| found.look(b));
+    // One that ends nowhere goes on to the end.
+    for o in std::mem::take(&mut found.open) {
+        if let (Some(from), Some(end)) = (o.from, found.last) {
+            found.keep(o.name, from..end);
+        }
+    }
+    found.done
 }
 
-/// `waiting` are those that begin between paragraphs. They belong to the next one.
-fn find_bookmarks(b: &Block, out: &mut HashMap<String, Pos>, waiting: &mut Vec<String>) {
-    match b {
-        Block::Para(p) => {
-            for name in waiting.drain(..) {
-                out.entry(name).or_insert(Pos { para: p.id, at: 0 });
+/// The bookmarks that were found so far.
+#[derive(Default)]
+struct Found {
+    done: HashMap<String, Bookmark>,
+    open: Vec<Begun>,
+    /// The end of the last paragraph.
+    last: Option<Pos>,
+}
+
+/// A bookmark that was not told to the end yet.
+struct Begun {
+    id: String,
+    name: String,
+    /// Where it begins. Between paragraphs that is at the start of the next one.
+    from: Option<Pos>,
+    ended: bool,
+}
+
+impl Found {
+    fn keep(&mut self, name: String, range: Range<Pos>) {
+        self.done.entry(name.to_lowercase()).or_insert(Bookmark { name, range });
+    }
+
+    fn look(&mut self, b: &Block) {
+        match b {
+            Block::Para(p) => {
+                let pos = |at| Pos { para: p.id, at };
+                for mut o in std::mem::take(&mut self.open) {
+                    let from = *o.from.get_or_insert(pos(0));
+                    match o.ended {
+                        true => self.keep(o.name, from..from),
+                        false => self.open.push(o),
+                    }
+                }
+                for (at, r) in p.spans() {
+                    if let Some(o) = &r.obj {
+                        self.mark(&o.xml, Some(pos(at)));
+                    }
+                }
+                self.last = Some(pos(p.len()));
             }
-            for (at, r) in p.spans() {
-                if let Some(name) = r.obj.as_ref().and_then(|o| begun(&o.xml)) {
-                    out.entry(name).or_insert(Pos { para: p.id, at });
+            Block::Group(g) => g.kids.iter().for_each(|k| self.look(k)),
+            Block::Raw(r) | Block::Section(r) => self.mark(&r.xml, None),
+        }
+    }
+
+    /// `at` is where the mark stands, unless that is between paragraphs.
+    fn mark(&mut self, xml: &str, at: Option<Pos>) {
+        let Some(e) = xml.starts_with("<w:bookmark").then(|| parse_fragment(xml).ok()).flatten() else { return };
+        let id = e.attr("w:id").unwrap_or_default();
+        match e.attr("w:name").filter(|_| e.name == "w:bookmarkStart") {
+            Some(name) => {
+                self.open.push(Begun { id: id.into(), name: name.into(), from: at, ended: false });
+            }
+            None => {
+                let Some(n) = self.open.iter().position(|o| o.id == id && !o.ended) else { return };
+                match (self.open[n].from, at.or(self.last)) {
+                    (Some(from), Some(end)) => {
+                        let name = self.open.remove(n).name;
+                        self.keep(name, from..end);
+                    }
+                    _ => self.open[n].ended = true,
                 }
             }
         }
-        Block::Group(g) => g.kids.iter().for_each(|k| find_bookmarks(k, out, waiting)),
-        Block::Raw(r) | Block::Section(r) => waiting.extend(begun(&r.xml)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_words_of_a_field() {
-        let words = |code: &str| Field { range: 0..0, result: 0..0, code: code.into() }.words();
-        assert_eq!(words(" PAGE  \\* roman "), ["PAGE", "\\*", "roman"]);
-        assert_eq!(words("HYPERLINK \"a b\" \\o \"\""), ["HYPERLINK", "a b", "\\o", ""]);
-        assert_eq!(words(r#"HYPERLINK "C:\\a \"b\"" \l"x""#), ["HYPERLINK", r#"C:\a "b""#, "\\lx"]);
     }
 }

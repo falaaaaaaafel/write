@@ -110,6 +110,8 @@ pub enum Drop {
     PenColor,
     Borders,
     Appearance,
+    Contents,
+    ContentsLevel,
 }
 
 impl Drop {
@@ -146,6 +148,8 @@ impl Drop {
             Drop::PenColor => "Line Color",
             Drop::Borders => "Borders",
             Drop::Appearance => "Appearance",
+            Drop::Contents => "Table of Contents",
+            Drop::ContentsLevel => "Add Text",
         }
     }
 }
@@ -348,6 +352,31 @@ pub enum Act {
     PenWidth(f32),
     PenColor(Option<Paint>),
 
+    /// Puts in a table of contents with the headings down to this level, with a title or without.
+    Contents(usize, bool),
+    /// Dialogs: for a table of contents made to measure, for a list of figures or the like, and for the table at the
+    /// caret.
+    MoreContents,
+    Figures,
+    ChangeContents,
+    /// Writes the table at the caret anew, so that it looks as its styles say again, or takes it away.
+    UpdateContents,
+    RemoveContents,
+    /// Makes headings of the selected paragraphs, so that tables of contents have them, or plain text.
+    ContentsLevel(Option<usize>),
+    /// Works out anew all that Write works out from the text, such as numbers and references.
+    UpdateFields,
+    /// Brings the whole document up to date, as it asks for.
+    UpdateAll,
+    /// Dialogs: for a caption, for a reference to another place, for bookmarks and for a link.
+    Caption,
+    CrossReference,
+    Bookmark,
+    Link,
+    /// Goes to where the link at the caret leads, or makes plain text of it.
+    OpenLink,
+    RemoveLink,
+
     Find,
     Replace,
     /// Goes to the next place that has what was looked for, or to the one before.
@@ -519,6 +548,9 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-alt-1", Style("Heading 1".into()), None),
         ("ctrl-alt-2", Style("Heading 2".into()), None),
         ("ctrl-alt-3", Style("Heading 3".into()), None),
+        ("ctrl-k", Link, None),
+        ("ctrl-shift-f5", Bookmark, None),
+        ("f9", UpdateFields, None),
     ];
     let moves = [
         ("left", "shift-left", Left),
@@ -588,7 +620,7 @@ mod tests {
     /// Word uses these for something else, so they must not zoom here.
     #[test]
     fn keys_that_wait_for_their_use_in_word() {
-        for key in ["ctrl--", "ctrl-k", "ctrl-shift-s"] {
+        for key in ["ctrl--", "ctrl-shift-s"] {
             assert!(keys().iter().all(|k| k.0 != key), "{key}");
         }
     }

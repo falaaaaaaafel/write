@@ -43,7 +43,7 @@ impl Deed {
 
 /// Something to fill in, for a dialog to show.
 pub trait Form {
-    fn tabs(&self) -> &'static [&'static str] {
+    fn tabs(&self, _cx: &App) -> &'static [&'static str] {
         &[]
     }
     fn turn_to(&self, _tab: usize, _cx: &mut App) {}
@@ -55,11 +55,13 @@ pub trait Form {
         false
     }
     /// What its main button is called.
-    fn verb(&self) -> &'static str {
+    fn verb(&self, _cx: &App) -> &'static str {
         "Done"
     }
     /// What the user asks for, if anything, or what is wrong with it.
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString>;
+    /// Keeps what was chosen for the next time, once that is done.
+    fn keep(&self, _cx: &mut App) {}
 }
 
 /// What a dialog shows below its title, one at a time.
@@ -217,7 +219,10 @@ impl Dialog {
     /// Does what the form says and closes it, or tells what is wrong.
     fn done(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.apply(cx) {
-            Ok(then) => cx.emit(Closed { done: true, then }),
+            Ok(then) => {
+                self.form.iter().for_each(|f| f.keep(cx));
+                cx.emit(Closed { done: true, then })
+            }
             Err(wrong) => self.wrong = Some(wrong),
         }
         cx.notify();
@@ -302,7 +307,7 @@ impl Render for Dialog {
             pages.extend(PARA);
         }
         let form = self.form.as_ref();
-        pages.extend(form.iter().flat_map(|f| f.tabs()).enumerate().map(|(i, name)| (*name, Page::Of(i))));
+        pages.extend(form.iter().flat_map(|f| f.tabs(cx)).enumerate().map(|(i, name)| (*name, Page::Of(i))));
         let (wide, high) = form.map_or((580.0, Some(496.0)), |f| f.size());
         let at = pages.iter().position(|(_, page)| self.page == *page);
         let several = pages.len() > 1;
@@ -343,7 +348,7 @@ impl Render for Dialog {
         let side = || div().flex_1().flex();
         let cancel =
             button("Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed { done: false, then: None })));
-        let done = button(form.map_or("Done", |f| f.verb()), true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
+        let done = button(form.map_or("Done", |f| f.verb(cx)), true).on_click(cx.listener(|d, _, w, cx| d.done(w, cx)));
         let most = (w.viewport_size().height - px(260.0)).max(px(160.0));
         div()
             .id("dialog")

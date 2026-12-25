@@ -1,13 +1,21 @@
 //! The document behind Write: its content, every edit to it, and lossless `.docx` files.
+mod boxes;
+mod caption;
 mod change;
 mod clip;
+pub mod code;
+mod contents;
 mod document;
 mod edit;
 pub mod field;
 pub mod format;
+mod fresh;
 pub mod levels;
 mod lines;
+mod link;
+mod listing;
 pub mod lists;
+mod marks;
 pub mod model;
 mod moving;
 pub mod numbering;
@@ -16,6 +24,7 @@ mod order;
 pub mod package;
 pub mod page;
 pub mod picture;
+pub mod refs;
 mod section;
 mod store;
 mod styles;
@@ -23,20 +32,30 @@ pub mod table;
 mod template;
 pub mod theme;
 pub mod time;
+pub mod toc;
 pub mod xml;
+mod xref;
 
+pub use caption::{Caption, CaptionKind, CaptionNumbers};
 pub use change::{Capitals, CharChange, Like, ParaChange, SIZE_RANGE, SIZES};
 pub use clip::Clip;
+pub use contents::Stays;
 pub use document::{Document, Draft, Sheet, Snapshot};
 pub use edit::{Editor, Pos, Selection, mark_props, props_of, typing_props};
+pub use fresh::Moved;
 pub use lines::{Edge, Line};
+pub use link::{LinkGoal, LinkHere, TOP};
+pub use listing::Contents;
+pub use marks::is_bookmark_name;
 pub use moving::between_fields;
 pub use page::{Chapter, Columns, PageChange, Start, Which};
 pub use picture::{DrawingChange, PictureFile, Wrapping};
+pub use refs::Way;
 pub use section::Keep;
 pub use store::read_aside;
 pub use styles::{StyleDraft, leads_to};
 pub use template::Paper;
+pub use xref::{Reference, Show, Target, TargetKind};
 
 /// Why a document could not be read, written or edited.
 #[derive(Debug, thiserror::Error)]

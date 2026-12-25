@@ -17,6 +17,9 @@ fn main() {
         let paras = s.snapshot().body().paras().len();
         println!("{} pages, {paras} paragraphs, open {:.0?}  {file}", s.layout().pages.len(), t.elapsed());
         let show = |what: &str, mut all: Vec<f64>| {
+            if all.is_empty() {
+                return;
+            }
             all.sort_by(f64::total_cmp);
             let at = |p: usize| all[(all.len() - 1) * p / 100];
             println!("  {what:<22} middle {:6.1} ms   95% {:6.1} ms   worst {:6.1} ms", at(50), at(95), at(100));
@@ -59,6 +62,23 @@ fn main() {
             let to = if i % 2 == 0 { Some(0) } else { None };
             s.move_chapter(if i % 2 == 0 { count - 1 } else { 0 }, to).expect("moving works");
         });
+        time(&mut s, "what the tab shows", 12, &mut |s, i| {
+            key(s, i);
+            let t = Instant::now();
+            let _ = (s.contents_here().is_some(), s.captioned().is_some(), s.takes_contents());
+            if i == 11 {
+                println!("  asked in {:.1?}", t.elapsed());
+            }
+        });
+        let mut fields = Vec::new();
+        for i in 0..12 {
+            key(&mut s, i);
+            let t = Instant::now();
+            s.freshen().expect("fields can be brought up to date");
+            fields.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        show("bring fields up to date", fields.split_off(1));
+        show("the first time", fields);
         time(&mut s, "is it modified", 20, &mut |s, _| assert!(s.modified()));
         time(&mut s, "prepare to save", 5, &mut |s, _| drop(s.draft()));
         time(&mut s, "write the file", 3, &mut |s, _| drop(s.draft().save().expect("saving works")));

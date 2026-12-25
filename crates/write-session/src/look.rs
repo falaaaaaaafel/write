@@ -112,9 +112,10 @@ impl Part {
     }
 }
 
-/// Whether a run is something that a reader sees, and not a bookmark or the like.
+/// Whether a run is something that a reader sees, and not a bookmark, the code of a field, or the like.
 pub(crate) fn shows(r: &Run) -> bool {
-    r.obj.as_ref().is_none_or(Obj::is_letter)
+    let code = |o: &Obj| matches!(o.name(), "w:fldChar" | "w:instrText" | "w:lastRenderedPageBreak");
+    r.obj.as_ref().is_none_or(|o| o.is_letter() && !code(o))
 }
 
 impl Session {

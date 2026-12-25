@@ -22,7 +22,7 @@ fn main() {
     let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
     let (next, good, closed, bad) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(0));
     let one = |n: usize, file: &str, fonts: Fonts| {
-        let s = match Session::open(Path::new(file), fonts) {
+        let mut s = match Session::open(Path::new(file), fonts) {
             Ok(s) => s,
             Err(e) => {
                 closed.fetch_add(1, Relaxed);

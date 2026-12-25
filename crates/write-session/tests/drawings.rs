@@ -30,7 +30,7 @@ fn preset(name: &str, values: &str) -> String {
 }
 
 fn look(body: &str) -> Seen {
-    seen(&open(body))
+    seen(&mut open(body))
 }
 
 #[track_caller]
@@ -133,24 +133,24 @@ fn a_picture_fills_a_shape() {
     };
     let quarters = [(125.0, 125.0), (175.0, 125.0), (125.0, 175.0), (175.0, 175.0)];
     let stretched = "<a:stretch><a:fillRect/></a:stretch>";
-    let page = seen(&fill(stretched, "ellipse"));
+    let page = seen(&mut fill(stretched, "ellipse"));
     assert_eq!(page.all(&quarters), ["red", "green", "blue", "yellow"]);
     assert_eq!(page.all(&[(103.0, 103.0), (197.0, 197.0)]), ["white"; 2], "only what is inside of the outline shows");
     // Moved to the right by half of the shape: there is nothing on the left.
     let moved = "<a:stretch><a:fillRect l=\"50000\"/></a:stretch>";
     let places = [(125.0, 125.0), (160.0, 125.0), (190.0, 125.0), (190.0, 175.0)];
-    assert_eq!(seen(&fill(moved, "rect")).all(&places), ["white", "red", "green", "yellow"]);
+    assert_eq!(seen(&mut fill(moved, "rect")).all(&places), ["white", "red", "green", "yellow"]);
     // The file says that it is 72 points large.
-    let tiles = seen(&fill("<a:tile sx=\"50000\" sy=\"50000\"/>", "rect"));
+    let tiles = seen(&mut fill("<a:tile sx=\"50000\" sy=\"50000\"/>", "rect"));
     let places = [(109.0, 109.0), (127.0, 109.0), (145.0, 109.0), (163.0, 109.0), (109.0, 127.0), (199.0, 101.0)];
     assert_eq!(tiles.all(&places), ["red", "green", "red", "green", "blue", "green"]);
 }
 
 #[test]
 fn a_picture_has_an_outline_and_a_turn_of_its_own() {
-    let s = with(&with_quarters("<w:p/>"), "prst=\"rect\"", "prst=\"ellipse\"");
+    let mut s = with(&with_quarters("<w:p/>"), "prst=\"rect\"", "prst=\"ellipse\"");
     let places = [(75.0, 75.0), (95.0, 95.0), (120.0, 95.0), (141.0, 141.0)];
-    assert_eq!(seen(&s).all(&places), ["white", "red", "green", "white"]);
+    assert_eq!(seen(&mut s).all(&places), ["white", "red", "green", "white"]);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn a_picture_is_washed_out() {
         near(blue, [205, 205, 255], 2);
         near(yellow, [255, 255, 205], 2);
     };
-    let s = changed(&with_quarters("<w:p/>"), "word/document.xml", |xml, _| {
+    let mut s = changed(&with_quarters("<w:p/>"), "word/document.xml", |xml, _| {
         let (start, rest) = xml.split_once("<a:blip ").unwrap();
         let end = rest.find('>').unwrap();
         let open = rest[..end].trim_end_matches('/');
@@ -172,14 +172,14 @@ fn a_picture_is_washed_out() {
     });
     let corners =
         |page: Seen| [(80.0, 80.0), (136.0, 80.0), (80.0, 136.0), (136.0, 136.0)].map(|(x, y)| page.rgb(x, y));
-    shown(corners(seen(&s)));
-    let s = with_picture(|id| {
+    shown(corners(seen(&mut s)));
+    let mut s = with_picture(|id| {
         format!(
             "<w:p><w:r><w:pict><v:shape style=\"width:72pt;height:72pt\"><v:imagedata r:id=\"{id}\" gain=\"19661f\" \
              blacklevel=\"22938f\"/></v:shape></w:pict></w:r></w:p>"
         )
     });
-    shown(corners(seen(&s)));
+    shown(corners(seen(&mut s)));
 }
 
 fn older(drawing: &str) -> Seen {
@@ -362,12 +362,12 @@ fn a_share_of_nothing_leaves_the_size_as_it_is() {
 fn a_shape_takes_its_look_from_the_theme() {
     // The first colour of the theme is darkened or lightened by the second and third way to fill something.
     let s = open(&shape(&preset("rect", ""), STYLE));
-    let s = changed(&s, "word/document.xml", |xml, package| {
+    let mut s = changed(&s, "word/document.xml", |xml, package| {
         let part = package.add_part("word/theme/theme", "xml", "application/xml", THEME.into()).unwrap();
         package.add_rel("word/document.xml", "theme", &part, false).unwrap();
         xml
     });
-    let page = seen(&s);
+    let page = seen(&mut s);
     near(page.rgb(150.0, 110.0), [0, 20, 0], 4);
     near(page.rgb(150.0, 190.0), [0, 180, 0], 4);
     // The second line of the theme is 6 points wide, and half of it is outside.
@@ -451,11 +451,11 @@ fn a_picture_in_a_box_is_cut_at_the_insets() {
              </pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
         )
     };
-    let s = with_picture(|id| {
+    let mut s = with_picture(|id| {
         let text = format!("<wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx>", picture(id));
         shape(&preset("rect", ""), &format!("{text}<wps:bodyPr><a:noAutofit/></wps:bodyPr>"))
     });
-    let page = seen(&s);
+    let page = seen(&mut s);
     // 200 points of red, green, blue and yellow, of which only red fits.
     let places = [(110.0, 120.0), (190.0, 190.0), (195.0, 150.0), (104.0, 150.0), (150.0, 199.0)];
     assert_eq!(page.all(&places), ["red", "red", "white", "white", "white"]);
@@ -513,12 +513,12 @@ fn numbers_that_make_no_sense_do_no_harm() {
     for bad in ["nan", "inf", "-inf", "1e39", "-1e30"] {
         let crop = format!("<a:srcRect l=\"{bad}\" t=\"{bad}\"/><a:stretch><a:fillRect/></a:stretch>");
         let fill = format!("<a:stretch><a:fillRect l=\"{bad}\" b=\"{bad}\"/></a:stretch>");
-        for s in [
+        for mut s in [
             with_picture(|id| square(id, &crop)),
             with_picture(|id| square(id, &fill)),
             with_picture(|id| old(id, &format!("croptop=\"{bad}\" cropright=\"{bad}\""))),
         ] {
-            assert_eq!(seen(&s).all(&quarters), ["red", "green", "blue", "yellow"], "{bad}");
+            assert_eq!(seen(&mut s).all(&quarters), ["red", "green", "blue", "yellow"], "{bad}");
         }
     }
 }
@@ -636,11 +636,11 @@ fn a_fill_of_an_older_shape_can_have_its_own_colour() {
 #[test]
 fn a_picture_can_be_grey_two_colours_or_see_through() {
     let with = |change: &str| {
-        let s = with_picture(|id| {
+        let mut s = with_picture(|id| {
             let fill = format!("<a:blipFill><a:blip r:embed=\"{id}\">{change}</a:blip><a:stretch/></a:blipFill>");
             shape(&(preset("rect", "") + &fill), "")
         });
-        let page = seen(&s);
+        let page = seen(&mut s);
         [(125.0, 125.0), (175.0, 125.0), (125.0, 175.0), (175.0, 175.0)].map(|(x, y)| page.rgb(x, y))
     };
     // How bright red, green, blue and yellow are for Word, measured in cases picture-part-reuse (GB-04).
@@ -767,7 +767,7 @@ fn a_picture_that_fills_a_group_goes_on_from_one_member_to_the_next() {
             preset("rect", "")
         )
     };
-    let s = with_picture(|id| {
+    let mut s = with_picture(|id| {
         shape("", "").replace("<wps:wsp><wps:spPr></wps:spPr></wps:wsp>", &format!(
             "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1270000\" cy=\"1270000\"/>\
              <a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"1270000\" cy=\"1270000\"/></a:xfrm><a:blipFill><a:blip r:embed=\"{id}\"/>\
@@ -777,7 +777,7 @@ fn a_picture_that_fills_a_group_goes_on_from_one_member_to_the_next() {
         ))
     });
     let quarters = [(125.0, 125.0), (175.0, 125.0), (125.0, 175.0), (175.0, 175.0)];
-    assert_eq!(seen(&s).all(&quarters), ["red", "white", "white", "yellow"]);
+    assert_eq!(seen(&mut s).all(&quarters), ["red", "white", "white", "yellow"]);
 }
 
 #[test]
@@ -790,23 +790,23 @@ fn text_that_runs_down_shows_in_full() {
 fn older_pictures_and_fills_have_looks_of_their_own() {
     let square = format!("{AT_100};width:100pt;height:100pt");
     let picture = |how: &str| {
-        let s = with_picture(|id| {
+        let mut s = with_picture(|id| {
             format!(
                 "<w:p><w:r><w:pict><v:shape style=\"{square}\"><v:imagedata r:id=\"{id}\" {how}/></v:shape></w:pict></w:r></w:p>"
             )
         });
-        seen(&s).rgb(125.0, 125.0)
+        seen(&mut s).rgb(125.0, 125.0)
     };
     near(picture("grayscale=\"t\""), [54; 3], 3);
     assert_eq!(picture("grayscale=\"t\" bilevel=\"t\""), [0; 3]);
     let fill = |kind: &str| {
-        let s = with_picture(|id| {
+        let mut s = with_picture(|id| {
             format!(
                 "<w:p><w:r><w:pict><v:rect style=\"{square}\" stroked=\"f\"><v:fill r:id=\"{id}\" type=\"{kind}\"/></v:rect>\
                  </w:pict></w:r></w:p>"
             )
         });
-        seen(&s).all(&[(110.0, 110.0), (145.0, 110.0), (190.0, 110.0)])
+        seen(&mut s).all(&[(110.0, 110.0), (145.0, 110.0), (190.0, 110.0)])
     };
     assert_eq!(fill("frame"), ["red", "red", "green"]);
     assert_eq!(fill("tile"), ["red", "green", "red"], "the picture is 72 points wide");

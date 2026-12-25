@@ -6,7 +6,7 @@ use write_session::{NewPicture, PdfWishes, Session};
 /// How the first page looks, with two pixels for each point.
 pub struct Seen(Pixmap);
 
-pub fn seen(s: &Session) -> Seen {
+pub fn seen(s: &mut Session) -> Seen {
     let pdf = Pdf::new(s.pdf(PdfWishes::default()).make().unwrap().bytes).unwrap();
     let mut all =
         hayro::render_pdf(&pdf, 2.0, InterpreterSettings::default(), &RenderSettings::default(), Some(0..=0)).unwrap();

@@ -312,7 +312,7 @@ fn at_level(e: &El, l: usize) -> bool {
 }
 
 /// What a style says about its list. The first level goes without saying there.
-fn style_list(num: i32, level: usize) -> String {
+pub(crate) fn style_list(num: i32, level: usize) -> String {
     let xml = list_props(num, level);
     if level > 0 { xml } else { xml.replace("<w:ilvl w:val=\"0\"/>", "") }
 }
@@ -390,27 +390,14 @@ impl Plan {
                 continue;
             }
             let without = d.para.with("numPr", None);
-            let new = if self.numbered_above(&d) { without.with("numPr", Some(&style_list(0, 0))) } else { without };
+            let new =
+                if d.numbered_above(&self.snap) { without.with("numPr", Some(&style_list(0, 0))) } else { without };
             if new != d.para {
                 d.para = new;
                 self.keep_style(&d)?;
             }
         }
         Ok(())
-    }
-
-    /// Whether a style gets a number from one that it is based on.
-    fn numbered_above(&self, d: &StyleDraft) -> bool {
-        let mut at = d.based_on.clone();
-        for _ in 0..64 {
-            let Some(e) = at.and_then(|id| self.snap.styles.get(&format!("style:{id}"))) else { return false };
-            let num = e.get("w:pPr").and_then(|p| p.get("w:numPr")?.get("w:numId")?.val()?.parse::<i32>().ok());
-            if let Some(num) = num {
-                return num != 0;
-            }
-            at = e.get("w:basedOn").and_then(El::val).map(Arc::from);
-        }
-        false
     }
 
     /// Gives one list its levels.

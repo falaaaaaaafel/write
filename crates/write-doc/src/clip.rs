@@ -196,15 +196,8 @@ pub(crate) fn copies(blocks: &[Block]) -> Vec<Block> {
 /// A part of a paragraph. Halves of links, fields and the like are left out.
 fn part_of(p: &Para, range: Range<usize>, props: Props) -> Para {
     let items = store::items_of(p, 0);
-    let mut out = Para { id: NodeId::NONE, attrs: String::new(), props, text: String::new(), runs: vec![] };
-    for i in deletable(p, range).into_iter().flat_map(|r| &items[r]) {
-        out.text.push(i.ch);
-        match out.runs.last_mut() {
-            Some(r) if r.obj.is_none() && i.obj.is_none() && r.props == i.props => r.len += 1,
-            _ => out.runs.push(Run { len: 1, props: i.props.clone(), obj: i.obj.clone() }),
-        }
-    }
-    out
+    let out = Para { id: NodeId::NONE, attrs: String::new(), props, text: String::new(), runs: vec![] };
+    out.with(deletable(p, range).into_iter().flat_map(|r| items[r].to_vec()).collect())
 }
 
 impl Editor<'_> {

@@ -453,12 +453,7 @@ impl Formats {
                 TabAlign::Bar => "bar",
             });
             let e = El::new("w:tab").with("w:val", kind);
-            let leader = t.leader.filter(|_| kind != "clear").map(|c| match c {
-                '-' => "hyphen",
-                '_' => "underscore",
-                '·' => "middleDot",
-                _ => "dot",
-            });
+            let leader = t.leader.filter(|_| kind != "clear").and_then(leader_name);
             leader.into_iter().fold(e, |e, l| e.with("w:leader", l)).with("w:pos", twentieths(t.at))
         };
         let same = |a: &Tab, b: &Tab| near(a.at, b.at) && a.align == b.align && a.leader == b.leader;

@@ -5,6 +5,7 @@ use crate::{
     engine::{Scene, notes_in},
     flow::{Draft, Item, State},
     page::Page,
+    running::Told,
     section::Section,
     shape::NoteRef,
 };
@@ -32,6 +33,7 @@ pub(crate) struct Made {
     pub page: Arc<Page>,
     /// The number of the chapter that it is in, as it shows.
     pub chapter: Arc<str>,
+    pub told: Told,
     /// Pages in the document and in the section, if the page may show them.
     pub counts: Option<(i32, i32)>,
 }

@@ -135,7 +135,7 @@ impl Form for Entity<ExportForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (460.0, None)
     }
-    fn verb(&self) -> &'static str {
+    fn verb(&self, _: &App) -> &'static str {
         "Export"
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
