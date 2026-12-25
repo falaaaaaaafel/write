@@ -303,6 +303,37 @@ fn fields_that_go_leave_their_text_or_not() {
 }
 
 #[test]
+fn zotero_knows_a_document_again() {
+    let mut s = open(&p("Birds fly ."));
+    go(&mut s, 0, 10);
+    let cite = |s: &mut Session, name: &str| {
+        let shown = format!("({name}, 1845)");
+        ask(s, Errand::Cite, &mut |z| {
+            z.with_style(APA, 0);
+            z.cite(&[item(1, name, "The Raven", 1845)], &shown, &shown);
+            Ok(())
+        });
+    };
+    cite(&mut s, "Poe");
+    // The Zotero of another day had another number for its work on the document.
+    let session = |name: &str| format!("session id=\"{name}\"");
+    let mut s = changed(&s, "docProps/custom.xml", |xml, _| xml.replace(&session("S1"), &session("S0")));
+    assert!(part(&s, "docProps/custom.xml").contains(&session("S0")));
+    ask(&mut s, Errand::Refresh, &mut |z| {
+        // It tells all codes again, also when they are the same.
+        let field = z.fields().remove(0);
+        z.say("Field.setCode", &["write".into(), field["id"].clone(), field["code"].clone()]);
+        Ok(())
+    });
+    assert!(!s.modified());
+    // Its number is in the codes too. Without it in the document they would be other ones every time.
+    go(&mut s, 0, 12);
+    cite(&mut s, "Lee");
+    let custom = part(&s, "docProps/custom.xml");
+    assert!(custom.contains(&session("S1")), "{custom}");
+}
+
+#[test]
 fn what_write_can_not_do_is_told() {
     let mut s = open(&p("Birds fly ."));
     let mut talk = s.talk_with_zotero(Errand::Cite).unwrap();

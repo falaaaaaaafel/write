@@ -248,7 +248,7 @@ Sepuluh baris terakhir ditemukan oleh uji acak, bukan oleh peninjau.
 
 ### Belum
 
-- **Zotero yang berjalan belum pernah dicoba.** Percakapannya diuji dengan tiruan, dan kode sitasinya dibandingkan dengan yang tersimpan di dokumen nyata.
+- **Zotero yang berjalan belum pernah dicoba.** Percakapannya diuji dengan tiruan, dan kode sitasinya dibandingkan dengan yang tersimpan di dokumen nyata. *Dicoba di tahap 9; dua kesalahan ditemukan dan diperbaiki.*
 - **Pencarian DOI diuji dengan server tiruan.** Alamat doi.org tidak bisa dijangkau dari mesin tempat Write dibuat.
 - Sitasi di kotak teks tidak bisa menjadi catatan kaki, dan tidak bisa dihapus satu per satu dari Zotero.
 - Teks sitasi yang diubah tangan di Word dihormati, tetapi di Write sendiri belum ada cara mengubahnya. Yang diketik di dalam sitasi ditolak.

@@ -99,6 +99,8 @@ struct Stop {
     width: f32,
     /// How far to the right the text after it may go.
     reach: f32,
+    /// Whether the text after it goes to the left from there.
+    backs: bool,
     leader: Option<char>,
 }
 
@@ -118,7 +120,7 @@ pub fn break_lines(
     }
     loop {
         let first = from == 0;
-        let start = f.left + if first { f.first } else { 0.0 };
+        let start = f.left + if first { f.first - s.back } else { 0.0 };
         let limit = (r.width - f.right).max(start + 1.0);
         let guess = b.height(from..(from + 1).min(s.clusters.len()), false).0;
         let (mut top, mut slots) = (y, vec![(0.0, r.width)]);
@@ -202,7 +204,7 @@ pub fn break_lines(
 /// The width of the longest word and of the whole text on one line, for sizing table columns.
 pub fn extent(s: &Shaped, f: &ParaFormat, default_tab: f32) -> (f32, f32) {
     let side = f.left + f.right;
-    let (mut word, mut line, mut longest_word, mut longest) = (0.0f32, f.first, 0.0f32, 0.0f32);
+    let (mut word, mut line, mut longest_word, mut longest) = (0.0f32, f.first - s.back, 0.0f32, 0.0f32);
     let mut spaces = 0.0;
     for (i, c) in s.clusters.iter().enumerate() {
         match c.kind {
@@ -255,6 +257,12 @@ impl Breaker<'_> {
                 Kind::Break(f) => return stop(i + 1, tabs, limit, Some(f)),
                 Kind::Tab | Kind::Object(_) if self.is_tab(i) => {
                     let Some(to) = self.tab(i, x, (limit, margin), from) else {
+                        // TB-10: no room is left for the tab itself after what a stop puts against the margin. It
+                        // takes the word or the tab before it along.
+                        if x > limit - EPS && c[i - 1].kind != Kind::Space && tabs.last().is_some_and(|t| t.backs) {
+                            let word = (from + 1..i).rev().find(|n| c[n - 1].breaks || self.is_tab(n - 1));
+                            return stop(word.unwrap_or(i), tabs, limit, None);
+                        }
                         // TB-04: the text after the tab goes to the next line.
                         return stop(i + 1, tabs, limit, None);
                     };
@@ -349,7 +357,7 @@ impl Breaker<'_> {
                 1 => (self.r.width - w) / 2.0,
                 _ => self.r.width - w,
             };
-            return Some(Stop { tab: i, width: (target - x).max(0.0), reach: limit, leader });
+            return Some(Stop { tab: i, width: (target - x).max(0.0), reach: limit, backs: to > 0, leader });
         }
         let modern = self.r.mode >= 15;
         let set = self.f.stops().find(|t| t.at > x + EPS);
@@ -369,7 +377,7 @@ impl Breaker<'_> {
             if at > limit + EPS && modern && x > self.f.left + EPS {
                 return None;
             }
-            return Some(Stop { tab: i, width: at - x, reach: limit, leader });
+            return Some(Stop { tab: i, width: at - x, reach: limit, backs: false, leader });
         }
         // TB-05: a stop outside the margin moves to it. One past the indent, where the page numbers of
         // a table of contents stand, does not.
@@ -391,7 +399,7 @@ impl Breaker<'_> {
         } else {
             x + width + w
         };
-        Some(Stop { tab: i, width, reach, leader })
+        Some(Stop { tab: i, width, reach, backs: true, leader })
     }
 
     /// Width of the text from `i` to the next tab or break, and the part before its decimal point.
@@ -510,14 +518,21 @@ impl Breaker<'_> {
         let letters = self.s.clusters[r.clone()].iter().zip(r.clone()).any(|(c, n)| c.kind == Kind::Text && n >= label);
         let mut seen = u16::MAX;
         let mut object = 0.0f32;
-        for c in &self.s.clusters[r.clone()] {
+        // LH-18: a list label makes a line higher only above the text.
+        for c in &self.s.clusters[r.start..label.clamp(r.start, r.end)] {
+            up = up.max(self.s.looks[usize::from(c.look)].up);
+        }
+        for c in &self.s.clusters[label.clamp(r.start, r.end)..r.end] {
             if let Kind::Object(o) = c.kind
                 && let Object::Drawing(d) = &self.s.objects[usize::from(o)]
             {
                 object = object.max(d.size.1 + self.s.looks[usize::from(c.look)].format.raise);
-                continue;
+                // FL-22: a line across the text is on a line as high as one of text.
+                if d.across.is_none() {
+                    continue;
+                }
             }
-            if letters && matches!(c.kind, Kind::Tab | Kind::Space) {
+            if (letters || marked) && matches!(c.kind, Kind::Tab | Kind::Space) {
                 continue;
             }
             if c.look != seen {
@@ -552,7 +567,7 @@ impl Breaker<'_> {
                     // LH-12: whole steps of the grid, with the text in the middle of them.
                     let steps = ((natural - 0.05) / pitch).ceil().max(1.0);
                     let grid = steps * pitch * m.max(1.0);
-                    let above = (steps * pitch - natural) / 2.0;
+                    let above = (grid - natural) / 2.0;
                     return (grid, up + above, natural + above);
                 }
                 if extra < 0.0 {
@@ -608,6 +623,20 @@ pub struct SignAt {
 // --- Finding characters ------------------------------------------------------------------------
 
 impl ParaBox {
+    /// The paragraph broken anew from cluster `start` on, with lines where `room` finds a place for them.
+    pub(crate) fn around(&self, r: Rules, start: usize, room: &mut Room) -> ParaBox {
+        let (lines, height) = break_lines(&self.shaped, &self.format, r, start, Some(room));
+        ParaBox {
+            para: self.para.clone(),
+            shaped: self.shaped.clone(),
+            format: self.format.clone(),
+            cell: self.cell.clone(),
+            lines,
+            width: r.width,
+            height,
+        }
+    }
+
     /// The same empty paragraph without any height. Word gives some no room on the page, but the
     /// caret can still go there.
     pub fn flat(&self) -> ParaBox {

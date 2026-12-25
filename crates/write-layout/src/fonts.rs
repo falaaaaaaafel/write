@@ -88,6 +88,11 @@ impl Face {
                 }
             }
         }
+        // The code pages for Japanese, Chinese and Korean.
+        if font.os2().is_ok_and(|o| o.ul_code_page_range_1().is_some_and(|c| c & 0x3E_0000 != 0)) {
+            (up, down) = roomy((up, down));
+            gap = 0.0;
+        }
         let m = font.metrics(Size::unscaled(), LocationRef::default());
         let part = |v: f32| v / upem;
         let line = |d: Option<skrifa::metrics::Decoration>, offset: f32| {
@@ -156,6 +161,7 @@ const STAND_INS: &[(&str, &[&str])] = &[
     ("verdana", &["Varda CF", "DejaVu Sans"]),
     ("tahoma", &["Tulkas CF", "DejaVu Sans"]),
     ("arial narrow", &["Arimo Narrow CF", "Liberation Sans Narrow"]),
+    ("arial black", &["Arimo Black CF"]),
     ("comic sans ms", &["Comic Relief CF", "Comic Relief", "Comic Neue"]),
     ("arial rounded mt", &["Liberation Sans"]),
     ("arial mt", &["Liberation Sans"]),
@@ -188,10 +194,38 @@ const HEIGHTS: &[(&str, f32, f32)] = &[
     ("century gothic", 1.006, 0.220),
 ];
 
+/// The same for fonts for Chinese, Japanese and Korean, under all their names.
+const EAST: &[(&[&str], f32, f32)] = &[
+    (&["ms mincho", "ms pmincho", "ms gothic", "ms pgothic", "ms ui gothic"], 0.859, 0.141),
+    (&["ＭＳ 明朝", "ＭＳ Ｐ明朝", "ＭＳ ゴシック", "ＭＳ Ｐゴシック"], 0.859, 0.141),
+    (&["simsun", "nsimsun", "simhei", "kaiti", "kaiti_gb2312", "fangsong", "fangsong_gb2312"], 0.859, 0.141),
+    (&["宋体", "新宋体", "黑体", "楷体", "楷体_gb2312", "仿宋", "仿宋_gb2312"], 0.859, 0.141),
+    (&["batang", "batangche", "gulim", "gulimche", "dotum", "dotumche", "gungsuh"], 0.858, 0.142),
+    (&["바탕", "바탕체", "굴림", "굴림체", "돋움", "돋움체", "궁서"], 0.858, 0.142),
+    (&["pmingliu", "mingliu", "dfkai-sb", "新細明體", "細明體", "標楷體"], 0.801, 0.199),
+    (&["microsoft yahei", "microsoft yahei ui", "微软雅黑"], 1.058, 0.262),
+    (&["microsoft jhenghei", "microsoft jhenghei ui", "微軟正黑體"], 1.076, 0.254),
+    (&["malgun gothic", "맑은 고딕"], 1.088, 0.242),
+    (&["dengxian", "等线"], 0.810, 0.232),
+    (&["yu gothic", "yu gothic light", "yu gothic ui", "游ゴシック", "游ゴシック light"], 0.985, 0.302),
+    (&["yu mincho", "yu mincho light", "游明朝", "游明朝 light"], 1.003, 0.284),
+    (&["meiryo", "meiryo ui", "メイリオ"], 1.060, 0.440),
+];
+
+/// LH-06: Word makes lines in those fonts higher by this part of their height, half of it above the letters.
+const EAST_ROOM: f32 = 0.3;
+
+fn roomy((up, down): (f32, f32)) -> (f32, f32) {
+    let half = (up + down) * EAST_ROOM / 2.0;
+    (up + half, down + half)
+}
+
 /// How tall lines of a font are that is known only by name.
 pub fn heights(name: &str) -> Option<(f32, f32)> {
     let name = name.trim();
-    HEIGHTS.iter().find(|(n, ..)| n.eq_ignore_ascii_case(name)).map(|(_, up, down)| (*up, *down))
+    let is = |n: &&str| n.eq_ignore_ascii_case(name);
+    let known = HEIGHTS.iter().find(|(n, ..)| is(n)).map(|(_, up, down)| (*up, *down));
+    known.or_else(|| EAST.iter().find(|(all, ..)| all.iter().any(&is)).map(|(_, up, down)| roomy((*up, *down))))
 }
 
 /// Serif fonts without a stand-in. Anything else falls back to a sans.
@@ -432,7 +466,7 @@ fn same_file(a: &Source, b: &Source) -> bool {
 
 fn title_case(s: &str) -> String {
     let word = |w: &str| match w {
-        "ui" | "ms" => w.to_uppercase(),
+        "ui" | "ms" | "mt" => w.to_uppercase(),
         _ => w[..1].to_uppercase() + &w[1..],
     };
     s.split(' ').map(word).collect::<Vec<_>>().join(" ")

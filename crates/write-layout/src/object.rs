@@ -79,8 +79,8 @@ pub struct Drawing {
     pub size: (f32, f32),
     pub place: Place,
     pub art: Art,
-    /// For a line across the text: how much of its width it takes, and at which side it is.
-    pub across: Option<(f32, How)>,
+    /// For a line across the text: how much of its width it takes, when that is not its own size, and at which side.
+    pub across: Option<(Option<f32>, How)>,
     /// What it shows, in words, for readers who cannot see it.
     pub alt: String,
 }

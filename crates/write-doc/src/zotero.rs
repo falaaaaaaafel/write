@@ -138,6 +138,8 @@ pub struct Talk {
 const FIELDS: [&str; 2] = ["Http", "Field"];
 /// What a new field says until Zotero tells more.
 const EMPTY: &str = "TEMP";
+/// What a new field shows until then. Zotero lets go of a list that shows nothing, also of a new one.
+const UNTOLD: &str = "{Updating}";
 
 /// Turns the texts with looks in the code of a field into another form.
 fn reworded(code: &str, form: fn(&str) -> String) -> String {
@@ -412,7 +414,7 @@ impl Talk {
             note: note_here,
             into: into.map(Some),
             code: EMPTY.into(),
-            text: String::new(),
+            text: UNTOLD.into(),
             html: None,
             fate: Fate::Stays,
             changed: true,
@@ -447,7 +449,9 @@ impl Editor<'_> {
     /// Gives the fields the codes that Zotero told, makes new ones, and takes away those that it does not want.
     /// Returns where the text goes on after a new one.
     pub fn heed_zotero(&mut self, talk: &Talk, moved: &mut Vec<Moved>) -> Result<Option<Pos>> {
-        if let Some(prefs) = talk.new_prefs.as_ref().filter(|_| talk.has_new_prefs()) {
+        if let Some(prefs) = &talk.new_prefs {
+            // Also when only the number of its session is new. That is in the codes too, and it takes another one
+            // for a document whose number it does not know.
             self.keep_prefs(prefs)?;
         }
         let mut all: Vec<&Told> = talk.fields.iter().collect();

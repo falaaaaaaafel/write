@@ -1,6 +1,6 @@
 //! Lines around cells, paragraphs and letters, and colours behind them.
 use crate::{
-    format::LineStyle,
+    format::{Gap, LineStyle},
     model::Props,
     order,
     theme::Paint,
@@ -25,6 +25,13 @@ impl Line {
             LineStyle::Dashed => "dashed",
             LineStyle::DotDash => "dotDash",
             LineStyle::Wave => "wave",
+            LineStyle::Triple => "triple",
+            LineStyle::ThickThin(Gap::Small) => "thinThickSmallGap",
+            LineStyle::ThickThin(Gap::Medium) => "thinThickMediumGap",
+            LineStyle::ThickThin(Gap::Large) => "thinThickLargeGap",
+            LineStyle::ThinThick(Gap::Small) => "thickThinSmallGap",
+            LineStyle::ThinThick(Gap::Medium) => "thickThinMediumGap",
+            LineStyle::ThinThick(Gap::Large) => "thickThinLargeGap",
         };
         let e = match &self.color {
             Some(c) => c.element(name, "w:color"),

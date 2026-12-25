@@ -3,7 +3,11 @@ mod util;
 
 use util::*;
 use write_doc::{Document, Pos};
-use write_layout::{Area, Layout, Placed, Rect, What, line::ParaBox};
+use write_layout::{
+    Area, Layout, Placed, Rect, What,
+    draw::{Strokes, strokes},
+    line::ParaBox,
+};
 
 const W: f32 = 451.3;
 
@@ -24,6 +28,22 @@ fn lh01_lh07_lh09_lh10_line_heights() {
     let (height, base) = one("w:line=\"400\" w:lineRule=\"atLeast\"");
     near(height, 20.0);
     near(base, 20.0 - 2.12);
+}
+
+/// Measured in Word, with lines of Chinese in SimHei 10.5 and Microsoft YaHei 10.5 and 12.
+#[test]
+fn lh06_lines_in_east_asian_fonts_are_higher() {
+    let height = |font: &str, size: u32, text: &str| {
+        let look = format!("<w:rPr><w:rFonts w:eastAsia=\"{font}\"/><w:sz w:val=\"{size}\"/></w:rPr>");
+        let l = lay(&open(&format!("<w:p><w:r>{look}<w:t>{text}</w:t></w:r></w:p>")));
+        body(&l)[0].height
+    };
+    near(height("SimHei", 21, "\u{6c34}"), 13.65);
+    near(height("Microsoft YaHei", 24, "\u{6c34}"), 20.59);
+    // Many files have the name of the font in its own language.
+    near(height("\u{5fae}\u{8f6f}\u{96c5}\u{9ed1}", 21, "\u{6c34}"), 18.02);
+    // Other letters of the line are in another font.
+    near(height("SimHei", 24, "water"), 13.8);
 }
 
 /// Measured in Word: scraped school_meal_assistance_faq (tabs), vaccines_history_chapter (spaces) and
@@ -146,6 +166,65 @@ fn sp06_pages_start_without_the_space_before() {
     near(b.iter().find(|l| l.page == 1).unwrap().top, 72.0);
 }
 
+/// Measured in Word: text that ends at the margin because of a tab stop there leaves no room for one more tab, which
+/// goes on to the next line with the word before it. A row of tabs breaks in the same way.
+#[test]
+fn tb10_a_tab_without_room_takes_the_word_before_it_along() {
+    let stops = "<w:tabs><w:tab w:val=\"center\" w:pos=\"4513\"/><w:tab w:val=\"right\" w:pos=\"9026\"/></w:tabs>";
+    let lines = |runs: &str| {
+        let text = runs.replace('|', "</w:t><w:tab/><w:t>");
+        let l = lay(&open(&format!("<w:p><w:pPr>{stops}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")));
+        body(&l).iter().map(|l| l.text.trim().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(lines("|middle|end 19/03").len(), 1);
+    assert_eq!(lines("|middle|end 19/03||").last().unwrap(), "19/03");
+    assert_eq!(lines("|middle|end 19/03||").len(), 2);
+    assert_eq!(lines("|||").len(), 2);
+    assert_eq!(lines("||||").len(), 3);
+}
+
+/// Measured in Word: a paragraph that keeps no space to others of its style keeps none to a table that begins with
+/// such a paragraph, and space that is left to Word is there below a table, but not at the top of a cell.
+#[test]
+fn sp13_space_above_and_below_a_table() {
+    let quiet = "<w:spacing w:after=\"200\"/><w:contextualSpacing/>";
+    let above = |style: &str| {
+        let other = "<w:style w:type=\"paragraph\" w:styleId=\"Other\"><w:name w:val=\"Other\"/></w:style>";
+        let plain =
+            "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>";
+        let styles = format!("<w:styles>{plain}{other}</w:styles>");
+        let cell = p(&format!("<w:pStyle w:val=\"{style}\"/>"), "cell");
+        let text = p(quiet, "above") + &table("", &[("", vec![cell])]);
+        let b = body(&lay(&open_with(&[("styles.xml", "styles", styles)], &text)));
+        b[1].top - b[0].top
+    };
+    near(above("Other") - above("Normal"), 10.0);
+    let auto = p("<w:spacing w:before=\"100\" w:beforeAutospacing=\"1\"/>", "auto");
+    let b = body(&lay(&open(&format!("{}{auto}", table("", &[("", vec![auto.clone()])])))));
+    let plain = body(&lay(&open(&format!("{}{}", table("", &[("", vec![p("", "auto")])]), p("", "auto")))));
+    near(b[0].top, plain[0].top);
+    near(b[1].top, plain[1].top + 14.0);
+}
+
+/// Measured in three documents of Word 2010: after a page break there is nothing left of the space before, and
+/// `pageBreakBefore` leaves what is more than the space after the paragraph before it.
+#[test]
+fn sp08_older_documents_keep_space_before_only_where_the_paragraph_asks_for_the_page() {
+    let top = |mode: u32, first: &str, ppr: &str| {
+        let text = format!("{first}{}", p(&format!("{ppr}<w:spacing w:before=\"400\"/>"), "next"));
+        let l = lay(&open_with(&[("settings.xml", "settings", made_for(mode))], &text));
+        let next = body(&l).into_iter().find(|l| l.text.starts_with("next")).unwrap();
+        assert_eq!(next.page, 1);
+        next.top - 72.0
+    };
+    let after = "<w:spacing w:after=\"100\"/>";
+    let broken = format!("<w:p><w:pPr>{after}</w:pPr><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+    near(top(14, &broken, ""), 0.0);
+    near(top(15, &broken, ""), 0.0);
+    near(top(14, &p(after, "first"), "<w:pageBreakBefore/>"), 15.0);
+    near(top(15, &p(after, "first"), "<w:pageBreakBefore/>"), 0.0);
+}
+
 #[test]
 fn pg01_no_line_stands_alone() {
     let filler = |n: usize| (0..n).map(|n| p("", &format!("line {n}"))).collect::<String>();
@@ -208,6 +287,59 @@ fn breaks_start_new_pages() {
     let b: Vec<(usize, String)> = body(&l).into_iter().map(|l| (l.page, l.text.trim().to_string())).collect();
     assert_eq!(b.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 0, 1, 2]);
     assert_eq!(l.pages.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+/// Measured in Word in 15 documents with the rules of Word 2007, 2010 and 2013.
+#[test]
+fn sc13_a_break_before_the_end_of_a_section_starts_no_page_of_its_own() {
+    let part =
+        |kind: &str| format!("<w:sectPr><w:type w:val=\"{kind}\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>");
+    let page = "<w:r><w:br w:type=\"page\"/></w:r>";
+    let pages = |end: &str, kind: &str| {
+        let l = lay(&open(&format!("{}{end}{}{}", p("", "a"), p("", "b"), part(kind))));
+        (l.pages.len(), body(&l).into_iter().find(|l| l.text == "b").unwrap().page)
+    };
+    let mark = format!("<w:p><w:pPr>{}</w:pPr>", part("nextPage"));
+    // The end of the section in a paragraph of its own, and in that of the break.
+    assert_eq!(pages(&format!("<w:p>{page}</w:p>{mark}</w:p>"), "nextPage"), (2, 1));
+    assert_eq!(pages(&format!("{mark}{page}</w:p>"), "nextPage"), (2, 1));
+    // The page is needed when text follows, or a section that goes on where the last one ended.
+    assert_eq!(pages(&format!("<w:p>{page}</w:p>{mark}<w:r><w:t>c</w:t></w:r></w:p>"), "nextPage"), (3, 2));
+    assert_eq!(pages(&format!("<w:p>{page}</w:p>{mark}</w:p>"), "continuous"), (2, 1));
+    // Two breaks still leave an empty page.
+    assert_eq!(pages(&format!("<w:p>{page}{page}</w:p>{mark}</w:p>"), "nextPage"), (3, 2));
+}
+
+/// The settings of a document made for a version of Word: 14 is Word 2010, and 15 what came after.
+fn made_for(mode: u32) -> String {
+    format!(
+        "<w:settings><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/></w:compat></w:settings>"
+    )
+}
+
+/// The page that the paragraph `b` is on after a page full of lines and `then`, in a mode of Word.
+fn after_a_full_page(mode: u32, last: &str, then: &str) -> usize {
+    let lay = |body: &str| lay(&open_with(&[("settings.xml", "settings", made_for(mode))], body));
+    let full = (1..).find(|n| lay(&some("line", n + 1)).pages.len() > 1).unwrap();
+    let l = lay(&format!("{}{}{then}{}", some("line", full - 2), p(last, "last").repeat(2), p("", "b")));
+    body(&l).into_iter().find(|l| l.text == "b").unwrap().page
+}
+
+/// Measured in Word: with text after the break in 4 documents, without it in one of 107 pages (2013) and one of 30 (2010).
+#[test]
+fn pg16_a_page_break_needs_room_only_when_it_is_all_there_is_in_a_paragraph() {
+    let page = "<w:r><w:br w:type=\"page\"/></w:r>";
+    let (alone, not) = (format!("<w:p>{page}</w:p>"), format!("<w:p>{page}<w:r><w:t>c</w:t></w:r></w:p>"));
+    assert_eq!((after_a_full_page(15, "", &not), after_a_full_page(14, "", &not)), (1, 1));
+    assert_eq!((after_a_full_page(15, "", &alone), after_a_full_page(14, "", &alone)), (2, 1));
+}
+
+/// Measured in Word in a law of 167 pages, where paragraphs that stay with the next one come before it.
+#[test]
+fn sc14_the_empty_end_of_a_section_needs_no_room() {
+    let end = "<w:p><w:pPr><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:pPr></w:p>";
+    assert_eq!(after_a_full_page(15, "", end), 1);
+    assert_eq!(after_a_full_page(14, "<w:keepNext/>", end), 1);
 }
 
 #[test]
@@ -282,9 +414,7 @@ fn tb08_signs_fill_the_space_in_front_of_a_stop() {
     assert!(far.len() == 1 && far[0].len() > 160, "{far:?}");
     // A stop far away from the page asks for no more signs than a page has room for.
     let old = "<w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:leader=\"dot\" w:pos=\"900000000\"/></w:tabs></w:pPr><w:r><w:tab/></w:r></w:p>";
-    let settings = "<w:settings><w:compat><w:compatSetting w:name=\"compatibilityMode\" \
-                    w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"14\"/></w:compat></w:settings>";
-    let old = open_with(&[("settings.xml", "settings", settings.into())], &(old.to_string() + MARGIN));
+    let old = open_with(&[("settings.xml", "settings", made_for(14))], &(old.to_string() + MARGIN));
     assert!(Drawn::of(&lay(&old), 0).leaders.iter().flatten().count() < 1000);
 }
 
@@ -382,6 +512,40 @@ fn tl27_a_double_line_takes_three_times_its_size() {
     near(thick.1 - thin.1, 2.0);
 }
 
+/// Measured in Word: a thick line of 3 points with a thin one of ¾ point as far away (thinThickSmallGap), a page border
+/// of 3 and 1½ points (thinThickMediumGap), and a line below a heading of ¾ and 1½ points (thickThinSmallGap).
+#[test]
+fn tl30_lines_that_belong_together_have_widths_of_their_own() {
+    let line = |style: &str, size: usize| {
+        let ppr =
+            format!("<w:pBdr><w:top w:val=\"{style}\" w:sz=\"{size}\" w:space=\"0\" w:color=\"000000\"/></w:pBdr>");
+        let l = lay(&open(&format!("{}{}", p("", "above"), p(&ppr, "below"))));
+        let b = body(&l);
+        let rule = l.pages[0].items.iter().find_map(|i| match i.what {
+            What::Rule { from, to, border } => Some(strokes(from, to, border.width, &border)),
+            _ => None,
+        });
+        let Some(Strokes::Bars(bars)) = rule else { panic!("{style} is not made of bars") };
+        let low = b[0].top + b[0].height;
+        let bars: Vec<_> = bars.iter().map(|r| (r.y - low, r.h)).collect();
+        (b[1].top - low, bars)
+    };
+    let same = |(room, bars): (f32, Vec<(f32, f32)>), high: f32, all: &[(f32, f32)]| {
+        near(room, high);
+        assert_eq!(bars.len(), all.len());
+        bars.iter().zip(all).for_each(|(a, b)| {
+            near(a.0, b.0);
+            near(a.1, b.1);
+        });
+    };
+    same(line("single", 24), 3.0, &[(0.0, 3.0)]);
+    same(line("double", 24), 9.0, &[(0.0, 3.0), (6.0, 3.0)]);
+    same(line("triple", 24), 15.0, &[(0.0, 3.0), (6.0, 3.0), (12.0, 3.0)]);
+    same(line("thinThickSmallGap", 24), 4.5, &[(0.0, 3.0), (3.75, 0.75)]);
+    same(line("thickThinSmallGap", 12), 3.0, &[(0.0, 0.75), (1.5, 1.5)]);
+    same(line("thinThickMediumGap", 24), 6.0, &[(0.0, 3.0), (4.5, 1.5)]);
+}
+
 /// Measured in Word in the document persian_isfahan_livestock_statistics.
 #[test]
 fn tl26_text_that_must_not_wrap_does_wrap_in_a_cell_with_a_width() {
@@ -417,12 +581,9 @@ fn tl15_an_older_document_splits_a_cell_wherever_a_line_ends() {
     let filler: String = (0..56).map(|n| p("", &format!("line {n}"))).collect();
     let cell: String = (0..8).map(|n| p("<w:keepNext/>", &format!("cell {n}"))).collect();
     let on_first = |mode: u32| {
-        let compat = format!(
-            "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{mode}\"/></w:compat>"
-        );
-        let settings = format!("<w:settings>{compat}</w:settings>");
         let t = table("", &[("", vec![cell.clone()])]);
-        let l = lay(&open_with(&[("settings.xml", "settings", settings)], &format!("{filler}{t}{}", p("", "end"))));
+        let l =
+            lay(&open_with(&[("settings.xml", "settings", made_for(mode))], &format!("{filler}{t}{}", p("", "end"))));
         body(&l).iter().filter(|l| l.text.starts_with("cell") && l.page == 0).count()
     };
     assert_eq!((on_first(14), on_first(15)), (4, 0));
@@ -702,6 +863,37 @@ fn hd04_text_goes_around_an_object_in_a_header_where_it_is_drawn() {
         near(art.unwrap().y, top + 30.0);
         near(body(&l)[0].top, top + 30.0 + 60.0);
     }
+}
+
+/// Measured in six documents of Word with a banner as wide as the page: the line of the header is below it, and the text
+/// of the page below that line and the space after it. Beside a smaller picture the line has less width.
+#[test]
+fn hd12_text_in_a_header_goes_around_what_floats_in_it() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let set = |mode: u32, x: i32, width: i32| {
+        let object = float("<wp:wrapSquare wrapText=\"bothSides\"/>", x, 20, width, 80);
+        let first =
+            format!("<w:p><w:pPr><w:spacing w:after=\"200\"/></w:pPr>{object}<w:r><w:t>first</w:t></w:r></w:p>");
+        let header = format!("<w:hdr>{first}{}</w:hdr>", p("<w:spacing w:after=\"200\"/>", "second"));
+        let parts = [("header1.xml", "header", header), ("settings.xml", "settings", made_for(mode))];
+        let l = lay(&open_with(&parts, &format!("{}{sect}", p("", "text"))));
+        let of = |name: &str| lines(&l).into_iter().find(|l| l.text == name).unwrap();
+        [of("first"), of("second"), of("text")].map(|l| (l.left, l.top))
+    };
+    let [first, second, text] = set(15, 0, 595);
+    near(first.1, 100.0);
+    near(second.1, 100.0 + 11.5 + 10.0);
+    near(text.1, second.1 + 11.5 + 10.0);
+    let [first, second, text] = set(14, 0, 595);
+    assert_eq!(first, (72.0, 36.0));
+    near(second.1, 57.5);
+    near(text.1, 100.0);
+    let [first, second, text] = set(15, 72, 100);
+    near(first.0, 172.0);
+    near(first.1, 36.0);
+    near(second.0, 172.0);
+    near(second.1, 36.0 + 21.5);
+    near(text.1, 36.0 + 43.0);
 }
 
 #[test]
@@ -1529,6 +1721,9 @@ fn fonts_to_choose_from() {
         ("Arial Bold", "Liberation Sans", 700, false),
         ("Times New Roman Italic", "Liberation Serif", 400, true),
         ("Calibri,BoldItalic", "Carlito", 700, true),
+        ("Arial Black", "Arimo Black CF", 900, false),
+        ("Arial Narrow", "Arimo Narrow CF", 400, false),
+        ("Verdana", "Varda CF", 400, false),
     ] {
         let id = fonts.named(&name.into(), false, false).unwrap();
         let face = fonts.face(id);
@@ -1699,6 +1894,130 @@ fn tl16_a_paragraph_in_a_cell_ends_with_the_space_after_it() {
     // There is room for ten lines and seven points.
     assert_eq!(on(120), [10, 2]);
     assert_eq!(on(160), [9, 3]);
+}
+
+/// Measured in Word in the document erasmus_plus_staff_mobility_agreement.
+#[test]
+fn tl29_an_empty_paragraph_at_the_end_of_a_cell_that_hides_its_mark_takes_no_room() {
+    let below = |hides: &str, last: &str| {
+        let space = "<w:spacing w:after=\"120\"/>";
+        let cell = format!("{}{}{}", p(space, "cell"), p(space, ""), p(space, last));
+        let table = table("", &[("", vec![cell])]).replace("</w:tcPr>", &format!("{hides}</w:tcPr>"));
+        let lines = body(&lay(&open(&format!("{table}{}", p("", "after")))));
+        lines.iter().find(|l| l.text == "after").unwrap().top
+    };
+    let all = below("", "");
+    near(all - below("<w:hideMark/>", ""), 11.5 + 6.0);
+    near(below("<w:hideMark/>", "end"), all);
+}
+
+/// Measured in Word in 14 documents: with `right`, as in every list of small Roman numbers, the label ends where it
+/// would begin otherwise, and with `center` it has its middle there. The text begins at the tab after that.
+#[test]
+fn nu19_a_label_can_end_at_its_place_or_have_its_middle_there() {
+    let at = |side: &str| {
+        let level = format!(
+            "<w:lvl w:ilvl=\"0\"><w:start w:val=\"3\"/><w:numFmt w:val=\"lowerRoman\"/><w:lvlText w:val=\"%1.\"/><w:lvlJc w:val=\"{side}\"/><w:pPr><w:ind w:left=\"2160\" w:hanging=\"180\"/></w:pPr></w:lvl>"
+        );
+        let list = format!(
+            "<w:numbering><w:abstractNum w:abstractNumId=\"0\">{level}</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>"
+        );
+        let item = p("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>", "item");
+        let l = lay(&open_with(&[("numbering.xml", "numbering", list)], &item));
+        let What::Text { para, x, .. } = &l.pages[0].items[0].what else { panic!("no text") };
+        let (from, to) = para.label(0).unwrap();
+        (x + from, x + to)
+    };
+    // The letters `iii.` in Liberation Sans of 10 points.
+    let wide = 3.0 * 2.22 + 2.78;
+    let place = 72.0 + 108.0 - 9.0;
+    let same = |(a, b): (f32, f32), from: f32, text: f32| {
+        near(a, from);
+        near(b, text);
+    };
+    same(at("right"), place - wide, 180.0);
+    same(at("center"), place - wide / 2.0, 180.0);
+    // It goes past the place of the text here, and from there to the next stop.
+    same(at("left"), place, 216.0);
+}
+
+/// Measured in Word: bullets in Courier New reach further down than text, and those in Symbol further up.
+#[test]
+fn lh18_a_list_label_makes_a_line_higher_only_above_the_text() {
+    let pitch = |font: &str, size: u8| {
+        let fonts = format!("<w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/><w:sz w:val=\"{size}\"/>");
+        let level = format!(
+            "<w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"o\"/><w:rPr>{fonts}</w:rPr></w:lvl>"
+        );
+        let list = format!(
+            "<w:numbering><w:abstractNum w:abstractNumId=\"0\">{level}</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>"
+        );
+        let item = p("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>", "item");
+        let lines = body(&lay(&open_with(&[("numbering.xml", "numbering", list)], &item.repeat(3))));
+        lines[2].base - lines[1].base
+    };
+    near(pitch("Arial", 20), 11.5);
+    near(pitch("Courier New", 20), 11.5);
+    // Twice as large: its height above the line is that of 20 pt, and what is below is that of the text in 10 pt.
+    near(pitch("Courier New", 40), 0.833 * 20.0 + 0.212 * 10.0);
+}
+
+/// Measured in Word: in tables with 7, 15 and 50 twips between their cells.
+#[test]
+fn tl23_cells_that_are_apart_have_lines_of_their_own() {
+    let rows = [("", vec![p("", "a"), p("", "b")]), ("", vec![p("", "c"), p("", "d")])];
+    let l = lay(&open(&format!("{}{}", table("<w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/>", &rows), p("", "after"))));
+    let at = |text: &str| body(&l).into_iter().find(|l| l.text == text).unwrap();
+    // The line of a cell, twice the space, and the line of the next.
+    let (line, space) = (1.0, 3.0);
+    near(at("a").top, 72.0 + line + 2.0 * space + line);
+    near(at("c").top - at("a").top, 11.5 + line + 2.0 * space + line);
+    near(at("after").top - at("c").top, 11.5 + line + 2.0 * space + line);
+    near(at("b").left - at("a").left, 100.0 - space - line / 2.0);
+    // One frame around the whole and one around each of the cells.
+    let rules = l.pages[0].items.iter().filter_map(|i| match &i.what {
+        What::Rule { from, to, .. } if from.1 == to.1 => Some((from.1, to.0 - from.0)),
+        _ => None,
+    });
+    let (whole, cells): (Vec<_>, Vec<_>) = rules.partition(|r| r.1 > 150.0);
+    assert_eq!((whole.len(), cells.len()), (2, 8));
+    near(whole[1].0 - whole[0].0, 2.0 * 11.5 + 3.0 * 2.0 * space + 5.0 * line);
+    near(cells[0].1, 100.0 - 3.0 * space - line / 2.0);
+    // A row can have space of its own, and a table without any has none between its other rows.
+    let one = [rows[0].clone(), ("<w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/>", rows[1].1.clone())];
+    let l = lay(&open(&format!("{}{}", table("", &one), p("", "after"))));
+    let at = |text: &str| body(&l).into_iter().find(|l| l.text == text).unwrap();
+    near(at("a").top, 72.0 + line + line);
+    near(at("c").top - at("a").top, 11.5 + line + space + line);
+    near(at("after").top - at("c").top, 11.5 + line + 2.0 * space + line);
+}
+
+#[test]
+fn lh13_text_in_tables_is_on_the_grid_when_the_file_says_so() {
+    let pitch = |compat: &str| {
+        let settings = format!("<w:settings><w:compat>{compat}</w:compat></w:settings>");
+        let grid = "<w:sectPr><w:docGrid w:type=\"lines\" w:linePitch=\"360\"/></w:sectPr>";
+        let text = format!("{}{grid}", table("", &[("", vec![some("cell", 2)])]));
+        let lines = body(&lay(&open_with(&[("settings.xml", "settings", settings)], &text)));
+        lines[1].top - lines[0].top
+    };
+    near(pitch(""), 11.5);
+    near(pitch("<w:adjustLineHeightInTable/>"), 18.0);
+}
+
+/// Measured in Word in seven documents, some with the rules of Word 2007 and some with those of 2013.
+#[test]
+fn fl22_a_line_across_the_text_is_as_high_as_a_line_of_text() {
+    let rule = |height: &str| {
+        let shape = format!(
+            "<v:rect style=\"width:0;height:{height}\" o:hralign=\"center\" o:hrstd=\"t\" o:hr=\"t\" fillcolor=\"#a0a0a0\" stroked=\"f\"/>"
+        );
+        let l = lay(&open(&format!("<w:p><w:r><w:pict>{shape}</w:pict></w:r></w:p>{}", p("", "after"))));
+        body(&l).into_iter().find(|l| l.text == "after").unwrap().top - 72.0
+    };
+    near(rule("1.5pt"), 11.5);
+    // A thick one makes the line higher.
+    assert!(rule("20pt") > 20.0);
 }
 
 #[test]

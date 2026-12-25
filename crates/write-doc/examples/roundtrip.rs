@@ -33,14 +33,19 @@ const WRAPS: [&str; 11] = [
     "w:sdt",
 ];
 
+/// Whether the space around text counts. The root of a part can say so for all of it.
+fn spaced(e: &El) -> bool {
+    e.attr("xml:space") == Some("preserve")
+}
+
 /// Everything an element says, one line per fact, without what may legitimately differ.
-fn facts(e: &El, out: &mut Vec<String>) {
+fn facts(e: &El, spaced: bool, out: &mut Vec<String>) {
     if e.name == "w:p" {
         out.push(format!("<w:p{:?}", e.attrs));
         if let Some(p) = e.get("w:pPr") {
             out.push(sorted(p));
         }
-        inline(e, out);
+        inline(e, spaced, out);
         return out.push("/w:p".into());
     }
     if e.name.ends_with("Pr") && e.name != "w:sdtPr" {
@@ -53,7 +58,7 @@ fn facts(e: &El, out: &mut Vec<String>) {
     out.push(format!("<{}{:?}", e.name, e.attrs));
     for k in &e.kids {
         match k {
-            Node::El(k) => facts(k, out),
+            Node::El(k) => facts(k, spaced, out),
             Node::Text(t) if t.trim().is_empty() => {}
             Node::Text(t) => out.push(t.clone()),
         }
@@ -68,7 +73,7 @@ fn sorted(e: &El) -> String {
     if v.is_empty() { String::new() } else { format!("{}{v:?}", e.name) }
 }
 
-fn inline(p: &El, out: &mut Vec<String>) {
+fn inline(p: &El, spaced: bool, out: &mut Vec<String>) {
     for e in p.els() {
         match e.name.as_str() {
             "w:pPr" | "w:proofErr" | "w:lastRenderedPageBreak" => {}
@@ -79,7 +84,7 @@ fn inline(p: &El, out: &mut Vec<String>) {
                         "w:rPr" | "w:lastRenderedPageBreak" | "w:proofErr" => {}
                         n @ ("w:t" | "w:delText") => {
                             let t = k.text().replace(['\t', '\n', '\r'], " ");
-                            let t = if k.attr("xml:space") == Some("preserve") { &t } else { t.trim_matches(' ') };
+                            let t = if spaced || self::spaced(k) { &t } else { t.trim_matches(' ') };
                             out.extend(t.chars().map(|c| format!("{n} {c} {f}")));
                         }
                         _ => out.push(format!("{k} {f}")),
@@ -91,9 +96,9 @@ fn inline(p: &El, out: &mut Vec<String>) {
                 match e.get("w:sdtContent") {
                     Some(c) => {
                         e.els().filter(|k| k.name != "w:sdtContent").for_each(|k| out.push(k.to_string()));
-                        inline(c, out);
+                        inline(c, spaced, out);
                     }
-                    None => inline(e, out),
+                    None => inline(e, spaced, out),
                 }
                 out.push(format!("/{n}"));
             }
@@ -125,8 +130,8 @@ fn check(path: &Path) -> Result<bool, String> {
         let (was, mut now) = (parse(a)?.root, parse(b)?.root);
         // A name declared further in can move to the top.
         now.attrs.retain(|(k, _)| !k.starts_with("xmlns:") || was.attr(k).is_some());
-        facts(&was, &mut x);
-        facts(&now, &mut y);
+        facts(&was, spaced(&was), &mut x);
+        facts(&now, spaced(&now), &mut y);
         x.retain(|f| !f.is_empty());
         y.retain(|f| !f.is_empty());
         if x != y {

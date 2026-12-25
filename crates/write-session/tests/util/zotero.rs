@@ -108,10 +108,14 @@ impl Zotero<'_> {
     /// Puts a list of sources at the caret, or writes the one that there is anew.
     pub fn list(&mut self, html: &str) {
         let there = self.fields();
-        let id = match there.iter().find(|f| f["code"].as_str().unwrap().starts_with("BIBL")) {
-            Some(f) => f["id"].clone(),
-            None => self.field(false)["id"].clone(),
-        };
+        let list = there.into_iter().find(|f| f["code"].as_str().unwrap().starts_with("BIBL"));
+        let list = list.unwrap_or_else(|| self.field(false));
+        let id = list["id"].clone();
+        // It lets go of a list that says nothing, also of one that is only now made.
+        if list["text"].as_str().unwrap().trim().is_empty() {
+            self.say("Field.removeCode", &["write".into(), id]);
+            return;
+        }
         self.say("Field.setCode", &["write".into(), id.clone(), "{}".into()]);
         let code = r#"BIBL {"uncited":[],"omitted":[],"custom":[]} CSL_BIBLIOGRAPHY"#;
         self.say("Field.setCode", &["write".into(), id.clone(), code.into()]);

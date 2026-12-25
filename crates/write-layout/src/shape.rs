@@ -107,6 +107,8 @@ pub struct Shaped {
     pub len: u32,
     /// Clusters of the list label at the start, which are not part of the text.
     pub label: usize,
+    /// How far in front of its place the label begins.
+    pub back: f32,
     /// What the list label says.
     pub said: String,
     /// What is shown in place of a character that has no text of its own, such as a page number.
@@ -751,6 +753,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
         mark: look(looks.fonts, &Arc::new(mark_format), Slot::Ascii, false)?,
         len: p.len() as u32,
         label: 0,
+        back: 0.0,
         said,
         stands,
         paged: d.paged,
@@ -820,6 +823,16 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     }
     for c in &mut out.clusters[..out.label] {
         c.len = 0;
+    }
+    if let Some(label) = a.label {
+        // NU-19: without the tab or the space after it.
+        let own = &out.clusters[..out.label - usize::from(label.suffix != Suffix::Nothing).min(out.label)];
+        let part = match &*label.align {
+            "right" => 1.0,
+            "center" => 0.5,
+            _ => 0.0,
+        };
+        out.back = own.iter().map(|c| c.width).sum::<f32>() * part;
     }
     // Text put in for a field stands for one character: its first cluster takes it.
     for i in (1..out.clusters.len()).rev() {

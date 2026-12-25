@@ -193,11 +193,12 @@ fn text_is_found_by_its_style() {
     let body = p(&field("STYLEREF 1"))
         + &numbered("One")
         + &p(&(field("STYLEREF \"heading 1\"") + &field("STYLEREF 1 \\s") + &field("STYLEREF 1 \\n")))
-        + &styled("T", &t("A\u{a0}b"))
+        + &styled("T", &t("A\u{a0}b "))
         + &p(&(field("STYLEREF word") + &field("STYLEREF Term") + &field("STYLEREF \"Heading 2\"")))
         + &numbered("Two")
         + &p(&(field("STYLEREF 1") + &field("STYLEREF 1 \\w \\p")));
-    // Above it if there is any, and else below. A style that nothing has leaves what was there.
+    // Above it if there is any, and else below. A style that nothing has leaves what was there. Word leaves out the
+    // space at the end.
     let want = ["One", "One", "1", "Chapter 1", "A b", "A b", "-", "Two", "Chapter 2 above"];
     assert_eq!(shown(&open(&[law], &body, &[])), want);
 }

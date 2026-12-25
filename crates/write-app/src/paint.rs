@@ -474,20 +474,25 @@ fn rule(v: &View, from: (f32, f32), to: (f32, f32), b: &Border, paint: Hsla, w: 
     if !Bounds::from_corners(p, q).dilate(thick * 3.0).intersects(&v.clip) {
         return;
     }
-    stroke(p, q, thick, b.style, paint, w);
+    border(p, q, thick, b, paint, w);
 }
 
 /// Draws a line across or down.
 pub fn stroke(p: Point<Pixels>, q: Point<Pixels>, thick: Pixels, style: LineStyle, paint: Hsla, w: &mut Window) {
+    border(p, q, thick, &Border { style, width: f32::from(thick), space: 0.0, color: None }, paint, w);
+}
+
+/// The same for one from a document, whose width is drawn this thick.
+fn border(p: Point<Pixels>, q: Point<Pixels>, thick: Pixels, b: &Border, paint: Hsla, w: &mut Window) {
     let at = |p: Point<Pixels>| (f32::from(p.x), f32::from(p.y));
-    match draw::strokes(at(p), at(q), f32::from(thick), style) {
+    match draw::strokes(at(p), at(q), f32::from(thick), b) {
         Strokes::Bars(all) => {
             for r in all {
                 w.paint_quad(fill(Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))), paint));
             }
         }
         Strokes::Along(steps) => {
-            let pen = dashed(PathBuilder::stroke(thick), style, thick);
+            let pen = dashed(PathBuilder::stroke(thick), b.style, thick);
             if let Some(path) = trace(&steps, pen, |x, y| point(px(x), px(y))) {
                 w.paint_path(path, paint);
             }

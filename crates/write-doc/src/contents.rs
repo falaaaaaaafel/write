@@ -118,8 +118,9 @@ impl Table {
             }
         };
         let is_fresh = match entries.is_empty() {
-            // What it says then is up to the program that said it.
-            true => !whole && !lines.is_empty() && !lines.iter().any(|l| l.page),
+            // What it says then is up to the program that said it. And as long as something is there that it leads to,
+            // it does not lose its lines just because something else was edited.
+            true => !whole && !lines.is_empty() && lines.iter().all(|l| !l.page || l.to.is_some()),
             false => kept.iter().flatten().count() == entries.len().max(lines.len()),
         };
         (!is_fresh).then_some(Table { field, plan, entries, lines, kept })

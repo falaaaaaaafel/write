@@ -6,7 +6,7 @@ use crate::{
     chapters::Chapters,
     cut::Cut,
     engine::{Aside, Engine, Scene, Setting, ended},
-    line::{Line, ParaBox, break_lines},
+    line::{Line, ParaBox},
     object::{Along, Anchor, Art, Drawing, From, Full, How, Outline, Place, Rect, Shape, Side, Wrap},
     page::{Area, CellAt, Layout, Page, Placed, What, Zone},
     past::{Common, Done, Made, Past, Start},
@@ -671,6 +671,7 @@ impl<'a> Flow<'a> {
         Setting {
             part: &item.part,
             cell: None,
+            hides_mark: false,
             own_mark: item.own_mark.as_deref(),
             values,
             ink: None,
@@ -928,10 +929,24 @@ impl<'a> Flow<'a> {
         number
     }
 
-    /// Starts stretch `n`, after the one before it is finished.
-    fn enter(&mut self, n: usize) {
-        let to = self.stretches[n].clone();
-        let (old, new) = (self.sections[self.s.section].clone(), self.sections[to.section].clone());
+    /// Whether nothing is left in this stretch from this item on but the empty end of its section (SC-09), and the next
+    /// one starts on a new page anyway.
+    fn turns_anyway(&self, item: usize) -> bool {
+        let left = &self.items[item..self.end()];
+        let ends = |i: &Item| {
+            let Block::Para(p) = &i.block else { return false };
+            p.props.has("sectPr") && p.is_empty()
+        };
+        let n = self.s.stretch + 1;
+        (left.is_empty() || left.len() == 1 && ends(&left[0]))
+            && n < self.stretches.len()
+            && !matches!(self.begins(n), Begin::Continuous | Begin::NextColumn)
+    }
+
+    /// How stretch `n` starts when the page is where it is now.
+    fn begins(&self, n: usize) -> Begin {
+        let to = &self.stretches[n];
+        let (old, new) = (&self.sections[self.s.section], &self.sections[to.section]);
         let mut start = if to.endnotes { Begin::Continuous } else { new.start };
         // SC-08
         if start == Begin::Continuous && old.size != new.size {
@@ -946,6 +961,14 @@ impl<'a> Flow<'a> {
         if !self.s.carry.is_empty() && matches!(start, Begin::Continuous | Begin::NextColumn) {
             start = Begin::NextPage;
         }
+        start
+    }
+
+    /// Starts stretch `n`, after the one before it is finished.
+    fn enter(&mut self, n: usize) {
+        let to = self.stretches[n].clone();
+        let new = self.sections[to.section].clone();
+        let start = self.begins(n);
         let begins = (!to.endnotes).then_some(start);
         match start {
             Begin::Continuous => {
@@ -1076,11 +1099,11 @@ impl<'a> Flow<'a> {
         let modern = self.scene.formats.mode >= 15;
         let before = before(f);
         let space = match self.s.fresh {
-            Fresh::No if !self.s.ended => return space_between(self.s.prev.as_deref(), f),
+            Fresh::No if !self.s.ended => return space_between(self.s.prev.as_deref(), f, false),
             // SP-06
             Fresh::Overflow => 0.0,
             // SP-07 and SP-08
-            Fresh::Break if modern => 0.0,
+            Fresh::Break if modern || !f.page_break_before => 0.0,
             Fresh::No if f.contextual && self.s.prev.as_ref().is_some_and(|p| p.style == f.style) => 0.0,
             _ => {
                 let after = self.s.prev.as_ref().map_or(0.0, |p| p.after);
@@ -1105,17 +1128,7 @@ impl<'a> Flow<'a> {
         let values = self.values();
         let rules = self.e.rules(w, &self.setting(item, &values));
         let holes: Vec<Hole> = self.s.page.holes.iter().filter(|h| h.wrap != Wrap::None).cloned().collect();
-        let mut room = |top: f32, h: f32| room(&holes, (x, w), y, top, h);
-        let (lines, height) = break_lines(&p.shaped, &p.format, rules, from, Some(&mut room));
-        Arc::new(ParaBox {
-            para: p.para.clone(),
-            shaped: p.shaped.clone(),
-            format: p.format.clone(),
-            cell: p.cell.clone(),
-            lines,
-            width: w,
-            height,
-        })
+        Arc::new(p.around(rules, from, &mut |top, h| room(&holes, (x, w), y, top, h)))
     }
 
     fn para(&mut self, item: &Item, p: &Arc<Para>) {
@@ -1200,6 +1213,9 @@ impl<'a> Flow<'a> {
         let rest = n - first;
         let bottom = self.bottom();
         let empty = self.s.fresh != Fresh::No;
+        // SC-14: the empty end of a section needs no room before a new page.
+        let over = starting && self.turns_anyway(self.s.item);
+        let modern = self.scene.formats.mode >= 15;
         let split = self.s.split.filter(|(item, _)| starting && *item == self.s.item).map(|(_, lines)| lines);
         // How many lines there is room for, were it not for their notes.
         let mut most = 0;
@@ -1212,9 +1228,11 @@ impl<'a> Flow<'a> {
                     need += f.after;
                 }
             }
-            // A page break needs no room below the text whose note takes the rest of the page.
+            // PG-16: a page break needs no room unless it is all that there is in a paragraph, nor when a note takes the
+            // rest of the page.
             let bare = breaks(line) && line.pieces.iter().all(|p| p.width <= 0.0);
-            if need > bottom + LOST && !(bare && self.s.page.stop.is_some()) {
+            let free = over || bare && (l + 1 < n || !modern || self.s.page.stop.is_some());
+            if need > bottom + LOST && !free {
                 break;
             }
             most += 1;
@@ -1327,6 +1345,8 @@ impl<'a> Flow<'a> {
             self.s.cut = Some((para.clone(), lines.end));
         }
         match forced {
+            // SC-13: the page that this break and the end of the section ask for is one and the same.
+            Some(Force::Page) if self.s.cut.is_none() && self.turns_anyway(self.s.item) => {}
             Some(Force::Page) => {
                 self.next_page(Fresh::Break);
             }
@@ -1380,7 +1400,7 @@ impl<'a> Flow<'a> {
                     if (at > self.s.item && f.page_break_before) || frame_of(p).is_some() {
                         break;
                     }
-                    let above = if first { self.room_above(&f) } else { space_between(prev.as_deref(), &f) };
+                    let above = if first { self.room_above(&f) } else { space_between(prev.as_deref(), &f, false) };
                     let breaks = b.lines.iter().any(breaks);
                     // EN-03: the line above endnotes stays with the first of them.
                     let keeps = f.keep_next || next.line;
@@ -1413,7 +1433,7 @@ impl<'a> Flow<'a> {
                     } else {
                         1
                     };
-                    if let Some(l) = b.lines.get(need.min(n).wrapping_sub(1)) {
+                    if let Some(l) = b.lines.get(need.min(n).wrapping_sub(1)).filter(|_| !self.turns_anyway(at)) {
                         height += l.top + self.need_of(l);
                         notes.extend(notes_on(&b, 0..need.min(n)));
                     }
@@ -1725,7 +1745,7 @@ impl<'a> Flow<'a> {
         let starting = self.s.row == 0 && self.s.cuts.is_none();
         let mut y = self.s.y;
         if starting && self.s.fresh == Fresh::No && !self.s.ended {
-            y += self.s.prev.as_ref().map_or(0.0, |p| p.after + frame_space(p.borders.bottom));
+            y += self.s.prev.as_ref().map_or(0.0, |p| below(p, t.first()));
         }
         let headers = t.headers();
         let head: f32 = t.rows[..headers].iter().map(|r| r.height).sum();
@@ -2038,7 +2058,7 @@ impl<'a> Flow<'a> {
             (a.min(z), a.max(z))
         };
         // Backgrounds first, then text, then lines on top of both.
-        let mut text = Vec::new();
+        let (mut text, mut boxes) = (Vec::new(), Vec::new());
         for (i, p) in rows.iter().enumerate() {
             let row = &t.rows[p.row];
             for (n, c) in row.cells.iter().enumerate() {
@@ -2053,8 +2073,17 @@ impl<'a> Flow<'a> {
                 let height: f32 =
                     rows[i..].iter().take_while(|q| q.row < reach && q.row >= p.row).map(|q| q.height).sum();
                 let rect = Rect::new(left, p.y, right - left, height);
+                // Cells that are apart have less than their place in the grid.
+                let shown = if t.frame().is_some() {
+                    let (g, y) = (own.gap, p.y + row.line);
+                    let (w, h) = (rect.w - g.left - g.right, rect.bottom() - y - g.top - g.bottom);
+                    boxes.push((Rect::new(left + g.left, y + g.top, w, h), own.borders));
+                    boxes.last().expect("just put there").0
+                } else {
+                    rect
+                };
                 if let Some(color) = own.shade {
-                    out.push(home.put(What::Fill { rect, color }));
+                    out.push(home.put(What::Fill { rect: shown, color }));
                 }
                 let cell = t.rows[start].cells.iter().position(|c| c.id == own.id).unwrap_or(n);
                 out.push(home.put(What::Cell(CellAt { of: t.clone(), row: start, cell, rect })));
@@ -2094,6 +2123,28 @@ impl<'a> Flow<'a> {
                 out.push(home.put(What::Rule { from, to, border }));
             }
         };
+        // The lines around something, of which these are the outer edges.
+        let mut around = |r: Rect, b: Edges<Option<Border>>| {
+            let half = |b: Option<Border>| b.map_or(0.0, |b| b.thickness() / 2.0);
+            let (top, bottom) = (r.y + half(b.top), r.bottom() - half(b.bottom));
+            let (left, right) = (r.x + half(b.left), r.right() - half(b.right));
+            rule((r.x, top), (r.right(), top), b.top);
+            rule((r.x, bottom), (r.right(), bottom), b.bottom);
+            rule((left, r.y), (left, r.bottom()), b.left);
+            rule((right, r.y), (right, r.bottom()), b.right);
+        };
+        let turned = |b: Edges<Option<Border>>| {
+            if t.format.bidi { Edges { left: b.right, right: b.left, ..b } } else { b }
+        };
+        boxes.into_iter().for_each(|(r, borders)| around(r, turned(borders)));
+        if let (Some(frame), Some(first), Some(last)) = (t.frame(), rows.first(), rows.last()) {
+            let frame = turned(frame);
+            let half = |b: Option<Border>| b.map_or(0.0, |b| b.thickness() / 2.0);
+            let (left, right) = (x + t.x - half(frame.left), x + t.x + t.width() + half(frame.right));
+            let below = last.y + last.height + t.bottom_line();
+            around(Rect::new(left, first.y, right - left, below - first.y), frame);
+            return;
+        }
         for i in 0..=rows.len() {
             let (above, below) = (i.checked_sub(1).map(|i| &rows[i]), rows.get(i));
             let y = below.map_or_else(|| above.map_or(0.0, |a| a.y + a.height), |b| b.y);
@@ -2301,7 +2352,8 @@ impl<'a> Flow<'a> {
                     {
                         let raise = b.shaped.looks[usize::from(c.look)].format.raise;
                         // A line across the text takes a part of its width, wherever the text would begin.
-                        let (at, w) = d.across.map_or((at, d.size.0), |(part, how)| {
+                        let part = d.across.and_then(|(part, how)| Some((part?, how)));
+                        let (at, w) = part.map_or((at, d.size.0), |(part, how)| {
                             let w = b.width * part;
                             let free = b.width - w;
                             let shift = match how {
@@ -2593,6 +2645,16 @@ fn shift(p: &mut Placed, dy: f32) {
     }
 }
 
+/// The lines that a line on a side of the page is made of, the outer one first: how much further out than the middle of
+/// them all each has its middle, and how thick it is. `out` points to the edge of the paper.
+fn bands(b: &Border, out: f32) -> Vec<(f32, f32)> {
+    let middle = b.thickness() / 2.0;
+    let mut all: Vec<_> =
+        b.bars().iter().map(|(from, part)| (out * ((from + part / 2.0) * b.width - middle), part * b.width)).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all
+}
+
 /// PB-01: the lines around a page. `text` is what those measured from the text go around.
 fn page_frame(sec: &Section, text: &Rect) -> Vec<Placed> {
     let (all, from_text) = (&sec.borders.lines, sec.borders.from_text);
@@ -2614,21 +2676,21 @@ fn page_frame(sec: &Section, text: &Rect) -> Vec<Placed> {
         // Without a line there it goes on to the end of the text or of the paper.
         let area = if from_text { *text } else { Rect::new(0.0, 0.0, sec.size.0, sec.size.1) };
         let open = if across { [area.x, area.right()] } else { [area.y, area.bottom()] };
-        let double = b.style == LineStyle::Double;
-        // The outer line of a double one meets the outer line of the other.
-        for band in if double { &[1.0, -1.0][..] } else { &[0.0] } {
+        // The outer line of several meets the outer line of the others.
+        let bands = bands(&b, out);
+        for (n, (away, width)) in bands.iter().enumerate() {
             let mut to = open;
             for (to, end) in to.iter_mut().zip(ends) {
                 let Some((e, out, at)) = end else { continue };
-                let same = double == (e.style == LineStyle::Double);
-                *to = match same {
-                    true => at + out * e.width * (band + 0.5),
+                let others = self::bands(&e, out);
+                *to = match others.len() == bands.len() {
+                    true => at + out * (others[n].0 + others[n].1 / 2.0),
                     false => at + out * e.thickness() / 2.0,
                 };
             }
-            let at = at + out * band * b.width;
+            let at = at + out * away;
             let point = |along: f32| if across { (along, at) } else { (at, along) };
-            let border = Border { style: if double { LineStyle::Single } else { b.style }, ..b };
+            let border = if bands.len() > 1 { Border { style: LineStyle::Single, width: *width, ..b } } else { b };
             found.push(BODY.put(What::Rule { from: point(to[0]), to: point(to[1]), border }));
         }
     }

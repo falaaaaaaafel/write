@@ -2,13 +2,13 @@
 use crate::{
     engine::{Engine, Setting},
     line::extent,
-    stack::Stack,
+    stack::{Part, Stack},
 };
 use std::sync::Arc;
 use write_doc::{
     format::{
-        Align, Border, CellFormat, Edges, LineStyle, Merge, Rgb, RowFormat, RowHeight, TableFormat, VAlign, Width,
-        rows_of,
+        Align, Border, CellFormat, Edges, LineStyle, Merge, ParaFormat, Rgb, RowFormat, RowHeight, TableFormat, VAlign,
+        Width, rows_of,
     },
     model::{Block, Group, GroupKind, NodeId},
     table::columns_of,
@@ -18,6 +18,8 @@ use write_doc::{
 pub struct TableBox {
     pub id: NodeId,
     pub format: TableFormat,
+    /// Whether there is space between its cells, so that each has lines of its own (TL-23).
+    pub apart: bool,
     /// Left edge, from the left of the space the table was given.
     pub x: f32,
     /// The width of the space the table was given.
@@ -50,7 +52,10 @@ pub struct CellBox {
     /// Grid columns it covers.
     pub columns: std::ops::Range<usize>,
     pub stack: Stack,
+    /// The room around its text, up to the edges of its place in the grid.
     pub pad: Edges<f32>,
+    /// How far its own lines are from those edges, in a table with space between its cells.
+    pub gap: Edges<f32>,
     pub valign: VAlign,
     pub shade: Option<Rgb>,
     pub borders: Edges<Option<Border>>,
@@ -82,12 +87,24 @@ impl RowBox {
     }
 }
 
+fn thick(b: Option<Border>) -> f32 {
+    b.map_or(0.0, |b| b.thickness())
+}
+
 /// The largest room below the text of some cells.
 fn bottom_pad(cells: &[CellBox]) -> f32 {
     cells.iter().map(|c| c.pad.bottom).fold(0.0, f32::max)
 }
 
 impl TableBox {
+    /// The look of the first paragraph, which the one above the table may belong together with.
+    pub fn first(&self) -> Option<&ParaFormat> {
+        match self.rows.first()?.cells.first()?.stack.parts.first()? {
+            Part::Para(p) => Some(&p.para.format),
+            Part::Row { table, .. } => table.first(),
+        }
+    }
+
     pub fn width(&self) -> f32 {
         self.grid.last().copied().unwrap_or(0.0)
     }
@@ -98,8 +115,15 @@ impl TableBox {
     pub fn height(&self) -> f32 {
         self.rows.iter().map(|r| r.height).sum::<f32>() + self.bottom_line()
     }
+    /// The lines around the whole table, when its cells are apart from each other and have their own (TL-23).
+    pub fn frame(&self) -> Option<Edges<Option<Border>>> {
+        self.apart.then_some(self.format.borders)
+    }
     /// Thickness of the line below the last row.
     pub fn bottom_line(&self) -> f32 {
+        if let Some(frame) = self.frame() {
+            return thick(frame.bottom);
+        }
         self.rows
             .last()
             .map_or(0.0, |r| r.cells.iter().filter_map(|c| c.borders.bottom).map(|b| b.thickness()).fold(0.0, f32::max))
@@ -128,8 +152,7 @@ pub fn stronger(a: Option<Border>, b: Option<Border>) -> Option<Border> {
     let (Some(x), Some(y)) = (a, b) else { return a.or(b) };
     let weight = |b: &Border| match b.style {
         LineStyle::Dotted | LineStyle::Dashed | LineStyle::DotDash => 1.0,
-        LineStyle::Double => b.width * 8.0 * 3.0,
-        _ => b.width * 8.0,
+        _ => b.thickness() * 8.0,
     };
     let dark = |b: &Border| b.color.map_or(0, |c| u32::from(c.0) + u32::from(c.1) + u32::from(c.2));
     match weight(&x).total_cmp(&weight(&y)) {
@@ -147,6 +170,42 @@ struct Cell<'a> {
     group: &'a Arc<Group>,
     format: CellFormat,
     columns: std::ops::Range<usize>,
+    borders: Edges<Option<Border>>,
+    gap: Edges<f32>,
+    pad: Edges<f32>,
+}
+
+impl<'a> Cell<'a> {
+    /// `outer` tells at which edges of the table it is, and `apart` the space around the cells of its row when the
+    /// table has any.
+    fn new(
+        group: &'a Arc<Group>,
+        format: CellFormat,
+        columns: std::ops::Range<usize>,
+        table: &TableFormat,
+        outer: Edges<bool>,
+        apart: Option<f32>,
+    ) -> Self {
+        let mut pad = format.margins;
+        let Some(space) = apart else {
+            let borders = table.lines(&format, outer);
+            return Cell { group, format, columns, borders, gap: Edges::default(), pad };
+        };
+        // TL-23: a cell that is apart from the others has lines of its own, between which there is twice the space. So
+        // there is up to the lines around the table, of which those at the sides are in the middle of its edge.
+        let borders = table.lines(&format, Edges::default());
+        let to = |edge: bool, frame: f32| if edge { 2.0 * space + frame } else { space };
+        let side = |edge: bool, frame: Option<Border>| to(edge, thick(frame) / 2.0);
+        let (left, right) = (side(outer.left, table.borders.left), side(outer.right, table.borders.right));
+        let (left, right) = if table.bidi { (right, left) } else { (left, right) };
+        let gap = Edges { top: to(outer.top, 0.0), bottom: to(outer.bottom, 0.0), left, right };
+        let own = if table.bidi { Edges { left: borders.right, right: borders.left, ..borders } } else { borders };
+        pad.top += gap.top + thick(own.top);
+        pad.left += gap.left + thick(own.left);
+        pad.bottom += gap.bottom + thick(own.bottom);
+        pad.right += gap.right + thick(own.right);
+        Cell { group, format, columns, borders, gap, pad }
+    }
 }
 
 impl Engine {
@@ -184,13 +243,23 @@ impl Engine {
                 })
             })
             .collect();
+        let own = |(r, n): (&(_, RowFormat, _), &usize)| r.1.cell_spacing.unwrap_or(seen[*n].1.cell_spacing);
+        let spaces: Vec<f32> = rows.iter().zip(&sees).map(own).collect();
+        let apart = spaces.iter().any(|s| *s > 0.0);
         let mut looks: Vec<_> = seen.iter().map(|(_, f)| formats.cells(t, f, (count, columns))).collect();
         for (n, cells) in kept.iter().enumerate() {
             let mut col = rows[n].1.grid_before;
             for c in *cells {
                 let f = looks[sees[n]].of(c, (n, col));
                 let end = col + f.span;
-                rows[n].2.push(Cell { group: c, format: f, columns: col..end });
+                let row = &rows[n].1;
+                let outer = Edges {
+                    top: n == 0,
+                    bottom: n + 1 == count,
+                    left: col == row.grid_before,
+                    right: end + row.grid_after >= columns,
+                };
+                rows[n].2.push(Cell::new(c, f, col..end, &seen[sees[n]].1, outer, apart.then_some(spaces[n])));
                 col = end;
             }
         }
@@ -209,32 +278,26 @@ impl Engine {
         };
 
         let mut out: Vec<RowBox> = Vec::with_capacity(rows.len());
-        for (n, (group, f, cells)) in rows.iter().enumerate() {
+        for (group, f, cells) in &rows {
             let mut boxes = Vec::with_capacity(cells.len());
             for c in cells {
                 let w = grid[c.columns.end.min(grid.len() - 1)] - grid[c.columns.start.min(grid.len() - 1)];
-                let m = c.format.margins;
-                let inner = (w - m.left - m.right).max(1.0);
-                let place = Setting { cell: Some(&c.format.text), ..*at };
+                let inner = (w - c.pad.left - c.pad.right).max(1.0);
+                let place = Setting { cell: Some(&c.format.text), hides_mark: c.format.hides_mark, ..*at };
                 let stack = if c.format.merge == Merge::Continue {
                     Stack::default()
                 } else {
                     self.stack(&c.group.kids, inner, &place)
                 };
-                let outer = Edges {
-                    top: n == 0,
-                    bottom: n + 1 == rows.len(),
-                    left: c.columns.start == f.grid_before,
-                    right: c.columns.end + f.grid_after >= columns,
-                };
                 boxes.push(CellBox {
                     id: c.group.id,
                     columns: c.columns.clone(),
                     stack,
-                    pad: m,
+                    pad: c.pad,
+                    gap: c.gap,
                     valign: c.format.valign,
                     shade: c.format.shade,
-                    borders: seen[sees[n]].1.lines(&c.format, outer),
+                    borders: c.borders,
                     merge: c.format.merge,
                     rows: 1,
                 });
@@ -258,8 +321,9 @@ impl Engine {
         }
         self.depth -= 1;
         merge_rows(&mut out);
-        heights(&mut out, &rows);
-        let table = Arc::new(TableBox { id: t.id, room: width, format, x, grid, rows: out });
+        let frame = apart.then_some(format.borders);
+        heights(&mut out, &rows, frame);
+        let table = Arc::new(TableBox { id: t.id, room: width, format, apart, x, grid, rows: out });
         self.keep_table(t, width, at, &table);
         table
     }
@@ -273,7 +337,7 @@ impl Engine {
             min = min.max(max);
         }
         max = max.max(min);
-        let pad = c.format.margins.left + c.format.margins.right;
+        let pad = c.pad.left + c.pad.right;
         (min + pad, max + pad)
     }
 
@@ -459,16 +523,19 @@ fn merge_rows(rows: &mut [RowBox]) {
                 .count();
             rows[r].cells[c].rows = below + 1;
             // The lower border is that of the last cell in the merge.
-            let bottom =
-                rows[r + below].cells.iter().find(|x| x.columns.start == columns.start).map(|x| x.borders.bottom);
-            if let Some(b) = bottom {
-                rows[r].cells[c].borders.bottom = b;
+            let last = rows[r + below].cells.iter().find(|x| x.columns.start == columns.start);
+            if let Some((border, gap)) = last.map(|x| (x.borders.bottom, x.gap.bottom)) {
+                let own = &mut rows[r].cells[c];
+                own.borders.bottom = border;
+                own.pad.bottom += gap - own.gap.bottom;
+                own.gap.bottom = gap;
             }
         }
     }
 }
 
-fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) {
+/// `frame` has the lines around a table with space between its cells.
+fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)], frame: Option<Edges<Option<Border>>>) {
     // The merged cells that end in each row: the row they begin in and which of its cells it is.
     let mut ends: Vec<Vec<(usize, usize)>> = vec![vec![]; rows.len()];
     for (r, row) in rows.iter().enumerate() {
@@ -478,7 +545,7 @@ fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) 
     }
     for r in 0..rows.len() {
         let above = if r > 0 { Some(&rows[r - 1]) } else { None };
-        let line = rows[r]
+        let own = rows[r]
             .cells
             .iter()
             .filter(|c| c.merge != Merge::Continue)
@@ -486,9 +553,11 @@ fn heights(rows: &mut [RowBox], source: &[(&Arc<Group>, RowFormat, Vec<Cell>)]) 
                 let over = above
                     .and_then(|a| a.cells.iter().find(|x| x.columns.contains(&c.columns.start)))
                     .and_then(|x| x.borders.bottom);
-                stronger(c.borders.top, over).map_or(0.0, |b| b.thickness())
+                thick(stronger(c.borders.top, over))
             })
             .fold(0.0, f32::max);
+        // The lines of cells that are apart are in the room around their text.
+        let line = frame.map_or(own, |f| if r == 0 { thick(f.top) } else { 0.0 });
         // TL-12: text starts below the largest top padding of the row.
         let top = rows[r].cells.iter().map(|c| c.pad.top).fold(0.0, f32::max);
         for c in &mut rows[r].cells {

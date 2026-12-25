@@ -464,19 +464,10 @@ pub enum Strokes {
     Along(Vec<Step>),
 }
 
-/// What a line is made of. It is centred between two points.
-pub fn strokes(from: (f32, f32), to: (f32, f32), thick: f32, style: LineStyle) -> Strokes {
+/// What a line is made of, where `thick` is how its width is drawn. It is centred between two points.
+pub fn strokes(from: (f32, f32), to: (f32, f32), thick: f32, line: &Border) -> Strokes {
     let across = (to.1 - from.1).abs() <= (to.0 - from.0).abs();
-    let bar = |shift: f32| {
-        let shift = shift - thick / 2.0;
-        match across {
-            true => Rect::new(from.0, from.1 + shift, to.0 - from.0, thick),
-            false => Rect::new(from.0 + shift, from.1, thick, to.1 - from.1),
-        }
-    };
-    match style {
-        LineStyle::Single => Strokes::Bars(vec![bar(0.0)]),
-        LineStyle::Double => Strokes::Bars(vec![bar(-thick), bar(thick)]),
+    match line.style {
         LineStyle::Wave if across => {
             let mut steps = vec![Step::Move(from.0, from.1)];
             let (mut x, mut up) = (from.0, -1.0);
@@ -487,6 +478,19 @@ pub fn strokes(from: (f32, f32), to: (f32, f32), thick: f32, style: LineStyle) -
             }
             Strokes::Along(steps)
         }
-        _ => Strokes::Along(vec![Step::Move(from.0, from.1), Step::Line(to.0, to.1)]),
+        LineStyle::Wave | LineStyle::Dotted | LineStyle::Dashed | LineStyle::DotDash => {
+            Strokes::Along(vec![Step::Move(from.0, from.1), Step::Line(to.0, to.1)])
+        }
+        _ => {
+            let first = -line.thickness() / line.width / 2.0;
+            let bar = |(at, part): (f32, f32)| {
+                let (shift, thick) = ((first + at) * thick, part * thick);
+                match across {
+                    true => Rect::new(from.0, from.1 + shift, to.0 - from.0, thick),
+                    false => Rect::new(from.0 + shift, from.1, thick, to.1 - from.1),
+                }
+            };
+            Strokes::Bars(line.bars().into_iter().map(bar).collect())
+        }
     }
 }

@@ -141,7 +141,12 @@ impl Joint {
             && (a.left + a.first.min(0.0) - b.left - b.first.min(0.0)).abs() < 0.05
             && (a.right - b.right).abs() < 0.05;
         let space = |f: &ParaFormat| f.between.map_or(0.0, |b| b.space);
-        joined.then(|| Joint { shade: a.shade, over: gap(Some(a), b) + space(b), line: a.between, under: space(a) })
+        joined.then(|| Joint {
+            shade: a.shade,
+            over: gap(Some(a), b, false) + space(b),
+            line: a.between,
+            under: space(a),
+        })
     }
 
     pub fn height(&self) -> f32 {
@@ -149,21 +154,20 @@ impl Joint {
     }
 }
 
-/// The room between the text of two paragraphs, with their frames. Without `a`, `b` comes first.
-pub fn space_between(a: Option<&ParaFormat>, b: &ParaFormat) -> (f32, Option<Joint>) {
+/// The room between the text of two paragraphs, with their frames. Without `a`, `b` comes after a table, or `first`.
+pub fn space_between(a: Option<&ParaFormat>, b: &ParaFormat, first: bool) -> (f32, Option<Joint>) {
     let joint = a.and_then(|a| Joint::of(a, b));
-    let apart = || gap(a, b) + a.map_or(0.0, |a| frame_space(a.borders.bottom)) + frame_space(b.borders.top);
+    let apart = || gap(a, b, first) + a.map_or(0.0, |a| frame_space(a.borders.bottom)) + frame_space(b.borders.top);
     (joint.map_or_else(apart, |j| j.height()), joint)
 }
 
 /// The space between two paragraphs: the larger one counts (SP-01), which is the space after the first and
 /// what the second has more than that. Paragraphs of one style can leave out their own part (SP-02).
-/// Without `a`, `b` comes first.
-fn gap(a: Option<&ParaFormat>, b: &ParaFormat) -> f32 {
+fn gap(a: Option<&ParaFormat>, b: &ParaFormat, first: bool) -> f32 {
     let same_list = a.is_some_and(|a| a.list.is_some() && a.list.map(|l| l.0) == b.list.map(|l| l.0));
     let same_style = a.is_some_and(|a| a.style == b.style);
     let after = a.map_or(0.0, |a| after(a, same_list));
-    let before = if b.before_auto && (a.is_none() || same_list) { 0.0 } else { before(b) };
+    let before = if b.before_auto && (first || same_list) { 0.0 } else { before(b) };
     let own = |f: &ParaFormat, space: f32| if f.contextual && same_style { 0.0 } else { space };
     a.map_or(0.0, |a| own(a, after)) + own(b, (before - after).max(0.0))
 }
@@ -194,7 +198,16 @@ impl Engine {
     /// do not wrap, it is also as wide as the longest one.
     pub(crate) fn text_in(&mut self, t: &TextBox, size: (f32, f32), values: &PageValues) -> Filled {
         self.label_aside(&t.blocks, &t.part);
-        let at = Setting { part: &t.part, cell: None, own_mark: None, values, ink: t.ink, grid: None, modern: true };
+        let at = Setting {
+            part: &t.part,
+            cell: None,
+            hides_mark: false,
+            own_mark: None,
+            values,
+            ink: t.ink,
+            grid: None,
+            modern: true,
+        };
         let (fits, mut width) = (t.full == Full::Grow, t.width(size.0));
         if !t.wraps {
             // A little more, so that no line wraps for want of a rounding.
@@ -247,9 +260,11 @@ impl Engine {
             match b {
                 Block::Para(p) => {
                     let para = self.para_box(p, width, at);
-                    // The empty paragraph that must follow a table inside a cell takes no room.
+                    // The empty paragraph that must follow a table inside a cell takes no room, and in some cells
+                    // (TL-29) neither does any other at the end.
                     let after_table = i > 0 && matches!(&blocks[i - 1], Block::Group(g) if g.kind == GroupKind::Table);
-                    if after_table && i + 1 == blocks.len() && p.is_empty() && at.cell.is_some() {
+                    let without_room = after_table && at.cell.is_some() || at.hides_mark;
+                    if without_room && i + 1 == blocks.len() && p.is_empty() {
                         let flat = Arc::new(para.flat());
                         if !flat.lines.is_empty() {
                             let part = s.parts.len();
@@ -273,7 +288,7 @@ impl Engine {
                         continue;
                     }
                     let f = para.format.clone();
-                    let (space, joint) = space_between(last.as_deref(), &f);
+                    let (space, joint) = space_between(last.as_deref(), &f, s.parts.is_empty());
                     if let (Some(_), Some(Part::Para(p))) = (joint, s.parts.last_mut()) {
                         p.below = true;
                     }
@@ -307,7 +322,7 @@ impl Engine {
                 }
                 Block::Group(g) if g.kind == GroupKind::Table => {
                     let table = self.table(g, width, at, true);
-                    *y += last.as_ref().map_or(0.0, |l| l.after + frame_space(l.borders.bottom));
+                    *y += last.as_ref().map_or(0.0, |l| below(l, table.first()));
                     let headers = table.headers();
                     for (r, row) in table.rows.iter().enumerate() {
                         s.atoms.push(Atom {

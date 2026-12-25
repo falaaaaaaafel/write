@@ -81,10 +81,14 @@ impl Item {
     }
 }
 
-/// Text of an element: Word ignores space at the ends unless told to keep it.
-fn run_text(t: &El) -> String {
+/// Text of an element: Word ignores space at the ends unless told to keep it, there or for the whole part.
+fn run_text(t: &El, part: &El) -> String {
     let s = t.text();
-    if t.attr("xml:space") == Some("preserve") { s } else { s.trim_matches([' ', '\t', '\n', '\r']).to_string() }
+    if t.attr("xml:space").or(part.attr("xml:space")) == Some("preserve") {
+        s
+    } else {
+        s.trim_matches([' ', '\t', '\n', '\r']).to_string()
+    }
 }
 
 /// Flattens paragraph content into items. The result says everything [`write_items`] needs.
@@ -113,7 +117,7 @@ fn read_inline(parent: &El, src: &Parsed, deleted: bool, out: &mut Vec<Item>) {
                         // The wrong one of the two is kept as it stands, like any other oddity.
                         "w:t" | "w:delText" if (k.name == "w:delText") == deleted => {
                             out.extend(
-                                run_text(k)
+                                run_text(k, &src.root)
                                     .chars()
                                     .map(|ch| match ch {
                                         // In the file these are plain spaces; the characters mean tab and break here.

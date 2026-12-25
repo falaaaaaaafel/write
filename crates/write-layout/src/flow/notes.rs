@@ -110,7 +110,16 @@ impl Flow<'_> {
     pub(super) fn beside_notes(&mut self, kind: NoteKind, what: Aside, width: f32) -> Arc<Stack> {
         let (scene, values) = (self.scene.clone(), self.values());
         let (blocks, part) = scene.around_notes(kind, what);
-        let at = Setting { part, cell: None, own_mark: None, values: &values, ink: None, grid: None, modern: true };
+        let at = Setting {
+            part,
+            cell: None,
+            hides_mark: false,
+            own_mark: None,
+            values: &values,
+            ink: None,
+            grid: None,
+            modern: true,
+        };
         Arc::new(self.e.stack(blocks, width, &at))
     }
 
@@ -137,7 +146,16 @@ impl Flow<'_> {
         let one = |n: &NoteRef| {
             let (group, part) = &scene.notes[n];
             let own_mark = scene.marks.get(n).map(String::as_str);
-            let at = Setting { part, cell: None, own_mark, values: &values, ink: None, grid, modern: true };
+            let at = Setting {
+                part,
+                cell: None,
+                hides_mark: false,
+                own_mark,
+                values: &values,
+                ink: None,
+                grid,
+                modern: true,
+            };
             [(&group.kids[..], at), (ended(&group.kids), at)]
         };
         let texts: Vec<_> = notes.iter().flat_map(one).collect();

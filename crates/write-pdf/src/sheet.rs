@@ -246,7 +246,7 @@ impl Canvas for Sheet<'_, '_, '_> {
     fn rule(&mut self, from: (f32, f32), to: (f32, f32), border: &Border, color: Rgb) {
         self.mark_line();
         let thick = border.width.max(THINNEST);
-        let steps = match strokes(from, to, thick, border.style) {
+        let steps = match strokes(from, to, thick, border) {
             Strokes::Bars(all) => {
                 for bar in all.into_iter().filter_map(boxed) {
                     self.path(&bar, Some(paint(color)), None);

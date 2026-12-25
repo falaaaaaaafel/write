@@ -3,8 +3,9 @@
 //! `cargo run --release -p write-doc --example tocs -- list.txt`, with one document on each line of the list.
 use write_doc::{Document, Pos, format::Formats, refs::Refs, toc};
 
+/// Without what looks the same: a hyphen that holds words together can be a sign or an element.
 fn squeeze(t: &str) -> String {
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
+    t.split_whitespace().collect::<Vec<_>>().join(" ").replace('\u{2011}', "-")
 }
 
 fn main() {

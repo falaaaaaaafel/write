@@ -92,6 +92,12 @@ fn space_is_read_as_word_reads_it() {
     ))
     .unwrap();
     assert_eq!(doc.snapshot().body().paras()[0].text, "trimmed kept ");
+    // Some programs say it once for the whole part.
+    let mut p = Package::read(&docx("<w:p><w:r><w:t> all </w:t></w:r></w:p>")).unwrap();
+    let xml = String::from_utf8(p.get("word/document.xml").unwrap().to_vec()).unwrap();
+    p.set("word/document.xml", xml.replace("<w:document", "<w:document xml:space=\"preserve\"").into_bytes());
+    let doc = Document::open(&p.write().unwrap()).unwrap();
+    assert_eq!(doc.snapshot().body().paras()[0].text, " all ");
 }
 
 #[test]

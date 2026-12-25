@@ -84,6 +84,8 @@ Satuan: 20 twip (tw) = 1 pt; 1440 tw = 1 inci; `w:sz` memakai setengah poin; Dra
 | ST-21 | Tidak ada font maupun ukuran di `docDefaults` | Times New Roman 10 pt. | DL IM3 | D |
 | ST-22 | `overrideTableStyleFontSizeAndJustification` ada atau tidak | Mengatur apakah ukuran huruf dan perataan gaya paragraf boleh mengalahkan gaya tabel. Pada uji mode 15 hasilnya sama dengan dan tanpa setelan ini. Dampaknya di mode lain belum teruji. | DOCX §2.3.1; DL CS1 | M, D |
 | ST-23 | Berkas tanpa bagian `styles.xml` sama sekali | Word memakai gaya dokumen barunya sendiri: Aptos 12 pt, `after` 8 pt, spasi 1,16. Berbeda dengan ST-21, yang bagian gayanya ada tetapi kosong. | PDF Word (kelompok `cases`) | U |
+| ST-24 | `docDefaults` tanpa elemen `pPrDefault` (yang kosong tetap dihitung ada) | Word memakai jarak bawaannya sendiri: `after` 8 pt (160), spasi 1,158 (278). Terukur 1,1587–1,1595 pada sembilan dokumen buatan pustaka lain, 10 dan 12 pt. | PDF Word Mac | U |
+| ST-25 | `xml:space="preserve"` di elemen akar bagian (`w:document`), bukan di `w:t` | Berlaku untuk semua `w:t` di bagian itu: spasi di awal dan akhirnya tetap dihitung. | PDF Word (f999eb0cd4) | U |
 
 ## A.2 Tinggi baris
 
@@ -104,18 +106,19 @@ tinggi_baris_pt          = tinggi / unitsPerEm × ukuran_huruf
 | LH-03 | Calibri 11, spasi tunggal | 13,43 pt (terukur selang-seling 13,25 dan 13,50) | sama | D, U |
 | LH-04 | Aptos 12, `line=278` | 16,97 pt (terukur 17,0). Metrik win akan memberi 17,86, jadi bit `USE_TYPO_METRICS` memang dihormati. | sama | D, U |
 | LH-05 | Font yang kotak win-nya lebih tinggi daripada kotak hhea+lineGap: Corbel, Book Antiqua | **Bertentangan.** Rumus DX memakai kotak win. DL mendapati Word Mac desktop memakai hhea, sehingga baris lebih pendek. Perilaku Windows tidak diketahui. | DX; DL FH1–FH16 | ? |
-| LH-06 | Font Asia Timur | Tinggi 1,3 × kotak hhea, tambahannya dibagi dua di atas dan di bawah. LibreOffice memakai 1,27 untuk font berkode halaman CJK. | DX; LO `itrform2.cxx` ±881 | D |
+| LH-06 | Font Asia Timur (yang punya halaman kode Jepang, Tionghoa, atau Korea) | Tinggi 1,3 × kotak hhea, tambahannya dibagi dua di atas dan di bawah. LibreOffice memakai 1,27. Tinggi font yang tidak ada di komputer diambil dari tabel di `fonts.rs`. | DX; LO `itrform2.cxx` ±881; PDF Word | U |
 | LH-07 | `lineRule=auto`, `line=276` | Pengali 276/240 = 1,15 dari tinggi tunggal. | P1 §17.3.1.33; puncak pengukuran di 1,00; 1,08; 1,15; 1,5; 2,0 | S, U |
 | LH-08 | Baris campuran Verdana 12 + Courier New 12 | Ascent tertinggi dan descent terdalam boleh berasal dari run berbeda: 15,67 pt tunggal; 17,86 pada 1,15; 30,25 pada 2,0. Tambahan pengali dihitung dari run tertinggi, bukan dari kotak gabungan. | DX; DL MH1 | D |
 | LH-09 | `lineRule=exact` | Tinggi tepat; garis dasar di 80% tinggi dari atas; huruf boleh terpotong. | DX; DL ST4a | D |
 | LH-10 | `lineRule=atLeast` lebih besar dari tinggi huruf | Kelebihan ruang diletakkan di atas teks. | DX | D |
 | LH-11 | Superskrip atau subskrip lewat `vertAlign` | Baris tidak bertambah tinggi. `w:position` berbeda: teks yang dinaikkan bisa menambah tinggi. | DX; DL RF1–RF8 | D |
-| LH-12 | `docGrid type="lines" linePitch=360` | Tinggi baris dibulatkan ke kelipatan 18 pt, kecuali `snapToGrid=0`. Bila `type` tidak ada, **kisi tidak berlaku** walau `linePitch` tertulis. | P1 §17.6.5 | S |
-| LH-13 | LH-12 di dalam sel tabel | Tidak berlaku, kecuali `adjustLineHeightInTable`. | P1 §17.6.5, §17.15.3.1 | S |
+| LH-12 | `docGrid type="lines" linePitch=360` | Tinggi baris dibulatkan ke kelipatan 18 pt, kecuali `snapToGrid=0`. Teks berada di tengah seluruh ruang barisnya, termasuk ruang dari pengali spasi. Bila `type` tidak ada, **kisi tidak berlaku** walau `linePitch` tertulis. | P1 §17.6.5; PDF Word | S, U |
+| LH-13 | LH-12 di dalam sel tabel | Tidak berlaku, kecuali `adjustLineHeightInTable` ada di `compat`; mode 15 pun mengikutinya. | P1 §17.6.5, §17.15.3.1; PDF Word | S, U |
 | LH-14 | `line` di bawah 240 pada baris pertama paragraf | Baris pertama ikut menyusut. | LO | D |
 | LH-15 | `suppressTopSpacing`, baris `atLeast` X pt di puncak halaman | X − 9,6 pt dihilangkan dari atas baris itu. | DL ST1–ST15 | D |
-| LH-16 | Baris berisi huruf, juga tab, spasi, atau tanda paragraf yang fontnya lebih besar | Hanya huruf (dan gambar) yang menentukan tinggi baris. Tab, spasi, dan tanda paragraf baru dihitung bila barisnya tidak berisi huruf. | PDF Word (`school_meal_assistance_faq`, `vaccines_history_chapter`, `advocacy_initiative_newsletter_2013`) | U |
+| LH-16 | Baris berisi huruf, juga tab, spasi, atau tanda paragraf yang fontnya lebih besar | Hanya huruf (dan gambar) yang menentukan tinggi baris. Tab, spasi, dan tanda paragraf baru dihitung bila barisnya tidak berisi huruf. Di baris terakhir paragraf yang tidak berisi huruf, tanda paragraflah yang menentukan, bukan tab atau spasinya. | PDF Word (`school_meal_assistance_faq`, `vaccines_history_chapter`, `advocacy_initiative_newsletter_2013`) | U |
 | LH-17 | `smallCaps` | Tinggi baris tetap setinggi ukuran huruf penuh, walau huruf kecilnya digambar lebih kecil. | PDF Word (`italian_project_proposal`) | U |
+| LH-18 | Nomor atau bulatan daftar yang fontnya lebih tinggi daripada teksnya | Menambah tinggi baris hanya di **atas** garis dasar. Bagian bawah barisnya tetap milik teks: bulatan `o` dari Courier New di samping Arial 10 pt tidak mengubah tinggi baris. | PDF Word (Courier New, Symbol, dan Calibri di samping Arial; Times dan Verdana) | U |
 
 Yang sering salah dibaca: 3.370 dari 4.176 dokumen dalam pul saya memuat elemen `docGrid`, tetapi hanya **183** yang `type`-nya benar-benar mengaktifkan kisi baris (**U**).
 
@@ -130,11 +133,12 @@ Yang sering salah dibaca: 3.370 dari 4.176 dokumen dalam pul saya memuat elemen 
 | SP-05 | SP-04 + `doNotUseHTMLParagraphAutoSpacing` | Nilai tetap: 5 pt sebelum, 10 pt sesudah. | P4 §14.7.3.15 | S |
 | SP-06 | Paragraf dengan `before` jatuh di puncak halaman karena halaman penuh | `before` dibuang. Paragraf pertama dokumen tetap memakainya. | DX; DL P0 | D |
 | SP-07 | Mode 15; `pageBreakBefore` atau `<w:br w:type="page"/>` di awal, `before=480` | `before` dibuang. | DX; DL | D |
-| SP-08 | Mode <15; `pageBreakBefore`, `before` 48 pt, paragraf sebelumnya `after` 24 pt | Tersisa 24 pt (48 bila `after` sebelumnya 0). | DX | D |
+| SP-08 | Mode <15; `pageBreakBefore`, `before` 48 pt, paragraf sebelumnya `after` 24 pt | Tersisa 24 pt (48 bila `after` sebelumnya 0). Sesudah `<w:br w:type="page"/>`, `before` dibuang seperti di mode 15. | DX; PDF Word (1ec984c384, 7b8a36fc9d, 813771d860) | D, U |
 | SP-09 | Paragraf pertama bagian baru `before=1440`; paragraf kosong penutup bagian lama `after=200` | 1240 tw di puncak halaman baru. | DL Q2c, U7a | D |
 | SP-10 | `<w:br w:type="page"/>` tepat di puncak halaman | Selalu maju, jadi bisa menghasilkan halaman kosong. `pageBreakBefore` di puncak halaman tidak menambah halaman. | DX | D |
 | SP-11 | Pemisah halaman di akhir paragraf tanpa teks sesudahnya | Tanda paragraf tetap di halaman lama, kecuali `splitPgBreakAndParaMark` menyala. Pemisah kolom berbeda (SC-11). | P4 §14.7.3.38 | S |
 | SP-12 | Dua paragraf berbingkai sama | Bingkai menyatu bila keempat garis dan indentasinya sama; `between` boleh berbeda, dan yang dipakai milik paragraf atas. Di sambungannya garis atas dan bawah tidak digambar; bila ada `between`, garis itu digambar di sana dan menempati tebalnya ditambah `space`-nya. Ruang bingkai bawah baris terakhir harus ikut muat di halaman. | P1 §17.3.1; DL TX5, B4a; PDF Word (`run-borders`, kelompok `cases`) | S, D, U |
+| SP-13 | Paragraf tepat di atas atau di bawah tabel | Paragraf ber-`contextualSpacing` tidak memakai `after`-nya bila paragraf pertama di tabel itu bergaya sama. `beforeAutospacing` di bawah tabel tetap 14 pt, tidak nol seperti di puncak sel. | PDF Word (3a5ed45f0d, 16ad37e660, 65c088a664; 6ef1820785) | U |
 
 ## A.4 Pemisahan baris, perataan, tab, pemenggalan, kerning
 
@@ -163,6 +167,7 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | TB-07 | `w:ptab` | Dihitung terhadap kotak margin, bukan tab paragraf. | DX | D |
 | TB-08 | Tab dengan `leader` | Tanda pengisi digambar dengan font, ukuran, dan warna run tab itu. Jaraknya sama dengan lebar tandanya pada kisi ¼ pt (dibulatkan ke atas mulai 0,46 langkah). Tempatnya kelipatan jarak itu, dihitung dari tepi kiri **halaman**, dan hanya tempat yang utuh di dalam ruang tab yang terisi; karena itu titik antarbaris sejajar, dan tidak menempel ke teks di kedua ujungnya. `heavy` tampak sama dengan `underscore`. | PDF Word `cases/tab-leader-fill`; DX | U, D |
 | TB-09 | `<w:tab w:val="bar"/>` | Bukan tempat berhenti, melainkan garis tegak di setiap baris paragraf itu. Tebalnya belum terukur: tidak ada PDF Word di korpus yang memuatnya. Write memakai 0,5 pt. | P1 §17.3.1.37 | S, ? |
+| TB-10 | Mode 15; teks rata kanan pada tab yang tepat di margin, lalu satu tab lagi | Tab itu tidak punya tempat, jadi turun ke baris berikut **bersama kata di depannya**. Deretan tab patah dengan cara yang sama: yang turun dua tab terakhir. | PDF Word (b1eac08c1e) | U |
 | HY-01 | `autoHyphenation` tidak ada | Tanpa pemenggalan. | P1 §17.15.1.10 | S |
 | HY-02 | `autoHyphenation` menyala, tanpa `hyphenationZone` | **Bertentangan.** Standar: zona 360 tw. Microsoft: bergantung bahasa sistem operasi. Uji mode 15: zona tidak dipakai sama sekali; Word memenggal bila potongan dua huruf muat, dan kata empat huruf dibiarkan utuh. | P1 §17.15.1.53; OI §2.1.405; DL HY1–HY13 | ? |
 | HY-03 | Run dengan `noProof` | Tidak dipenggal. | OI §2.1.84 | M |
@@ -193,6 +198,7 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | PG-13 | `vAlign=center` | `after` paragraf terakhir ikut dihitung dalam blok yang ditengahkan. | DX | D |
 | PG-14 | Baris terakhir halaman melebihi margin bawah sedikit sekali | Kelebihan 0,05 pt sudah memindahkannya. Pembulatan yang boleh diabaikan di bawah 0,02 pt. | PDF Word, 1.375 dokumen | U |
 | PG-15 | Rantai `keepNext` yang memuat paragraf panjang | Rantai boleh terbelah **di dalam** paragrafnya yang terakhir yang masih bisa dibelah: minimal dua baris tertinggal, dan minimal dua baris terakhirnya ikut pindah bersama paragraf berikutnya. `keepLines` mencegahnya. Baru bila tidak ada paragraf seperti itu, seluruh rantai pindah (PG-04). | PDF Word (`carbon_farming_initiative_rule`, halaman 17) | U |
+| PG-16 | Baris yang hanya memuat pemisah halaman jatuh tepat di bawah halaman yang penuh | Tidak perlu tempat, jadi tidak menimbulkan halaman kosong, bila di paragraf itu masih ada teks sesudahnya, atau di mode <15. Di mode 15 paragraf yang isinya hanya pemisah halaman tetap pindah, sehingga ada satu halaman kosong. | PDF Word (2b731c913c, 3bea84268c, fe30a2695f; 24b9811b05) | U |
 
 ## A.6 Catatan kaki dan catatan akhir
 
@@ -237,6 +243,8 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | SC-10 | Bagian `continuous`: paragraf teks terakhir `after=120`, paragraf kosong penutup, lalu paragraf pertama `before=240` | 18 pt: di sini `after` dan `before` dijumlahkan, dan yang mengurangi `before` hanya `after` milik paragraf penutup. Tiap kolom berakhir di bawah `after` paragraf terakhirnya; bagian baru mulai di bawah yang terendah, dan semua kolomnya mulai sejajar. `contextualSpacing` tetap berlaku antara dua paragraf bergaya sama. | DL S1–S7, W2a–b, W5; DX (`continuous-context`) | D |
 | SC-11 | Pemisah kolom di akhir paragraf tanpa teks sesudahnya | Tanda paragrafnya pindah ke kolom berikut dan menempati satu baris di sana (bandingkan SP-11). | DL W1a–b, C1–C2 | D |
 | SC-12 | `cols sep=1`, teks tidak sampai ke kolom terakhir | Garis hanya digambar di antara kolom yang berisi teks, setinggi kolom terpanjang. | perilaku Word yang umum diketahui, belum diukur | — |
+| SC-13 | Pemisah halaman, lalu langsung akhir bagian (di paragraf yang sama atau di paragraf kosong sesudahnya), dan bagian berikutnya mulai di halaman baru | Hanya satu halaman baru, bukan halaman kosong di antaranya. Bila bagian berikutnya `continuous`, halaman itu tetap dibuat dan bagian baru berlanjut di sana. Berlaku di mode 12, 14, dan 15. | PDF Word (15 dokumen) | U |
+| SC-14 | Paragraf kosong penutup bagian jatuh tepat di bawah halaman yang penuh, dan bagian berikutnya mulai di halaman baru | Tidak perlu tempat: tetap di halaman itu. | PDF Word (19eb128df9, 167 halaman) | U |
 | HD-01 | Bagian 2 tidak punya `headerReference` jenis tertentu | Mewarisi dari bagian sebelumnya untuk jenis yang sama. Pada bagian pertama: kosong. | P1 §17.10; OI §2.1.292–297 | S, M |
 | HD-02 | `titlePg` menyala, tanpa header `first` | Bagian pertama dokumen: kepala kosong. Bagian lain: memakai header `first` milik bagian sebelumnya (standar menulis kosong). | P1 §17.10.6; OI §2.1.297 | S, M |
 | HD-03 | `evenAndOddHeaders` tidak ada, header `even` tersedia | Header `even` tidak dipakai. | P1 §17.10.1 | S |
@@ -249,6 +257,7 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | HD-09 | `gutterAtTop` | Ruang jilid ditambahkan di atas teks, bukan di kiri. Jarak header dari tepi tidak berubah. Diabaikan bila `mirrorMargins` menyala. | DL SC3, ST3; P1 §17.15.1.49 | D, S |
 | HD-10 | `pgNumType chapStyle=1` | Nomor halaman didahului nomor bab dan `chapSep`: `2-1`. Babnya judul terakhir dengan gaya bawaan `heading` pada tingkat itu yang nomornya datang dari gayanya sendiri. Judul tanpa nomor, judul dengan `numPr` dari daftar lain, dan gaya turunan `Heading 1` tidak dihitung. Yang dipakai hanya nomornya, tanpa kata dan tanda di sekitarnya: `Chapter 1` menjadi `1`, `(a)` menjadi `a`. Bila nomornya tidak ada, hanya nomor halaman yang tampil. Teks di atas judul masih memakai bab sebelumnya, sedangkan header memakai bab yang mulai di halaman itu. Bab berlanjut ke bagian berikutnya. Belum terukur: header di halaman tempat dua bab mulai (Write memakai yang pertama). | DL C1–C15 (`word-page-number-formats`, `word-page-number-formats2`) | D |
 | HD-11 | `pgNumType fmt="cardinalText"` atau `"ordinalText"` | Huruf kecil semua: `four`, `fourth`. Di daftar bernomor huruf pertamanya kapital. | DL uji P | D |
+| HD-12 | Objek mengambang (`wrapSquare`, `wrapTight`, `wrapTopAndBottom`) di header atau footer | Mode 15: teks header itu sendiri juga mengalah. Di samping gambar selebar halaman, barisnya turun ke bawah gambar, dan isi halaman turun ke bawah baris itu ditambah `after`-nya. Mode <15: teks header tetap di tempatnya, tertimpa gambar. | PDF Word (enam dokumen mode 15; ba2cfffd73, e80d7d2b35, a5c5107d45, 1d5505e889 mode lama) | U |
 
 Garis tepi halaman diukur di Word oleh proyek docx4j (CR-101, 79 berkas uji); berkasnya dipakai lagi di uji kami.
 
@@ -287,12 +296,14 @@ Tabel perlu perhatian paling besar (lihat B.4). Algoritma lebar kolom Word tidak
 | TL-20 | Dua tabel berurutan bergaya sama tanpa paragraf di antaranya | Digabung menjadi satu, kecuali salah satunya mengambang (`tblpPr`). | OI §2.1.147 | M |
 | TL-21 | Dua sel bersebelahan berbeda garis tepi | (1) `nil`/`none` kalah. (2) Bobot = lebar (1/8 pt) × nomor jenis; titik dan putus-putus berbobot 1. (3) Bobot sama: urutan `single, thick, double, dotted, dashed, …`. (4) Jenis sama: warna lebih gelap menang. | OI §2.1.167 | M |
 | TL-22 | Sumber garis tepi sel | Sel → gaya tabel → `tblPrEx` → `tblBorders`. `tblPrEx` berlaku untuk satu baris saja, dan bisa mengganti garis tepi maupun padding selnya. | OI §2.1.167; PDF Word | M, U |
-| TL-23 | `tblCellSpacing=s` | Jarak antarsel 2s; tidak ada konflik garis tepi, semuanya digambar. | OI §2.1.167; DX | M, D |
+| TL-23 | `tblCellSpacing=s` di tabel atau di barisnya | Jarak antarsel 2s, begitu pula antara sel tepi dan bingkai tabel. Setiap sel punya keempat garisnya sendiri dan bingkai digambar di sekeliling tabel; tidak ada konflik garis tepi. Tinggi satu baris = isi + padding + dua garis sel + 2s. Garis samping bingkai berpusat di tepi kisi; garis atas dan bawahnya mengambil tempat. | OI §2.1.167; DX; PDF Word (7, 15, dan 50 twip) | M, U |
 | TL-24 | Tabel bersarang yang melewati halaman | Terbelah antarbaris tabel dalam, lalu antarbaris teksnya. Baris yang terikat sel gabungan vertikal pindah bersama. | DL U4c–d, N1–N8 | D |
 | TL-25 | `trHeight` `atLeast` pada baris yang terbelah | Tinggi minimal itu berlaku untuk **tiap potongan**, ditambah padding atas dan bawah sel. Bila potongan setinggi itu tidak muat di sisa halaman, seluruh baris pindah. | PDF Word | U |
 | TL-26 | `noWrap` pada sel yang punya lebar dalam twip | Teks tetap dilipat pada lebar itu; `noWrap` hanya berpengaruh pada lebar otomatis. | PDF Word | U |
 | TL-27 | Garis tepi tabel `double` | Menempati tiga kali `sz`-nya: garis, celah, garis. | PDF Word | U |
 | TL-28 | Sel gabungan vertikal yang melewati halaman | Isinya berlanjut di halaman berikut di samping baris-baris sisanya, dan ikut menentukan tinggi baris terakhirnya. | PDF Word | U |
+| TL-29 | `hideMark` pada sel | Paragraf kosong di akhir sel tidak mengambil tempat sama sekali, juga jaraknya. | PDF Word | U |
+| TL-30 | Garis tepi majemuk | `thinThickSmallGap` dan `thickThinSmallGap`: garis tebal setebal `sz`, celah dan garis tipisnya selalu ¾ pt. `…MediumGap`: garis tebal `sz`, celah dan garis tipis masing-masing setengahnya. Urutannya terbalik dari namanya: `thinThick…` berarti yang tebal di atas atau di kiri. `…LargeGap` memakai angka LibreOffice (1½ pt, celah `sz`, ¾ pt), belum diukur. | PDF Word (046eaac0a6, b2aba6af49) | U, ? |
 
 **Tidak diketahui:** pembulatan persis tiap langkah autofit; kata panjang di sel gabungan pada tabel yang menyempit; pembagian ruang bila margin sel saja sudah lebih lebar dari ruangnya. Rumus kecerahan warna TL-21 di sumber berupa gambar yang hilang dari salinan teks saya.
 
@@ -321,6 +332,7 @@ Tabel perlu perhatian paling besar (lihat B.4). Algoritma lebar kolom Word tidak
 | FL-19 | Garis tepi kotak teks | Teks bergeser ke dalam sejauh setengah tebal garis di setiap sisi, juga bila garisnya `noFill`. | PDF Word | U |
 | FL-20 | `wrap="none"`, atau `mso-wrap-style:none` | Baris hanya berakhir di akhir paragraf atau di jeda baris. Bersama `spAutoFit`, lebar kotak menjadi selebar baris terpanjang ditambah inset, dan lebar itulah yang dipakai untuk menengahkan kotaknya. | PDF Word (`vaccines_history_chapter`, `chinese_costume_design_course`) | U |
 | FL-21 | Objek yang mendorong paragraf jangkarnya sendiri keluar halaman | Objek pindah ke halaman berikut bersama paragrafnya, dan teks di atasnya tetap di tempat semula, tidak terdorong. Yang didorong keluar kolom pindah ke kolom berikutnya. | PDF Word | U |
+| FL-22 | Garis mendatar (`v:rect` dengan `o:hr`) | Lebarnya lebar kolom, atau bagiannya menurut `o:hrpct`. Barisnya setinggi baris teks biasa, atau setinggi garisnya bila lebih tebal. Di mode < 15 Word menaruh garis di dasar baris; Write menaruhnya di garis dasar huruf (beda sekitar 2,6 pt). | PDF Word (7 dokumen) | U |
 
 Frekuensi dalam pul 4.176 dokumen (**U**): `wrapNone` 296 dokumen, `wrapSquare` 172, `wrapTopAndBottom` 34, `wrapTight` 28, `wrapThrough` 21, tabel mengambang 205, `framePr` 79. Kerjakan `wrapNone` dan `wrapSquare` lebih dulu.
 
@@ -361,6 +373,7 @@ Diukur dari PDF buatan Word dalam korpus.
 | NU-16 | `numId=0` langsung di paragraf | Penomoran dari gaya dimatikan. | P1 §17.9.18 | S |
 | NU-17 | Format nomor lain (`numFmt`), termasuk kata, huruf Asia, dan nilai besar | Hitungannya mulai lagi dari awal setelah 32767. Huruf (`lowerLetter` dan sejenisnya) diulang paling banyak 30 kali, lalu mulai lagi dari satu huruf. Nilai cetakan Word disimpan sebagai uji di `crates/write-doc/tests/number-formats.tsv`. | DL uji L (`word-page-number-formats`) | D |
 | NU-18 | Paragraf kosong yang hanya menutup bagian (`sectPr`), dengan gaya bernomor | Tidak mendapat nomor dan tidak ikut dihitung. | tiga dokumen korpus, dari daftar isi yang disimpan Word (`cargo run --release -p write-doc --example headings`) | U |
+| NU-19 | `lvlJc="right"` (bawaan daftar i. ii. iii.) atau `"center"` | Nomornya **berakhir**, atau bertitik tengah, di tempat ia biasanya mulai (`left` − `hanging`). Teks sesudahnya mulai di tab berikutnya dari sana, jadi tetap di indentasi walau nomornya lebih lebar daripada `hanging`. | PDF Word (14 dokumen) | U |
 
 ## A.11 Field, daftar isi, sitasi
 
@@ -378,6 +391,8 @@ Diukur dari PDF buatan Word dalam korpus.
 | FD-10 | `PAGEREF x \p` | "above" atau "below" bila sehalaman, selain itu "on page N". | DL FD2, PF1–PF3 | D |
 | FD-11 | `REF x \r`, `\n`, `\w` | Nomor paragraf dalam konteks relatif, tanpa konteks, dan penuh. | P1 §17.16.5.51; OI §2.1.488 | S, M |
 | FD-12 | Paragraf biasa yang **dimulai** dengan gaya karakter milik sebuah judul (`Heading 2 Char`) | Bagian itu saja yang masuk daftar isi, pada tingkat judulnya, tanpa nomor. Bagian yang sama di tengah kalimat tidak ikut. | dua dokumen simpanan Word di korpus | U |
+| FD-13 | `TOC \f \u` tanpa `\o` | Hanya entri dari field `TC`. Paragraf yang punya tingkat garis besar (`\u`) tidak ikut, walaupun switch-nya ada. | satu dokumen simpanan Word di kumpulan setelan | U |
+| FD-14 | `STYLEREF` ke teks yang berakhir dengan spasi | Spasi di ujungnya dibuang. | satu dokumen simpanan Word di kumpulan setelan | U |
 | CT-01 | Sumber sitasi | Part `customXml/itemN.xml` dengan namespace `…/officeDocument/2006/bibliography`, akar `b:Sources` (atribut `SelectedStyle`, `StyleName`), tiap `b:Source` punya `b:Tag`. | P1 §22.6 | S |
 | CT-02 | `CITATION Tag \p 12 \n \y \t \f "lihat " \s ", dst." \m Tag2` | `\p` halaman, `\v` jilid, `\f` awalan, `\s` akhiran, `\n` tanpa nama, `\y` tanpa tahun, `\t` tanpa judul, `\m` sumber tambahan. Biasanya dibungkus SDT `w:citation`. | P1 §17.16.5.8; OI §2.1.458 | S, M |
 | CT-03 | `BIBLIOGRAPHY` | Hasilnya disimpan sebagai paragraf biasa di dalam field. Pertahankan hasil lama bila gaya sitasinya tidak dikenal. | P1 §17.16.5.7; OI §2.1.457 | S, M |
@@ -429,6 +444,8 @@ Sebaran pada 6.108 berkas ber-`Microsoft Office Word` (**U**): 15 = 3.208; 14 = 
 |---|---|---|---|
 | Penyusutan spasi pada perataan kiri-kanan | Tidak | Sampai 75% | JU-01, JU-02 |
 | `before` pada `pageBreakBefore` | Dipertahankan sebagian | Dibuang | SP-07, SP-08 |
+| Paragraf yang hanya berisi pemisah halaman, di bawah halaman yang penuh | Tetap di sana | Pindah, jadi ada halaman kosong | PG-16 |
+| Teks header di samping gambar header | Tertimpa | Mengalah | HD-12 |
 | Titik nol `tblInd` tabel utama | Teks sel | Garis tepi | TL-09 |
 | Lebar tabel persen | Kolom + margin sel | Kolom | TL-10 |
 | Pembelahan baris tabel | 1 baris cukup | 2 baris tiap sisi | TL-15 |
@@ -726,6 +743,7 @@ Lebar glyph saya ukur dari font yang tertanam di PDF buatan Word, lalu saya band
 | Tahoma | Tulkas CF | OFL-1.1 | 90/90 | Semetrik |
 | Arial Narrow | Arimo Narrow CF | OFL-1.1 | 162/162 | Semetrik |
 | Comic Sans MS | Comic Relief CF | OFL-1.1 | 94/94 | Semetrik |
+| Arial Black | Arimo Black CF | OFL-1.1 | belum dicek | Menurut pembuatnya |
 | Aptos | Akasia ([codeberg.org/bloudraad/akasia](https://codeberg.org/bloudraad/akasia)) | OFL-1.1 (klaim) | Situsnya diblokir | Belum diperiksa |
 
 Font "CF" berasal dari [Compatifont](https://github.com/compatifont/compatifont) @770afe0ccbc4 (kode MIT, font OFL-1.1). Proyek ini **sangat muda** (berkasnya bertanggal akhir November 2026), jadi kunci versinya dan ulangi pengukuran sebelum memakainya. Intos asli ada di [muglug/intos](https://github.com/muglug/intos).
@@ -738,7 +756,7 @@ Yang harus dicocokkan bukan hanya lebar glyph:
 
 Dampak font semetrik pada LibreOffice: jumlah halaman naik sedikit (80,3% → 82,2%; 7 dokumen membaik, 2 memburuk), baris identik naik lebih jelas (83,8% → 88,9%).
 
-Saran untuk aplikasi: sertakan Carlito, Caladea CF, Liberation, dan Intos; tampilkan peringatan bila dokumen memakai font tanpa pengganti semetrik; **jangan pernah mengganti nama font di dalam berkas**.
+Yang disertakan Write: Carlito, Caladea CF, Liberation, Intos, dan sejak 0.2.0 juga Gelasio, Sindar, Varda, Tulkas, Arimo Narrow, Arimo Black, dan Comic Relief CF. Saran lain: tampilkan peringatan bila dokumen memakai font tanpa pengganti semetrik; **jangan pernah mengganti nama font di dalam berkas**.
 
 ## B.7 Yang tidak bisa diketahui tanpa Word asli
 

@@ -275,7 +275,7 @@ impl<'a> Refs<'a> {
             // What it is about can be there without any text. It keeps what it said before then.
             let text = self.said(&to).filter(|t| !t.is_empty())?;
             out.push(match code.name.as_str() {
-                "STYLEREF" => text.replace('\u{a0}', " "),
+                "STYLEREF" => text.trim_end().replace('\u{a0}', " "),
                 _ => text,
             });
         }
@@ -294,7 +294,8 @@ impl<'a> Refs<'a> {
                 Some(Way::Own) => self.lists.number(n, n, Way::Own, code.has('s') || code.has('t'), ""),
                 Some(_) => self.lists.number(n, n, Way::Whole, code.has('t'), code.after('d').unwrap_or_default()),
                 None => {
-                    self.said(&(Pos { para: p.id, at: 0 }..Pos { para: p.id, at: p.len() }))?.replace('\u{a0}', " ")
+                    let whole = Pos { para: p.id, at: 0 }..Pos { para: p.id, at: p.len() };
+                    self.said(&whole)?.trim_end().replace('\u{a0}', " ")
                 }
             };
             (!text.trim().is_empty()).then(|| (p.id, code.cased(text)))
@@ -379,10 +380,14 @@ impl<'a> Refs<'a> {
             let place = |at: usize| seen.partition_point(|s| s.0 < at);
             seen[place(range.start)..place(range.end).max(place(range.start))].iter().map(|(at, c)| (*c, *at))
         };
-        let mut at = from.at;
+        let (mut at, mut code_to) = (from.at, 0);
         let first = self.fields.partition_point(|f| self.place(f.range.start) < self.place(from));
         for (n, f) in self.fields.iter().enumerate().skip(first).take_while(|(_, f)| f.range.start.para == p.id) {
             let inside = f.range.end.para == p.id && f.range.start.at >= at && f.range.end.at <= to.at;
+            // One in the code of another is told to Word only.
+            if f.range.start.at < code_to {
+                continue;
+            }
             if inside
                 && !f.locked
                 && let Some(text) = self.text(n)
@@ -394,6 +399,8 @@ impl<'a> Refs<'a> {
                 if out.len() > LONGEST {
                     return None;
                 }
+            } else if f.result.start.para == p.id {
+                code_to = f.result.start.at;
             }
         }
         out.extend(as_it_is(at..to.at));

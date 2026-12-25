@@ -1,11 +1,11 @@
 //! Headers and footers: what is in them stands one below the other, except frames and floating tables (HD-08).
-use super::{Flow, Frame, Hole, Section, frame_of, place, placed_rows, table_anchor, with_gap};
+use super::{Flow, Frame, Hole, Section, frame_of, place, placed_rows, room, table_anchor, with_gap};
 use crate::{
     engine::Setting,
     object::{Anchor, From, Place, Rect, Wrap},
     page::{Area, Placed},
     shape::PageValues,
-    stack::{Part, Stack},
+    stack::{ParaPart, Part, Stack},
     table::TableBox,
 };
 use std::sync::Arc;
@@ -63,12 +63,13 @@ impl Flow<'_> {
         self.margin(part, sec, values, |height| sec.size.1 - sec.footer - height)
     }
 
-    fn margin(&mut self, part: &str, sec: &Section, values: &PageValues, y: impl FnOnce(f32) -> f32) -> Option<Margin> {
+    fn margin(&mut self, part: &str, sec: &Section, values: &PageValues, y: impl Fn(f32) -> f32) -> Option<Margin> {
         let snap = self.scene.snap.clone();
         let story = snap.story(part)?;
         let at = Setting {
             part,
             cell: None,
+            hides_mark: false,
             own_mark: None,
             values,
             ink: None,
@@ -109,12 +110,59 @@ impl Flow<'_> {
             };
             apart.push((from, size, id, anchor, what));
         }
+        if at.modern {
+            let top = y(stack.height);
+            self.go_around(&mut stack, top, sec, &at);
+        }
         let y = y(stack.height);
         let apart = apart.into_iter().map(|(from, size, id, anchor, what)| {
             let rect = place(&anchor, size, y + from, (body.x, body.w), sec);
             Apart { id, rect, anchor, what }
         });
         Some(Margin { y, apart: apart.collect(), stack })
+    }
+
+    /// HD-12: sets the text of a header or footer that begins at `top` around what floats in it. Before Word 2013 it
+    /// goes on behind that.
+    fn go_around(&mut self, stack: &mut Stack, top: f32, sec: &Section, at: &Setting) {
+        let body = sec.body();
+        let rules = self.e.rules(body.w, at);
+        let mut holes: Vec<Hole> = Vec::new();
+        // How much further down everything is that comes after such text.
+        let mut down = 0.0;
+        for part in &mut stack.parts {
+            let p = match part {
+                Part::Row { y, .. } => {
+                    *y += down;
+                    continue;
+                }
+                Part::Para(p) => p,
+            };
+            p.y += down;
+            holes.extend(self.holes_of(p, (body.x, top), sec, at.values));
+            let y = top + p.y;
+            if !holes.iter().any(|h| h.rect.bottom() > y && h.rect.y < y + p.para.height) {
+                continue;
+            }
+            let around = p.para.around(rules, 0, &mut |from, h| room(&holes, (body.x, body.w), y, from, h));
+            down += around.height - p.para.height;
+            p.para = Arc::new(around);
+        }
+        stack.height += down;
+    }
+
+    /// What text has to go around because it hangs from the paragraph.
+    fn holes_of(&mut self, p: &ParaPart, corner: (f32, f32), sec: &Section, values: &PageValues) -> Vec<Hole> {
+        let mut holes = Vec::new();
+        for (n, (at, d)) in p.para.shaped.anchors.iter().enumerate() {
+            if let Place::Anchor(a) = &d.place
+                && a.wrap != Wrap::None
+            {
+                let rect = self.hung(p, (*at, d, a), corner, sec, values);
+                holes.push(Hole { rect: with_gap(rect, &a.gap), wrap: a.wrap, owner: (p.para.para.id, n) });
+            }
+        }
+        holes
     }
 
     /// Takes frames and floating tables out of the blocks of a header, with the number of blocks that stay before
@@ -154,14 +202,8 @@ impl Flow<'_> {
     /// What text has to go around in a header or footer, which is where it is drawn.
     fn margin_holes(&mut self, m: &Margin, sec: &Section, values: &PageValues, holes: &mut Vec<Hole>) {
         for part in &m.stack.parts {
-            let Part::Para(p) = part else { continue };
-            for (n, (at, d)) in p.para.shaped.anchors.iter().enumerate() {
-                let Place::Anchor(a) = &d.place else { continue };
-                if a.wrap == Wrap::None {
-                    continue;
-                }
-                let rect = self.hung(p, (*at, d, a), (sec.body().x, m.y), sec, values);
-                holes.push(Hole { rect: with_gap(rect, &a.gap), wrap: a.wrap, owner: (p.para.para.id, n) });
+            if let Part::Para(p) = part {
+                holes.extend(self.holes_of(p, (sec.body().x, m.y), sec, values));
             }
         }
         for a in &m.apart {

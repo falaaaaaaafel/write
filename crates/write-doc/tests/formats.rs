@@ -88,6 +88,21 @@ fn st01_the_nearest_layer_wins() {
     assert_eq!(layers("", "", ""), 10.0);
 }
 
+/// Measured in Word: 23 documents, most of them made by PHPWord.
+#[test]
+fn st24_without_paragraph_defaults_word_has_its_own() {
+    let spacing = |defaults: &str| {
+        let normal = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"P\"><w:name w:val=\"P\"/></w:style>";
+        let p = para(&open(&format!("{defaults}{normal}"), "", "<w:p/>"), 0);
+        (p.after, p.line)
+    };
+    let own = (8.0, LineHeight::Multiple(278.0 / 240.0));
+    assert_eq!(spacing("<w:docDefaults><w:rPrDefault/></w:docDefaults>"), own);
+    assert_eq!(spacing(""), own);
+    // Defaults that say nothing are defaults too.
+    assert_eq!(spacing("<w:docDefaults><w:pPrDefault/></w:docDefaults>"), (0.0, LineHeight::Multiple(1.0)));
+}
+
 #[test]
 fn st05_st06_toggles_flip_between_styles_but_not_when_direct() {
     let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"P\"><w:name w:val=\"P\"/><w:rPr><w:b/></w:rPr></w:style>\

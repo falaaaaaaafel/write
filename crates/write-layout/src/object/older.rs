@@ -164,7 +164,7 @@ impl Ctx<'_> {
             None => (style.points("width").unwrap_or(0.0), style.points("height").unwrap_or(0.0)),
         };
         let art = self.older(shape, e, size)?;
-        let rule = on(shape.attr("o:hr")).then(|| {
+        let across = on(shape.attr("o:hr")).then(|| {
             let of = shape.attr("o:hrpct").and_then(number).map(|p| p / 1000.0);
             let at = match shape.attr("o:hralign") {
                 Some("center") => How::Center,
@@ -173,7 +173,6 @@ impl Ctx<'_> {
             };
             (of.or((size.0 == 0.0).then_some(1.0)).filter(|p| *p > 0.0).map(|p| p.min(1.0)), at)
         });
-        let across = rule.and_then(|(of, at)| Some((of?, at)));
         let place = if style.get("position") == Some("absolute") {
             Place::Anchor(anchor(e, shape, &style))
         } else {

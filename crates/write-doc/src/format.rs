@@ -43,6 +43,19 @@ pub enum LineStyle {
     Dashed,
     DotDash,
     Wave,
+    Triple,
+    /// A thick line and a thin one, seen from the top or from the left.
+    ThickThin(Gap),
+    /// The same the other way round.
+    ThinThick(Gap),
+}
+
+/// How far two lines that belong together are apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gap {
+    Small,
+    Medium,
+    Large,
 }
 
 /// A border on one side of a paragraph, cell or table. Sizes are in points.
@@ -57,9 +70,33 @@ pub struct Border {
 }
 
 impl Border {
-    /// How thick it is altogether: a double line is two lines with as much between them.
+    /// The lines that it is made of, from the top or from the left: where each begins and how thick it is, in parts of
+    /// the width (TL-27, TL-30).
+    pub fn bars(&self) -> Vec<(f32, f32)> {
+        // A thick line, the gap and a thin line. Some of them are as wide whatever the file says.
+        let fixed = |points: f32| points / self.width;
+        let three = |gap| match gap {
+            Gap::Small => (1.0, fixed(0.75), fixed(0.75)),
+            Gap::Medium => (1.0, 0.5, 0.5),
+            Gap::Large => (fixed(1.5), 1.0, fixed(0.75)),
+        };
+        match self.style {
+            LineStyle::Double => vec![(0.0, 1.0), (2.0, 1.0)],
+            LineStyle::Triple => vec![(0.0, 1.0), (2.0, 1.0), (4.0, 1.0)],
+            LineStyle::ThickThin(gap) => {
+                let (thick, gap, thin) = three(gap);
+                vec![(0.0, thick), (thick + gap, thin)]
+            }
+            LineStyle::ThinThick(gap) => {
+                let (thick, gap, thin) = three(gap);
+                vec![(0.0, thin), (thin + gap, thick)]
+            }
+            _ => vec![(0.0, 1.0)],
+        }
+    }
+    /// How thick it is altogether.
     pub fn thickness(&self) -> f32 {
-        self.width * if self.style == LineStyle::Double { 3.0 } else { 1.0 }
+        self.width * self.bars().last().map_or(1.0, |(from, thick)| from + thick)
     }
 }
 
@@ -285,6 +322,8 @@ pub struct RowFormat {
     pub header: bool,
     pub grid_before: usize,
     pub grid_after: usize,
+    /// The space around its cells, when that is not the one of the whole table.
+    pub cell_spacing: Option<f32>,
     pub deleted: bool,
 }
 
@@ -332,6 +371,8 @@ pub struct CellFormat {
     pub margins: Edges<f32>,
     pub valign: VAlign,
     pub no_wrap: bool,
+    /// Whether the last paragraph makes the cell higher only when there is something in it.
+    pub hides_mark: bool,
     pub vertical_text: bool,
     /// What the table style adds to the text in this cell.
     pub text: Arc<CellText>,
@@ -403,6 +444,8 @@ pub struct Formats {
     /// Whether lines around a page that are measured from the text go around its header and its footer.
     pub framed_margins: (bool, bool),
     pub auto_hyphenate: bool,
+    /// Whether text in tables stands on the lines of the grid too.
+    pub grid_in_tables: bool,
 }
 
 /// The definitions that are not what they were, by the names that text refers to them with.
@@ -554,6 +597,14 @@ pub(crate) fn over(base: &Props, more: &Props) -> Props {
     m.into_iter().map(|(k, e)| (k, e.to_string())).collect()
 }
 
+/// What `tblCellSpacing` says in points.
+fn spacing(e: Option<&El>) -> f32 {
+    match width(e) {
+        Width::Points(p) => p.max(0.0),
+        _ => 0.0,
+    }
+}
+
 fn read(e: Option<&El>) -> Map {
     let mut m = Map::new();
     for k in e.into_iter().flat_map(El::els) {
@@ -625,8 +676,12 @@ impl Formats {
                 .map(Arc::from)
         };
         let doc = sheet.iter().find(|e| e.name == "w:docDefaults");
+        // ST-24: Word has its own when the styles have none, not even empty ones.
+        let own = "<w:pPr><w:spacing w:after=\"160\" w:line=\"278\" w:lineRule=\"auto\"/></w:pPr>";
+        let is_silent = !sheet.is_empty() && doc.is_none_or(|d| d.get("w:pPrDefault").is_none());
+        let own = is_silent.then(|| crate::xml::parse_fragment(own).ok()).flatten();
         let defaults = Style {
-            ppr: read(doc.and_then(|d| d.path(&["w:pPrDefault", "w:pPr"]))),
+            ppr: read(own.as_ref().or_else(|| doc?.path(&["w:pPrDefault", "w:pPr"]))),
             rpr: read(doc.and_then(|d| d.path(&["w:rPrDefault", "w:rPr"]))),
             ..Style::default()
         };
@@ -658,6 +713,7 @@ impl Formats {
             gutter_at_top: snap.gutter_at_top(),
             framed_margins: (!setting("bordersDoNotSurroundHeader"), !setting("bordersDoNotSurroundFooter")),
             auto_hyphenate: setting("autoHyphenation"),
+            grid_in_tables: on(compat.as_ref().and_then(|c| c.get("w:adjustLineHeightInTable"))).unwrap_or(false),
         }
     }
 
@@ -743,15 +799,17 @@ impl Formats {
     fn border(&self, e: &El) -> Option<Border> {
         let style = match e.val()? {
             "nil" | "none" => return None,
-            "double"
-            | "triple"
-            | "thinThickSmallGap"
-            | "thickThinSmallGap"
-            | "thinThickMediumGap"
-            | "thickThinMediumGap"
-            | "thinThickLargeGap"
-            | "thickThinLargeGap"
-            | "thinThickThinSmallGap" => LineStyle::Double,
+            "double" => LineStyle::Double,
+            "triple" | "thinThickThinSmallGap" | "thinThickThinMediumGap" | "thinThickThinLargeGap" => {
+                LineStyle::Triple
+            }
+            // The names go from the bottom to the top.
+            "thinThickSmallGap" => LineStyle::ThickThin(Gap::Small),
+            "thinThickMediumGap" => LineStyle::ThickThin(Gap::Medium),
+            "thinThickLargeGap" => LineStyle::ThickThin(Gap::Large),
+            "thickThinSmallGap" => LineStyle::ThinThick(Gap::Small),
+            "thickThinMediumGap" => LineStyle::ThinThick(Gap::Medium),
+            "thickThinLargeGap" => LineStyle::ThinThick(Gap::Large),
             "dotted" => LineStyle::Dotted,
             "dashed" | "dashSmallGap" => LineStyle::Dashed,
             "dotDash" | "dotDotDash" | "dashDotStroked" => LineStyle::DotDash,
@@ -1107,10 +1165,7 @@ impl Formats {
             inside_h: inside("w:insideH"),
             inside_v: inside("w:insideV"),
             margins: margins(m.get("tblCellMar"), Edges { top: 0.0, left: beside, bottom: 0.0, right: beside }),
-            cell_spacing: match width(m.get("tblCellSpacing")) {
-                Width::Points(p) => p,
-                _ => 0.0,
-            },
+            cell_spacing: spacing(m.get("tblCellSpacing")),
             float,
             bidi: on(m.get("bidiVisual")).unwrap_or(false),
             grid: grid
@@ -1148,6 +1203,7 @@ impl Formats {
             header: on(m.get("tblHeader")).unwrap_or(false),
             grid_before: count("gridBefore"),
             grid_after: count("gridAfter"),
+            cell_spacing: m.get("tblCellSpacing").map(|s| spacing(Some(s))),
             deleted: m.contains_key("del"),
         }
     }
@@ -1217,6 +1273,7 @@ impl Formats {
                 _ => VAlign::Top,
             },
             no_wrap: on(m.get("noWrap")).unwrap_or(false),
+            hides_mark: on(m.get("hideMark")).unwrap_or(false),
             vertical_text: m
                 .get("textDirection")
                 .and_then(El::val)

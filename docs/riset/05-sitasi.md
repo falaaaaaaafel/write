@@ -64,8 +64,8 @@ Gaya dan bahasa CSL berlisensi CC BY-SA 3.0. Syaratnya: menyebut proyek CSL deng
 
 - Sitasi dan daftar pustaka adalah field Zotero, jadi dokumennya bisa diteruskan di Word dengan plugin Zotero.
   Sumber yang tidak berasal dari pustaka Zotero mendapat alamat sendiri (`urn:uuid:…`). Zotero lalu memakai data
-  yang tertanam di sitasinya. Kode sitasinya diuji terhadap bentuk yang tersimpan di dokumen nyata, belum terhadap
-  Zotero yang berjalan.
+  yang tertanam di sitasinya. Zotero 9.0.6 mengenali sitasi seperti itu, dan menulis sitasi serta daftar pustakanya
+  dengan teks yang sama. **[DIUKUR]**
 - Sumber yang belum disitasi disimpan di bagian XML milik dokumen, tidak di teksnya. Zotero dan Word mengabaikannya.
 - Sitasi dihitung ulang bila kodenya, gayanya, atau sitasi lain yang memengaruhinya berubah. Teks yang diubah tangan
   (`dontUpdate`) dan sitasi dengan gaya yang tidak dikenal Write tidak ditulis ulang.
@@ -93,7 +93,14 @@ Zotero menyediakan antarmuka HTTP untuk program pengolah kata di `http://127.0.0
   semula. Percakapannya diteruskan di belakang layar sampai selesai, karena Zotero menolak permintaan berikutnya
   selama satu percakapan masih terbuka.
 - Dokumen yang sitasinya disimpan sebagai bookmark tidak bisa dipakai lewat antarmuka ini, dan Write mengatakannya.
-- Percakapannya diuji dengan tiruan Zotero yang meniru urutan permintaan di kode sumbernya, bukan dengan Zotero asli.
+- Field baru harus menjawab dengan teks yang tidak kosong. Zotero melepas daftar pustaka yang teksnya kosong, juga
+  yang baru saja ia minta. **[DIUKUR]**
+- Zotero memberi nomor pada sesinya, dan nomor itu ada di pengaturan dokumen maupun di kode sitasi yang sumbernya
+  tidak ada di pustakanya. Nomor yang baru disimpan bersama kode yang baru. Kalau tidak, setiap "Refresh" mengubah semua
+  kode itu lagi. Bila hanya nomornya yang berbeda, dokumennya tidak disentuh. **[DIUKUR]**
+- Uji otomatisnya memakai tiruan yang mengikuti urutan permintaan di kode sumbernya. Zotero 9.0.6 yang sebenarnya
+  dicoba dengan tangan di tahap 9: sitasi baru, menyunting, membatalkan, daftar pustaka, pindah ke gaya catatan kaki,
+  menyegarkan dokumen 395 halaman dengan 190 sitasi buatan Word, dan menyegarkan sitasi buatan Write sendiri.
 
 ## Internet
 

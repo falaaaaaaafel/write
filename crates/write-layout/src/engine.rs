@@ -72,6 +72,8 @@ const ASIDE_AT: u32 = u32::MAX - 2;
 pub struct Setting<'a> {
     pub part: &'a str,
     pub cell: Option<&'a Arc<CellText>>,
+    /// Whether it is in a cell that does without the height of an empty last paragraph.
+    pub hides_mark: bool,
     pub own_mark: Option<&'a str>,
     pub values: &'a PageValues,
     pub ink: Option<Rgb>,
@@ -380,8 +382,8 @@ impl Engine {
 
     pub(crate) fn rules(&self, width: f32, at: &Setting) -> Rules {
         let f = &self.scene.as_ref().expect("a layout is running").formats;
-        // LH-13: the grid is for text outside tables.
-        let grid = if at.cell.is_some() { None } else { at.grid };
+        // LH-13: the grid is for text outside tables, unless the file says otherwise.
+        let grid = if at.cell.is_some() && !f.grid_in_tables { None } else { at.grid };
         Rules { width, mode: f.mode, default_tab: f.default_tab, grid }
     }
 

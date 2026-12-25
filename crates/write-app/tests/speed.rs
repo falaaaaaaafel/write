@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 use write_app::{act, assets, window::open_window};
-use write_doc::{Document, Paper, package::Package};
+use write_doc::{Contents, Document, NoteKind, Paper, Pos, Selection, package::Package};
 
 fn open(file: PathBuf, state: &str, cx: &mut TestAppContext) -> (VisualTestContext, usize) {
     cx.executor().allow_parking();
@@ -22,7 +22,12 @@ fn open(file: PathBuf, state: &str, cx: &mut TestAppContext) -> (VisualTestConte
     let shell = cx.foreground_executor().block_test(window).unwrap();
     let cx = VisualTestContext::from_window(shell.into(), cx);
     cx.run_until_parked();
-    let pages = shell.read_with(&cx, |s, cx| s.desk().unwrap().read(cx).pages()).unwrap();
+    let pages = shell.read_with(&cx, |s, cx| {
+        let desk = s.desk().unwrap().read(cx);
+        assert!(desk.session().borrow().is_proofread(), "the spelling is not looked at");
+        desk.pages()
+    });
+    let pages = pages.unwrap();
     (cx, pages)
 }
 
@@ -64,6 +69,22 @@ fn report() -> Vec<u8> {
             .unwrap();
     }
     file(&body)
+}
+
+/// The same with a table of contents, and a note in every eighth paragraph.
+fn thesis() -> Vec<u8> {
+    let mut d = Document::open(&report()).unwrap();
+    let paras: Vec<_> = d.snapshot().body().paras().iter().map(|p| (p.id, p.len())).collect();
+    let first = Pos { para: paras[0].0, at: 0 };
+    let wrote = d.edit(None, |e| {
+        for (para, at) in paras.into_iter().filter(|p| p.1 > 200).step_by(8) {
+            let inside = e.insert_note(Pos { para, at }, NoteKind::Foot, None)?;
+            e.insert_text(inside, "What the coast was like before, and who said so first.", None)?;
+        }
+        e.insert_contents(first, &Contents::headings(3), true, &mut Vec::new()).map(|p| Some(Selection::caret(p)))
+    });
+    wrote.unwrap();
+    d.save().unwrap()
 }
 
 fn file(body: &str) -> Vec<u8> {
@@ -115,6 +136,12 @@ fn keys_are_quick(what: &str, bytes: Vec<u8>, least: usize, cx: &mut TestAppCont
 #[gpui::test]
 fn a_key_in_two_hundred_pages_takes_less_than_fifty_milliseconds(cx: &mut TestAppContext) {
     keys_are_quick("report", report(), 200, cx);
+}
+
+/// The same of `docs/gelombang-2.md`, with all that keeps itself up to date.
+#[gpui::test]
+fn a_key_in_a_thesis_is_quick_too(cx: &mut TestAppContext) {
+    keys_are_quick("thesis", thesis(), 200, cx);
 }
 
 #[gpui::test]

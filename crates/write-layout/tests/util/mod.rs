@@ -19,7 +19,7 @@ pub fn open(body: &str) -> Document {
 pub fn open_with(parts: &[(&str, &str, String)], body: &str) -> Document {
     let mut p = Package::read(&Document::new(Paper::A4).save().unwrap()).unwrap();
     let ns = ["w", "r", "wp", "a", "wps"].map(|p| format!(" xmlns:{p}=\"{}\"", namespace(p).unwrap())).concat();
-    let styles = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:sz w:val=\"20\"/></w:rPr></w:rPrDefault></w:docDefaults>";
+    let styles = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:sz w:val=\"20\"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>";
     p.set("word/styles.xml", format!("<w:styles{ns}>{styles}</w:styles>").into_bytes());
     let mut rels = String::from_utf8(p.get("word/_rels/document.xml.rels").unwrap().to_vec()).unwrap();
     let mut types = String::from_utf8(p.get("[Content_Types].xml").unwrap().to_vec()).unwrap();

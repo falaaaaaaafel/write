@@ -154,6 +154,46 @@ fn a_table_without_entries_says_so() {
     assert_eq!(lines(&d), ["New→3", "", "New", "."]);
 }
 
+/// Of real documents: headings that became plain text, and styles with the names that Word has in another language.
+#[test]
+fn a_table_is_not_emptied_by_itself() {
+    let text = "<w:bookmarkStart w:id=\"1\" w:name=\"_Toc1\"/><w:r><w:t>One</w:t></w:r><w:bookmarkEnd w:id=\"1\"/>";
+    let line = "One\u{2192}3";
+    let row = |code: &str| {
+        let page = t("One") + "<w:r><w:tab/></w:r>" + &field_of("PAGEREF _Toc1 \\h", &t("3"));
+        toc(code, &["-"]).replace(&t("-"), &page)
+    };
+    for code in [USUAL, "TOC \\t \"Titre 1;1\""] {
+        let mut d = open(&(row(code) + &p(text)));
+        touch(&mut d);
+        freshen(&mut d);
+        assert_eq!(lines(&d)[0], line, "{code}");
+    }
+    // What it was about is gone.
+    let mut d = open(&(row(USUAL) + &p(&t("Two"))));
+    touch(&mut d);
+    freshen(&mut d);
+    assert_eq!(lines(&d)[0], "No table of contents entries found.");
+}
+
+/// Of a contract with `TC` fields that hold the numbers of its headings.
+#[test]
+fn entries_of_fields_come_without_what_styles_give_a_level() {
+    let number = field_of("REF a \\r", "<w:r><w:instrText>1</w:instrText></w:r>");
+    let c = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = |s: &str| format!("<w:r><w:instrText xml:space=\"preserve\">{s}</w:instrText></w:r>");
+    let tc = c("begin") + &code(" TC \"") + &number + &code(" ONE\" \\l 1 ") + &c("end");
+    let titles = |plan: &str| {
+        let d = open(&(toc(plan, &["-"]) + &styled("Heading1", &(t("One") + &tc))));
+        let f = Formats::new(d.snapshot());
+        let refs = write_doc::refs::Refs::new(d.snapshot(), &f, &|_| None);
+        refs.table(0).unwrap().iter().map(|e| e.text()).collect::<Vec<_>>()
+    };
+    assert_eq!(titles("TOC \\f \\u"), ["1 ONE"]);
+    // The number belongs to what Word is told, not to the heading.
+    assert_eq!(titles("TOC \\o"), ["One"]);
+}
+
 #[test]
 fn a_document_that_is_up_to_date_stays_as_it_is() {
     let mut d = open(&(toc(USUAL, &["x"]) + &heading(1, "One") + &heading(1, "Two") + &p("")));

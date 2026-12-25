@@ -124,8 +124,8 @@ fn the_boxes_for_font_and_size(cx: &mut TestAppContext) {
     // The text has the focus again.
     assert_eq!(app.chosen(), "Tide");
     app.tap("Font list");
-    app.tap("option Courier New");
-    assert!(app.xml().contains(&font("Courier New")), "{}", app.xml());
+    app.tap("option Comic Sans MS");
+    assert!(app.xml().contains(&font("Comic Sans MS")), "{}", app.xml());
     // A font that is not here is fine too, as it may be elsewhere.
     app.tap("Font");
     app.typed("Zapfino");

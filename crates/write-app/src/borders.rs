@@ -88,7 +88,7 @@ pub(crate) fn draw_line(b: Border, from: gpui::Point<Pixels>, to: gpui::Point<Pi
     let ink = b.color.map_or(on_page().text, page_color);
     // Thin lines still show, and thick ones leave room for the rest.
     let (thick, style) = match b.style {
-        LineStyle::Double => (1.6, LineStyle::Single),
+        _ if b.bars().len() > 1 => (1.6, LineStyle::Single),
         style => (b.width.clamp(0.75, 1.6), style),
     };
     stroke(from, to, px(thick).max(hair(w)), style, ink, w);

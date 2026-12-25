@@ -269,7 +269,13 @@ impl Refs<'_> {
             shows.then(|| plan.parts.as_ref().map(number).unwrap_or_default())
         };
         let styled: Vec<_> = plan.styles.iter().map(|(s, l)| (self.styles(s), *l)).collect();
-        let all = plan.headings.clone().or(plan.outline.then_some(LEVELS));
+        // With names that the document does not have, such as those of Word in another language, nothing can be told.
+        let only_styles = plan.headings.is_none() && !plan.outline && plan.captions.is_none() && plan.entries.is_none();
+        if only_styles && !styled.is_empty() && styled.iter().all(|(ids, _)| ids.is_empty()) {
+            return None;
+        }
+        // FD-13: beside entries that fields make, levels count only where they are named.
+        let all = plan.headings.clone().or((plan.outline && plan.entries.is_none()).then_some(LEVELS));
         let mut known: HashMap<Arc<str>, Option<usize>> = HashMap::new();
         // The entries that fields make, and the captions, by their paragraphs.
         let mut told: HashMap<usize, Vec<usize>> = HashMap::new();
