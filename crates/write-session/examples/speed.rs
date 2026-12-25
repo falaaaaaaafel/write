@@ -1,7 +1,7 @@
 //! Measures how long writing in a document takes: `speed <file.docx>…`
 use std::{path::Path, time::Instant};
 use write_layout::fonts::Fonts;
-use write_session::{Motion, Session};
+use write_session::{Motion, Proofreading, Session};
 
 fn main() {
     let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
@@ -16,6 +16,17 @@ fn main() {
         };
         let paras = s.snapshot().body().paras().len();
         println!("{} pages, {paras} paragraphs, open {:.0?}  {file}", s.layout().pages.len(), t.elapsed());
+        s.proofread(Some(Proofreading { speller: Default::default(), guess: true }));
+        for what in ["with the dictionaries", "without"] {
+            let work = s.proof_work().expect("nothing was read yet");
+            let t = Instant::now();
+            let read = work.run();
+            println!("  spelling, {what}: {:.0?}", t.elapsed());
+            if what == "without" {
+                s.take_proof(read);
+            }
+        }
+        println!("  {} mistakes", s.mistakes().len());
         let show = |what: &str, mut all: Vec<f64>| {
             if all.is_empty() {
                 return;
@@ -35,8 +46,17 @@ fn main() {
         let key = |s: &mut Session, i: usize| {
             let c = if i % 6 == 5 { ' ' } else { 'e' };
             s.input(&c.to_string()).expect("typing works");
+            s.mistakes_in(s.selection().head.para);
         };
         time(&mut s, "type at the start", 60, &mut |s, i| key(s, i));
+        let mut read = Vec::new();
+        for i in 0..60 {
+            s.input(if i % 6 == 5 { " " } else { "e" }).expect("typing works");
+            let t = Instant::now();
+            s.mistakes_in(s.selection().head.para);
+            read.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        show("spelling for each key", read);
         for _ in 0..paras / 2 {
             if s.layout().page_of(s.selection().head.para).is_some_and(|p| p * 2 > s.layout().pages.len()) {
                 break;

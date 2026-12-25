@@ -59,6 +59,10 @@ pub enum CharChange {
     Color(Option<Paint>),
     /// One of [`HIGHLIGHTS`] by name.
     Highlight(Option<&'static str>),
+    /// The language that they are in, as files name it.
+    Language(Arc<str>),
+    /// Nobody looks for mistakes in them.
+    Unchecked(bool),
     /// A character style by id, in place of formatting that was set by hand.
     Style(Option<Arc<str>>),
     /// Back to what the style of the paragraph says.
@@ -245,6 +249,14 @@ impl Formats {
                 flag(&small, "caps", *form == Capitals::All)
             }
             CharChange::Hidden(on) => flag(run, "vanish", *on),
+            CharChange::Language(tag) => aim_at(run, "lang", &["w:val"], &[&[("w:val", tag.to_string())]], |p| {
+                self.proofing(style, cell, p).language.as_ref() == Some(tag)
+            }),
+            CharChange::Unchecked(on) => {
+                let without = run.with("noProof", None);
+                let there = self.proofing(style, cell, &without).skip == *on;
+                if there { without } else { run.with("noProof", Some(&format!("<w:noProof{}/>", off(*on)))) }
+            }
             CharChange::Spacing(by) => number("spacing", by * 20.0),
             CharChange::Raise(by) => number("position", by * 2.0),
             CharChange::Stretch(times) => number("w", times * 100.0),

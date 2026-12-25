@@ -64,6 +64,7 @@ impl Session {
             return Err(Error::Told);
         }
         self.show(after);
+        self.writing = step != Step::Other;
         Ok(())
     }
 

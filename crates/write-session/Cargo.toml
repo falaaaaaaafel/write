@@ -20,6 +20,7 @@ write-cite = { path = "../write-cite" }
 write-doc = { path = "../write-doc" }
 write-layout = { path = "../write-layout" }
 write-pdf = { path = "../write-pdf" }
+write-spell = { path = "../write-spell" }
 
 [dev-dependencies]
 hayro = { version = "0.10", default-features = false }

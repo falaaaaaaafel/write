@@ -319,6 +319,7 @@ impl Session {
             && !(anchor.at.abs_diff(head.at) == 1 && self.floats(first));
         let anchor = if same { head } else { anchor };
         self.selection = Selection { anchor, head };
+        self.writing = false;
         self.at_end = at_end;
         self.goal = None;
         self.pending = None;

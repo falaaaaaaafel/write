@@ -129,20 +129,23 @@ impl Session {
     /// Selects the next place that has this, or the one before. After the last comes the first.
     pub fn find_next(&mut self, q: &Query, back: bool) -> bool {
         let hits = self.find(q);
-        let (from, to) = self.snapshot().ordered(self.selection).unwrap_or((self.selection.head, self.selection.head));
+        let Some(n) = self.among(&hits, back) else { return false };
         self.doc.break_typing();
-        // A place counts as next when it does not begin before the caret.
-        let snap = self.snapshot().clone();
-        let before = |a: Pos, b: Pos| a != b && snap.ordered(Selection { anchor: a, head: b }) == Some((a, b));
-        let next = if back {
-            hits.iter().rev().find(|h| before(h.0, from)).or(hits.last())
-        } else {
-            let start = if self.any_selected() && hits.contains(&(from, to)) { to } else { from };
-            hits.iter().find(|h| !before(h.0, start)).or(hits.first())
-        };
-        let Some((a, z)) = next.copied() else { return false };
-        self.stand(a, z, false);
+        self.stand(hits[n].0, hits[n].1, false);
         true
+    }
+
+    /// Which of these places comes next, or before what is selected. After the last comes the first.
+    pub(crate) fn among(&self, places: &[(Pos, Pos)], back: bool) -> Option<usize> {
+        let (from, to) = self.snapshot().ordered(self.selection).unwrap_or((self.selection.head, self.selection.head));
+        // A place counts as next when it does not begin before the caret.
+        let snap = self.snapshot();
+        let before = |a: Pos, b: Pos| a != b && snap.ordered(Selection { anchor: a, head: b }) == Some((a, b));
+        if back {
+            return places.iter().rposition(|h| before(h.0, from)).or(places.len().checked_sub(1));
+        }
+        let start = if self.any_selected() && places.contains(&(from, to)) { to } else { from };
+        places.iter().position(|h| !before(h.0, start)).or((!places.is_empty()).then_some(0))
     }
 
     /// Replaces what is selected when it is one of the places, and goes to the next.
@@ -175,6 +178,22 @@ impl Session {
     }
 
     fn replace_hits(&mut self, q: &Query, hits: &[(Pos, Pos)], with: &str, follow: bool) -> Result<(), Error> {
+        let snap = self.snapshot().clone();
+        self.replace_places(hits, follow, |n| {
+            let (a, z) = hits[n];
+            let found = || snap.para(a.para).map_or(String::new(), |p| p.plain_in(a.at..z.at));
+            if q.case { with.to_string() } else { in_kind(&found(), with) }
+        })
+    }
+
+    /// Puts other text in some places, each time in the letters that were there. The caret goes along to the first
+    /// of them, or stays where it is.
+    pub(crate) fn replace_places(
+        &mut self,
+        hits: &[(Pos, Pos)],
+        follow: bool,
+        with: impl Fn(usize) -> String,
+    ) -> Result<(), Error> {
         if hits.is_empty() {
             return Ok(());
         }
@@ -184,11 +203,10 @@ impl Session {
         let after = self.doc.edit(Some(before), |e| {
             let mut end = before.head;
             // From the back, so that the places before stay where they are.
-            for (a, z) in hits.iter().rev() {
+            for (n, (a, z)) in hits.iter().enumerate().rev() {
                 let Some(p) = snap.para(a.para) else { continue };
                 let letters = p.spans().find(|(at, r)| at + r.len > a.at && shows(r)).map(|(_, r)| r.props.clone());
-                let new = if q.case { with.to_string() } else { in_kind(&p.plain_in(a.at..z.at), with) };
-                end = e.replace_text(*a, z.at, &new, letters.as_ref())?;
+                end = e.replace_text(*a, z.at, &with(n), letters.as_ref())?;
             }
             Ok(Some(Selection::caret(if follow { end } else { before.head })))
         });

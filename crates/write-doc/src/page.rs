@@ -656,7 +656,7 @@ impl Editor<'_> {
     }
 
     /// Turns something in the settings of the document on or off.
-    fn set_switch(&mut self, name: &str, on: bool) -> Result<()> {
+    pub(crate) fn set_switch(&mut self, name: &str, on: bool) -> Result<()> {
         match on {
             true => self.define("settings", name, Some(&format!("<w:{name}/>"))),
             false if self.setting(name).is_some() => self.define("settings", name, None),

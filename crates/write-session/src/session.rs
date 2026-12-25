@@ -103,6 +103,8 @@ pub enum Error {
     NoCaptionText,
     #[error("{0}")]
     Edit(write_doc::Error),
+    #[error("This word is not there any more. Go on to the next one.")]
+    NoMistake,
     #[error("The PDF could not be made. {0}")]
     Pdf(write_pdf::Error),
 }
@@ -158,6 +160,11 @@ pub struct Session {
     pub(crate) outline: RefCell<Option<crate::headings::Headings>>,
     pub(crate) table_here: RefCell<Option<crate::listing::TableHere>>,
 
+    /// What looks for mistakes, what it found, and the words that it is to pass over.
+    pub(crate) proofreading: Option<crate::spelling::Proofreading>,
+    pub(crate) proof: RefCell<crate::spelling::Proof>,
+    pub(crate) ignored: std::collections::HashSet<String>,
+
     pub(crate) selection: Selection,
     /// The page where the caret is. A header shows on many, and is written in on one of them.
     pub(crate) near: usize,
@@ -174,6 +181,8 @@ pub struct Session {
     /// Characters typed since the last step for undo began.
     pub(crate) typed: usize,
     pub(crate) was_space: bool,
+    /// The caret is where something was typed or erased just now.
+    pub(crate) writing: bool,
     pub(crate) last: crate::typing::Step,
     /// The kind of thing that the last reference was about, and what it says.
     pub(crate) referred: Option<(write_doc::TargetKind, write_doc::Reference)>,
@@ -268,6 +277,9 @@ impl Session {
             table_styles: RefCell::new(None),
             outline: RefCell::new(None),
             table_here: RefCell::new(None),
+            proofreading: None,
+            proof: RefCell::default(),
+            ignored: Default::default(),
             selection: nowhere,
             near: 0,
             away: None,
@@ -278,6 +290,7 @@ impl Session {
             pending: None,
             typed: 0,
             was_space: false,
+            writing: false,
             last: crate::typing::Step::Other,
             referred: None,
         };

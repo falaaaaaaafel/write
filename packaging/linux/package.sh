@@ -48,7 +48,8 @@ install -Dm644 LICENSE "$doc/LICENSE"
 python3 tools/licences.py "$doc/LICENCES-LIBRARIES.txt"
 {
     for notice in assets/icons/LICENSE-phosphor assets/shapes/{NOTICE,LICENSE}-poi \
-        assets/symbols/LICENSE-dingbat-to-unicode crates/write-cite/data/README.md; do
+        assets/symbols/LICENSE-dingbat-to-unicode crates/write-cite/data/README.md \
+        crates/write-spell/words/{README.md,LICENCE-*}; do
         printf '=== %s ===\n\n' "${notice#assets/}"
         cat "$notice"
         printf '\n'

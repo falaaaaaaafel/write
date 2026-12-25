@@ -724,6 +724,7 @@ impl Draft {
 
     fn write(self, all: bool) -> Result<Vec<u8>> {
         let mut package = self.package;
+        let mut changed = false;
         for (s, now) in self.stories.iter().zip(&self.snapshot.stories) {
             let verbatim = |b: &Block| -> Option<&str> {
                 let (range, was) = s.origin.get(&b.id())?;
@@ -733,18 +734,22 @@ impl Draft {
             if same_order && now.blocks.iter().all(|b| verbatim(b).is_some()) {
                 continue;
             }
+            changed = true;
             let mut body = String::with_capacity(s.source.len());
             now.blocks.iter().for_each(|b| store::write_block(b, &verbatim, &mut body));
             package.set(&s.frame.part, s.frame.around(&body));
         }
         for ((s, now), kind) in self.sheets.iter().zip(self.snapshot.sheets()).zip(SHEETS) {
-            if now.entries == s.origin && !(all && s.readable) {
+            // Word reads a text again only when it does not say here that this was done.
+            let stale = |name: &str| changed && kind == "settings" && name == "proofState";
+            let told = now.entries.iter().any(|(name, _)| stale(name));
+            if now.entries == s.origin && !told && !(all && s.readable) {
                 continue;
             }
             if package.get(&s.frame.part).is_none() {
                 home::add(&mut package, kind, &self.snapshot.stories[0].part, &s.frame.part)?;
             }
-            let body: String = now.entries.iter().map(|(_, x)| &**x).collect();
+            let body: String = now.entries.iter().filter(|(name, _)| !stale(name)).map(|(_, x)| &**x).collect();
             package.set(&s.frame.part, s.frame.around(&body));
         }
         package.tidy()?;

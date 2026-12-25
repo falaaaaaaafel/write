@@ -85,7 +85,12 @@ impl Para {
     }
 
     /// Goes on with the fields that are open where it begins. `pos` makes a place of one in this paragraph.
-    fn pass_fields<P: Copy>(&self, open: &mut Vec<Open<P>>, pos: impl Fn(usize) -> P, done: &mut Vec<Field<P>>) {
+    pub(crate) fn pass_fields<P: Copy>(
+        &self,
+        open: &mut Vec<Open<P>>,
+        pos: impl Fn(usize) -> P,
+        done: &mut Vec<Field<P>>,
+    ) {
         for (at, r) in self.spans() {
             match &r.obj {
                 Some(o) => done.extend(pass(open, o, pos(at), pos(at + r.len))),
@@ -257,7 +262,7 @@ impl Obj {
 }
 
 /// A field whose end is still to come.
-struct Open<P> {
+pub(crate) struct Open<P> {
     from: P,
     /// Where its result begins, once that is known.
     result: Option<P>,
@@ -281,7 +286,7 @@ fn add_code<P>(open: &mut [Open<P>], text: &str) {
 }
 
 /// Goes past an object that stands at `at`, with `after` behind it. Returns the field that ends with it.
-fn pass<P: Copy>(open: &mut Vec<Open<P>>, o: &Obj, at: P, after: P) -> Option<Field<P>> {
+pub(crate) fn pass<P: Copy>(open: &mut Vec<Open<P>>, o: &Obj, at: P, after: P) -> Option<Field<P>> {
     match o.mark() {
         Some(Mark::Begin { locked }) => {
             open.push(Open { from: at, result: None, code: String::new(), locked, simple: false });

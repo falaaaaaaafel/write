@@ -58,4 +58,6 @@ tar xf target/packages/write-app-0.1.0-linux-x86_64.tar.gz && ./write-app-0.1.0-
 shapes in [Apache POI](https://poi.apache.org) (Apache-2.0) and the table of symbols in
 [dingbat-to-unicode](https://github.com/mwilliamson/dingbat-to-unicode) (BSD-2-Clause). Their licences are next to
 the files in `assets`. The citation styles are those of the [Citation Style Language project](https://citationstyles.org/)
-(CC BY-SA 3.0); see [crates/write-cite/data](crates/write-cite/data/README.md).
+(CC BY-SA 3.0); see [crates/write-cite/data](crates/write-cite/data/README.md). The dictionaries come from
+[LibreOffice](https://github.com/LibreOffice/dictionaries) (LGPL and others); see
+[crates/write-spell/words](crates/write-spell/words/README.md).

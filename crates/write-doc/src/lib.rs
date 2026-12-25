@@ -34,6 +34,7 @@ pub mod package;
 pub mod page;
 pub mod picture;
 mod placing;
+mod proofing;
 pub mod refs;
 pub mod rich;
 mod rows;
@@ -69,6 +70,7 @@ pub use notes::{LONGEST_MARK, NoteKind, NoteMark, NoteOptions, NotePlace, NoteRe
 pub use noting::NoteLine;
 pub use page::{Chapter, Columns, PageChange, Start, Which};
 pub use picture::{DrawingChange, PictureFile, Wrapping};
+pub use proofing::{Filled, Proofing};
 pub use refs::Way;
 pub use section::Keep;
 pub use sources::Source;
