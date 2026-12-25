@@ -1274,12 +1274,10 @@ impl<'a> Flow<'a> {
             } else if !short && self.s.page.set.is_none() {
                 // Not even on an empty page: take what fits and at least one line.
                 count = most.max(1);
-                if most == 0 {
-                    fit = match self.fit_notes(&refers(1), low_of(1)) {
-                        Fit::No => self.first_notes(&refers(1), low_of(1)),
-                        fit => fit,
-                    };
-                }
+                fit = match self.fit_notes(&refers(count), low_of(count)) {
+                    Fit::No => self.first_notes(&refers(count), low_of(count)),
+                    fit => fit,
+                };
             }
         }
         if count == 0 {

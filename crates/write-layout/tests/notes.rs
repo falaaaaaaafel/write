@@ -463,3 +463,21 @@ fn fn05_a_line_that_no_page_has_room_for_keeps_its_note() {
     // The mark is on a line of its own, and that on another page.
     assert_eq!((find(&l, "note").page, find(&l, "next").page), (2, 2));
 }
+
+/// The first line of a paragraph stands alone in its column then, which only happens where there is no other way.
+#[test]
+fn fn08_a_note_on_a_line_that_stays_alone_in_its_column_is_there() {
+    let two_lines = "some more words than there is room for on one line";
+    for columns in [2, 3] {
+        for before in ["", "word "] {
+            let mark = "<w:footnoteReference w:id=\"1\"/>";
+            let text = format!(
+                "<w:p><w:pPr>{}</w:pPr><w:r><w:t>{before}</w:t>{mark}<w:t>{two_lines}</w:t></w:r></w:p>",
+                ends("nextPage", "", columns, "")
+            );
+            let body = text + &p("", "next") + &ends("continuous", "", 1, "");
+            let l = lay(&open_with(&[notes("footnote", &[(1, p("", "note"))]), settings("")], &body));
+            assert_eq!((find(&l, "note").page, find(&l, "next").page), (0, 0), "{columns} {before}");
+        }
+    }
+}
