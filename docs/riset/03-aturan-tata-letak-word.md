@@ -21,7 +21,7 @@ Tanggal riset: 23 Desember 2026. Dokumen ini punya dua bagian: **Bagian A** beri
 | **U** | Saya ukur sendiri di sini |
 | **?** | Tidak diketahui atau sumber saling bertentangan |
 
-Ada 242 aturan ber-ID di Bagian A. Yang statusnya "D" saja (82 aturan) paling perlu diuji ulang sebelum dianggap pasti.
+Ada 246 aturan ber-ID di Bagian A. Yang statusnya "D" saja (85 aturan) paling perlu diuji ulang sebelum dianggap pasti.
 
 Bila S dan M berbeda, **ikuti M**: tujuannya cocok dengan Word, bukan dengan standar.
 
@@ -234,6 +234,8 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | HD-07 | `lnNumType start=3` | Nilai berarti jumlah baris yang dilewati, bukan nomor awal. | OI §2.1.213 | M |
 | HD-08 | Bingkai (`framePr`) atau tabel mengambang di header atau footer | Tidak menambah tinggi header atau footer; teks di sampingnya yang mengalah. Kecuali bingkai dengan `yAlign="inline"`, yang ditata seperti paragraf biasa. Tabel sesudah bingkai yang menempel pada teks header turun ke bawah bingkai yang paling rendah. | PDF Word (12 dokumen nyata) | U |
 | HD-09 | `gutterAtTop` | Ruang jilid ditambahkan di atas teks, bukan di kiri. Jarak header dari tepi tidak berubah. Diabaikan bila `mirrorMargins` menyala. | DL SC3, ST3; P1 §17.15.1.49 | D, S |
+| HD-10 | `pgNumType chapStyle=1` | Nomor halaman didahului nomor bab dan `chapSep`: `2-1`. Babnya judul terakhir dengan gaya bawaan `heading` pada tingkat itu yang nomornya datang dari gayanya sendiri. Judul tanpa nomor, judul dengan `numPr` dari daftar lain, dan gaya turunan `Heading 1` tidak dihitung. Yang dipakai hanya nomornya, tanpa kata dan tanda di sekitarnya: `Chapter 1` menjadi `1`, `(a)` menjadi `a`. Bila nomornya tidak ada, hanya nomor halaman yang tampil. Teks di atas judul masih memakai bab sebelumnya, sedangkan header memakai bab yang mulai di halaman itu. Bab berlanjut ke bagian berikutnya. Belum terukur: header di halaman tempat dua bab mulai (Write memakai yang pertama). | DL C1–C15 (`word-page-number-formats`, `word-page-number-formats2`) | D |
+| HD-11 | `pgNumType fmt="cardinalText"` atau `"ordinalText"` | Huruf kecil semua: `four`, `fourth`. Di daftar bernomor huruf pertamanya kapital. | DL uji P | D |
 
 Garis tepi halaman diukur di Word oleh proyek docx4j (CR-101, 79 berkas uji); berkasnya dipakai lagi di uji kami.
 
@@ -336,14 +338,16 @@ Diukur dari PDF buatan Word dalam korpus.
 | NU-06 | `lvlRestart=0` | Tidak pernah dimulai lagi. | P1 §17.9.10; OI §2.1.280 | S, M |
 | NU-07 | `lvlText="%1.%3"` pada level 2 | **Seluruh teks nomor diabaikan**, karena `%3` lebih tinggi dari level saat ini. | OI §2.1.281 | M |
 | NU-08 | `lvlText` panjang | Maksimal 9 penanda dan 31 karakter setelah diisi. | OI §2.1.281 | M |
-| NU-09 | `isLgl` pada level 3, level 1 berformat romawi | `1.2.3`, bukan `I.2.3`. | P1 §17.9.4 | S |
+| NU-09 | `isLgl` pada level 3, level 1 berformat romawi | `1.2.3`, bukan `I.2.3`. Hanya `decimalZero` yang tetap memakai nolnya: `Section 1.01`. | P1 §17.9.4; PDF Word di korpus | S, U |
 | NU-10 | `suff` tidak ada | Tab. Posisi teks mengikuti tab level atau indentasi gantung. | P1 §17.9.28 | S |
 | NU-11 | `numFmt=bullet` dengan `%1` di `lvlText` | `%1` tidak diisi. | OI §2.1.284 | M |
 | NU-12 | `pPr` pada level | Hanya `jc`, `ind`, dan `tabs` yang dipakai. | OI §2.1.287 | M |
 | NU-13 | Judul bernomor: gaya `Heading 2` punya `numPr` dengan `numId`, level punya `pStyle=Heading2` | Level ditentukan oleh `pStyle`, bukan `ilvl` di gaya. Satu gaya hanya boleh dimiliki satu level. | P1 §17.9.23 | S |
-| NU-14 | Gaya menunjuk `numId`, tetapi level itu `pStyle`-nya milik gaya lain | Paragraf mendapat indentasi tanpa nomor. | DX | D |
+| NU-14 | Gaya menunjuk `numId`, tetapi level itu `pStyle`-nya milik gaya lain | Paragraf mendapat indentasi tanpa nomor. Tidak berlaku untuk gaya yang **diturunkan** dari pemilik level itu: PDF Word di korpus (`word-page-number-formats2`) mencetak `Chapter 2` di depannya, dan Write juga. Gaya yang menulis `numPr` sendiri belum terbukti; Write memberinya nomor. | DX; PDF Word di korpus | D |
 | NU-15 | Format huruf nomor | Mengikuti format tanda paragraf, lalu ditimpa `rPr` level. | DX; DL LF1–LF6 | D |
 | NU-16 | `numId=0` langsung di paragraf | Penomoran dari gaya dimatikan. | P1 §17.9.18 | S |
+| NU-17 | Format nomor lain (`numFmt`), termasuk kata, huruf Asia, dan nilai besar | Hitungannya mulai lagi dari awal setelah 32767. Huruf (`lowerLetter` dan sejenisnya) diulang paling banyak 30 kali, lalu mulai lagi dari satu huruf. Nilai cetakan Word disimpan sebagai uji di `crates/write-doc/tests/number-formats.tsv`. | DL uji L (`word-page-number-formats`) | D |
+| NU-18 | Paragraf kosong yang hanya menutup bagian (`sectPr`), dengan gaya bernomor | Tidak mendapat nomor dan tidak ikut dihitung. | tiga dokumen korpus, dari daftar isi yang disimpan Word (`cargo run --release -p write-doc --example headings`) | U |
 
 ## A.11 Field, daftar isi, sitasi
 

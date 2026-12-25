@@ -27,9 +27,14 @@ pub fn settings(cx: &App) -> Settings {
 
 /// Changes something. All windows hear of it.
 pub fn choose(cx: &mut App, f: impl FnOnce(&mut Settings)) {
+    try_out(cx, f);
+    settings(cx).keep(state_folder(cx).as_deref());
+}
+
+/// The same without keeping it for the next time, while the user is still choosing.
+pub fn try_out(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let mut now = settings(cx);
     f(&mut now);
-    now.keep(state_folder(cx).as_deref());
     cx.set_global(Chosen(now));
     show(cx);
 }

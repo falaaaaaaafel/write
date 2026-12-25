@@ -50,6 +50,10 @@ pub trait Form {
     fn view(&self) -> AnyView;
     /// How large it is. A dialog keeps its size while its tabs change.
     fn size(&self) -> (f32, Option<f32>);
+    /// Whether its parts scroll by themselves where the window is too low for all of it.
+    fn scrolls(&self) -> bool {
+        false
+    }
     /// What its main button is called.
     fn verb(&self) -> &'static str {
         "Done"
@@ -331,7 +335,10 @@ impl Render for Dialog {
         let body = match self.page {
             Page::Style => div().children(self.style.clone()),
             Page::Para(_) => div().children(self.para.clone()),
-            Page::Of(_) => div().children(form.map(|f| f.view())),
+            Page::Of(_) => {
+                let own = form.is_some_and(|f| f.scrolls());
+                div().when(own, |d| d.h_full()).children(form.map(|f| f.view()))
+            }
         };
         let side = || div().flex_1().flex();
         let cancel =

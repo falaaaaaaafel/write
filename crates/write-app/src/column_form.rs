@@ -295,6 +295,9 @@ impl Form for Entity<ColumnForm> {
     fn size(&self) -> (f32, Option<f32>) {
         (680.0, Some(420.0))
     }
+    fn scrolls(&self) -> bool {
+        true
+    }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let f = self.read(cx);
         let (columns, scope) = (f.given(cx)?, f.reach.scope(cx));

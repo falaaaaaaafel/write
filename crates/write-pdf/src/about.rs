@@ -58,7 +58,8 @@ fn date(time: SystemTime) -> DateTime {
 pub fn labels(layout: &Layout, pages: Range<usize>) -> Vec<Option<PageLabel>> {
     let of = |n: usize| {
         let page = &layout.pages[n];
-        let style = match &*layout.sections[page.section].number_format {
+        let section = &layout.sections[page.section];
+        let style = match &*section.number_format {
             "decimal" => Some(NumberingStyle::Arabic),
             "lowerRoman" => Some(NumberingStyle::LowerRoman),
             "upperRoman" => Some(NumberingStyle::UpperRoman),
@@ -67,7 +68,7 @@ pub fn labels(layout: &Layout, pages: Range<usize>) -> Vec<Option<PageLabel>> {
             _ => None,
         };
         let number = u32::try_from(page.number).ok().and_then(NonZeroU32::new);
-        match style.filter(|_| number.is_some()) {
+        match style.filter(|_| number.is_some() && section.chapter.is_none()) {
             Some(style) => (style == NumberingStyle::Arabic, PageLabel::new(Some(style), None, number)),
             None => (false, PageLabel::new(None, Some(page.label.clone()), None)),
         }

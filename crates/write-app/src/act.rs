@@ -9,7 +9,9 @@ use write_doc::{
     table::TableChange,
     theme::Paint,
 };
-use write_session::{Appearance, Case, DOCUMENTS, Layer, Motion, PdfWishes, Scope, Toggle, Unit, with_extension};
+use write_session::{
+    Appearance, Beside, Case, DOCUMENTS, Layer, Motion, PdfWishes, Scope, Toggle, Unit, with_extension,
+};
 
 /// What happens once a document is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,23 @@ impl Named {
             Named::Pdf(wishes) => ("Other Name…", Act::ExportAs(wishes.clone())),
         }
     }
+}
+
+/// What can be done with a chapter in the pane: a heading with all that is below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    /// Shows its heading and puts the caret there.
+    Go,
+    Select,
+    Delete,
+    /// One level down, or else up.
+    Level(bool),
+    /// Past the chapter after it, or else past the one before it.
+    Pass(bool),
+    /// Before another heading, or to the end.
+    Move(Option<usize>),
+    /// A new heading beside it.
+    Add(Beside),
 }
 
 /// The lists that buttons of the ribbon open.
@@ -161,6 +180,13 @@ pub enum Act {
     ZoomOut,
     Zoom(Zoom),
     ToggleNav,
+    /// Shows the headings in the pane, or else the pages.
+    Headings(bool),
+    /// So many levels of them, with all that is deeper folded away.
+    ShowLevels(usize),
+    /// What can be done with one of them.
+    HeadingMenu(usize),
+    Heading(usize, Work),
     /// Shows what the pages are made of, or no longer.
     Structure,
     /// Shows spaces, breaks and hidden text, or no longer.
@@ -216,6 +242,10 @@ pub enum Act {
     Rule,
     /// Aligns paragraphs, or back to the left when they are so already.
     Align(Align),
+    /// Moves the selected headings and items of lists one level down, or else up. Other text becomes a heading.
+    LevelParas(bool),
+    /// Moves the selected paragraphs past the one after them, or else past the one before.
+    MoveParas(bool),
     Paras(Vec<ParaChange>),
     /// Puts some space before the paragraphs, or takes it away.
     SpaceBefore,
@@ -225,6 +255,12 @@ pub enum Act {
     List(ListKind),
     /// Makes a list of this kind, or ends any list.
     SetList(Option<ListKind>),
+    /// Numbers the headings by one of the schemes that are offered, or not at all.
+    Chapters(Option<usize>),
+    /// Asks how each level of the chapter numbers is.
+    ChapterLevels,
+    /// The same for the list around the caret, or a new one.
+    ListLevels,
     /// Gives a style by its name.
     Style(SharedString),
 
@@ -465,6 +501,10 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-j", Align(self::Align::Justify), None),
         ("ctrl-m", Paras(vec![ParaChange::Deeper(true)]), None),
         ("ctrl-shift-m", Paras(vec![ParaChange::Deeper(false)]), None),
+        ("alt-shift-left", LevelParas(false), None),
+        ("alt-shift-right", LevelParas(true), None),
+        ("alt-shift-up", MoveParas(false), None),
+        ("alt-shift-down", MoveParas(true), None),
         ("ctrl-t", Paras(vec![ParaChange::Hang(true)]), None),
         ("ctrl-shift-t", Paras(vec![ParaChange::Hang(false)]), None),
         ("ctrl-1", line(1.0), None),

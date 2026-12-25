@@ -252,9 +252,33 @@ pub fn place(parent: &mut El, kid: El, order: &[&str]) {
     parent.kids.insert(at, Node::El(kid));
 }
 
+/// Puts a part in place of those with its name, or only takes them away.
+pub fn replace(e: &mut El, name: &str, new: Option<El>, order: &[&str]) {
+    e.kids.retain(|k| !matches!(k, Node::El(k) if k.name == name));
+    if let Some(new) = new {
+        place(e, new, order);
+    }
+}
+
 /// The lines around a table, a cell or a paragraph.
 pub const SIDES: &[&str] =
     &["top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl", "between", "bar"];
+
+/// The parts of a level of a list.
+pub const LVL: &[&str] = &[
+    "start",
+    "numFmt",
+    "lvlRestart",
+    "pStyle",
+    "isLgl",
+    "suff",
+    "lvlText",
+    "lvlPicBulletId",
+    "legacy",
+    "lvlJc",
+    "pPr",
+    "rPr",
+];
 
 /// The parts of a style.
 pub const STYLE: &[&str] = &[

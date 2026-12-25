@@ -2,13 +2,13 @@
 use crate::object::Rect;
 use std::{collections::HashMap, sync::Arc};
 use write_doc::page::Widths;
+pub use write_doc::{Chapter, Start, Which, page::BorderPages};
 use write_doc::{
     Snapshot,
     format::{Border, Edges, Formats, VAlign},
     model::{Block, NodeId},
     xml::{El, parse_fragment},
 };
-pub use write_doc::{Start, Which, page::BorderPages};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
@@ -43,6 +43,8 @@ pub struct Section {
     pub first_differs: bool,
     pub number_start: Option<i32>,
     pub number_format: Arc<str>,
+    /// The number of the chapter in front of that of the page.
+    pub chapter: Option<Chapter>,
     /// Distance between the lines of the grid, when it is in use.
     pub grid: Option<f32>,
     pub valign: VAlign,
@@ -220,6 +222,7 @@ fn read(
         first_differs: on("w:titlePg"),
         number_start: e.get("w:pgNumType").and_then(|p| p.attr("w:start")?.parse().ok()),
         number_format: e.get("w:pgNumType").and_then(|p| p.attr("w:fmt")).unwrap_or("decimal").into(),
+        chapter: Chapter::of(e),
         // LH-12: the distance alone does not switch the grid on.
         grid: e
             .get("w:docGrid")

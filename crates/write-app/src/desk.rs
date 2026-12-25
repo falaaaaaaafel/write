@@ -1,6 +1,6 @@
 //! The desk: pages lying below each other, which can be scrolled, zoomed and written on.
 use crate::{
-    act::Act,
+    act::{Act, Work},
     amount::Measure,
     clipboard::{self, Taken},
     files::paper as paper_size,
@@ -373,6 +373,38 @@ impl Desk {
         self.edit(cx, |s| s.go_to_section(n));
     }
 
+    /// Works on a chapter: a heading, by its place among all of them, with what is below it.
+    pub(crate) fn work_on(&mut self, n: usize, work: Work, cx: &mut Context<Self>) {
+        match work {
+            Work::Go => {
+                self.tell(cx, |s| s.go_to_heading(n));
+                // Near the top, as what one came for is below it.
+                if let Some((_, r)) = self.focus_at() {
+                    self.scroll.1 = r.y - self.covered() - 2.0 * EDGE.1;
+                    self.follow();
+                }
+            }
+            Work::Select => {
+                self.work_on(n, Work::Go, cx);
+                self.tell(cx, |s| s.select_chapter(n));
+            }
+            Work::Delete => drop(self.edit(cx, |s| s.delete_chapter(n))),
+            Work::Level(deeper) => drop(self.edit(cx, |s| s.level_chapter(n, deeper))),
+            Work::Add(beside) => drop(self.edit(cx, |s| s.add_heading(n, beside))),
+            Work::Pass(down) => {
+                let to = self.session.borrow().beside_next(n, down);
+                to.into_iter().for_each(|to| self.work_on(n, Work::Move(to), cx));
+            }
+            Work::Move(before) => {
+                let place = |s: &Session, id| s.headings().iter().position(|h| h.para == id);
+                let id = self.session.borrow().headings().get(n).map(|h| h.para);
+                let moved = self.edit(cx, |s| s.move_chapter(n, before)).and(id);
+                let now = moved.and_then(|id| place(&self.session.borrow(), id));
+                now.into_iter().for_each(|n| self.work_on(n, Work::Go, cx));
+            }
+        }
+    }
+
     /// Puts everything in its new place. Before the first drawing the room is not known, so this waits for it.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.fresh = false;
@@ -521,6 +553,11 @@ impl Desk {
         cx.notify();
     }
 
+    /// What is looked for now.
+    pub(crate) fn query(&self) -> Option<&Query> {
+        self.query.as_ref()
+    }
+
     fn covered(&self) -> f32 {
         self.cover * ratio()
     }
@@ -648,12 +685,16 @@ impl Desk {
                 self.edit(cx, |s| s.format_paras(&[ParaChange::Align(to)]));
             }
             Act::Paras(changes) => drop(self.edit(cx, |s| s.format_paras(changes))),
+            Act::LevelParas(deeper) => drop(self.edit(cx, |s| s.level_paras(*deeper))),
+            Act::MoveParas(down) => drop(self.edit(cx, |s| s.move_paras(*down))),
+            Act::Heading(n, work) => self.work_on(*n, *work, cx),
             Act::SpaceBefore => {
                 let some = self.session.borrow().look().para(|p| p.before > 0.0) == Some(true);
                 self.edit(cx, |s| s.format_paras(&[ParaChange::Before(if some { 0.0 } else { 12.0 })]));
             }
             Act::ClearAll => drop(self.edit(cx, Session::clear)),
             Act::List(kind) => drop(self.edit(cx, |s| s.toggle_list(kind))),
+            Act::Chapters(scheme) => drop(self.edit(cx, |s| s.set_chapters(*scheme))),
             Act::SetList(kind) => drop(self.edit(cx, |s| s.set_list(kind.as_ref()))),
             Act::Style(name) => drop(self.edit(cx, |s| s.use_named(name))),
             Act::MatchStyle(name) => drop(self.edit(cx, |s| s.match_named(name))),
@@ -1395,6 +1436,7 @@ impl Render for Desk {
         let bar = scroll_bar("desk-scroll", view, total, at, set, window, cx);
         div()
             .id("desk")
+            .debug_selector(|| "desk".into())
             .key_context("Desk")
             .track_focus(&self.focus)
             .role(Role::MultilineTextInput)

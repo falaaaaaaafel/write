@@ -1821,3 +1821,187 @@ fn notes_do_not_stand_over_the_text_of_other_columns() {
     whole(&l, "line", 80);
     whole(&l, "after", 10);
 }
+
+const PAGE: &str = "<w:fldSimple w:instr=\"PAGE\"><w:r><w:t>9</w:t></w:r></w:fldSimple>";
+
+/// A document where some levels of headings are numbered, each with a format and a text, and every page has
+/// its number in the header. List 50 belongs to no heading.
+fn chapters(lists: &[(usize, &str, &str)], body: &str) -> Document {
+    // Headings 1 and 2 share a list.
+    let place = |n: usize| if n == 2 { (1, 1) } else { (n, 0) };
+    let level = |l: usize, format: &str, text: &str, style: &str| {
+        format!(
+            "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{format}\"/>{style}<w:lvlText w:val=\"{text}\"/></w:lvl>"
+        )
+    };
+    let style = |n: usize| {
+        let number = lists.iter().find(|l| l.0 == n).map_or(String::new(), |_| {
+            let (id, at) = place(n);
+            format!("<w:numPr><w:ilvl w:val=\"{at}\"/><w:numId w:val=\"{id}\"/></w:numPr>")
+        });
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"Heading{n}\"><w:name w:val=\"heading {n}\"/><w:pPr>{number}</w:pPr></w:style>"
+        )
+    };
+    let mine = "<w:style w:type=\"paragraph\" w:styleId=\"Mine\"><w:name w:val=\"My Chapter\"/><w:basedOn w:val=\"Heading1\"/></w:style>";
+    let of = |id: usize| {
+        let own = lists.iter().filter(|l| place(l.0).0 == id);
+        let all: String =
+            own.map(|(n, f, t)| level(place(*n).1, f, t, &format!("<w:pStyle w:val=\"Heading{n}\"/>"))).collect();
+        if id == 50 { level(0, "decimal", "%1)", "") } else { all }
+    };
+    let ids = || (1..10).chain([50]);
+    let kinds: String =
+        ids().map(|id| format!("<w:abstractNum w:abstractNumId=\"{id}\">{}</w:abstractNum>", of(id))).collect();
+    let uses: String =
+        ids().map(|id| format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{id}\"/></w:num>")).collect();
+    let header = format!("<w:hdr><w:p><w:r><w:t xml:space=\"preserve\">header </w:t></w:r>{PAGE}</w:p></w:hdr>");
+    let parts = [
+        ("styles.xml", "styles", format!("<w:styles>{}{mine}</w:styles>", (1..10).map(style).collect::<String>())),
+        ("numbering.xml", "numbering", format!("<w:numbering>{kinds}{uses}</w:numbering>")),
+        ("header1.xml", "header", header),
+    ];
+    open_with(&parts, body)
+}
+
+/// The end of a section whose pages count from 1 behind the number of the heading of a level.
+fn chaptered(level: usize, more: &str) -> String {
+    format!(
+        "<w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT2\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgNumType w:start=\"1\" w:chapStyle=\"{level}\" {more}/></w:sectPr></w:pPr></w:p>"
+    )
+}
+
+fn heading(level: usize) -> String {
+    p(&format!("<w:pStyle w:val=\"Heading{level}\"/>"), "heading")
+}
+
+/// Text with the number of its page.
+fn told() -> String {
+    format!("<w:p><w:r><w:t xml:space=\"preserve\">page </w:t></w:r>{PAGE}</w:p>")
+}
+
+/// The letters that stand there, which can be others than the file has.
+fn seen(l: &Layout, p: &ParaBox) -> String {
+    let all: Vec<char> = (' '..='~').chain(['–', '—']).collect();
+    let letter = |c: &write_layout::shape::Cluster| {
+        let face = &l.faces[usize::from(p.shaped.looks[usize::from(c.look)].face.0)];
+        let glyph = p.shaped.glyphs[c.glyphs.start as usize].id;
+        all.iter().find(|c| face.glyph(**c) == Some(glyph)).copied().unwrap_or('?')
+    };
+    p.shaped.clusters.iter().filter(|c| !c.glyphs.is_empty()).map(letter).collect()
+}
+
+/// What the lines with a page number say, by page: the header first, and then the text.
+fn told_on(l: &Layout) -> Vec<Vec<String>> {
+    let said = |p: &std::sync::Arc<write_layout::Page>| {
+        let mut all: Vec<_> = p
+            .items
+            .iter()
+            .filter_map(|i| {
+                let What::Text { para, .. } = &i.what else { return None };
+                let text = seen(l, para);
+                let n = text.strip_prefix("header ").or(text.strip_prefix("page "))?;
+                Some((i.area == Area::Body, n.to_string()))
+            })
+            .collect();
+        all.sort_by_key(|a| a.0);
+        all.into_iter().map(|a| a.1).collect()
+    };
+    l.pages.iter().map(said).collect()
+}
+
+/// Cases C1 to C15 of Word's own files `word-page-number-formats` and `word-page-number-formats2`.
+#[test]
+fn hd10_pages_have_the_number_of_their_chapter() {
+    let one = (1, "decimal", "Chapter %1");
+    let next = |t: String| t.replacen("<w:pPr>", "<w:pPr><w:pageBreakBefore/>", 1);
+    let plain = next("<w:p><w:pPr></w:pPr></w:p>".into());
+    // The page after the last section is none of these.
+    let says = |lists: &[(usize, &str, &str)], body: String| {
+        let mut all = told_on(&lay(&chapters(lists, &body)));
+        all.pop();
+        all
+    };
+    // C1, C2, C10: the sign between them, and the format of the number of the page alone.
+    for (more, all) in [
+        ("", "1-1"),
+        ("w:chapSep=\"hyphen\"", "1-1"),
+        ("w:chapSep=\"period\"", "1.1"),
+        ("w:chapSep=\"colon\"", "1:1"),
+        ("w:chapSep=\"emDash\"", "1—1"),
+        ("w:chapSep=\"enDash\"", "1–1"),
+        ("w:fmt=\"lowerRoman\"", "1-i"),
+        ("w:fmt=\"upperLetter\"", "1-A"),
+    ] {
+        assert_eq!(says(&[one], heading(1) + &told() + &chaptered(1, more))[0], [all, all], "{more}");
+    }
+    // C3 to C6: the number itself, without the words and signs around it, if there is one.
+    let two = (2, "decimal", "%1.%2");
+    for (level, list, all) in [
+        (2, Some(two), "1.1-1"),
+        (3, Some((3, "upperRoman", "%1")), "I-1"),
+        (4, Some((4, "lowerLetter", "(%1)")), "a-1"),
+        (5, None, "1"),
+        // C14
+        (2, Some((2, "decimal", "Appendix")), "1"),
+    ] {
+        let lists: Vec<_> = [one].into_iter().chain(list).collect();
+        assert_eq!(says(&lists, heading(1) + &heading(level) + &told() + &chaptered(level, ""))[0], [all, all]);
+    }
+    // C7: a number that the paragraph has by itself does not count, and neither does it end the one before (C13).
+    let own = |level| {
+        heading(level)
+            .replace("/></w:pPr>", "/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"50\"/></w:numPr></w:pPr>")
+    };
+    assert_eq!(says(&[one], own(6) + &told() + &chaptered(6, ""))[0], ["1", "1"]);
+    assert_eq!(says(&[one], heading(1) + &own(1) + &told() + &chaptered(1, ""))[0], ["1-1", "1-1"]);
+    // C12: and so does a heading without a number, and (C15) one in a style made from that of the heading.
+    let none = heading(1).replace("/></w:pPr>", "/><w:numPr><w:numId w:val=\"0\"/></w:numPr></w:pPr>");
+    let mine = p("<w:pStyle w:val=\"Mine\"/>", "mine");
+    assert_eq!(
+        says(&[one], heading(1) + &told() + &none + &told() + &mine + &told() + &chaptered(1, ""))[0],
+        ["1-1"; 4]
+    );
+    // C8: text above a heading is in the chapter before, and the header is in the one that begins on the page.
+    // C11: a chapter goes on in the next section.
+    let first = heading(1) + &told() + &chaptered(1, "");
+    let middle = told() + &heading(1) + &told() + &plain + &told() + &chaptered(1, "");
+    let last = told() + &chaptered(1, "");
+    assert_eq!(
+        says(&[one], first + &middle + &last),
+        [vec!["1-1", "1-1"], vec!["2-1", "1-1", "2-1"], vec!["2-2", "2-2"], vec!["2-1", "2-1"]]
+    );
+    // C9: before the first one, there is only the number of the page.
+    assert_eq!(
+        says(&[one], told() + &plain + &heading(1) + &told() + &chaptered(1, "")),
+        [vec!["1", "1"], vec!["1-2", "1-2"]]
+    );
+}
+
+/// HD-11: the same numbers have capitals in lists.
+#[test]
+fn hd11_page_numbers_in_words_are_small() {
+    let says = |format: &str| {
+        let numbers = format!("w:fmt=\"{format}\"");
+        told_on(&lay(&chapters(&[], &(told() + &chaptered(1, &numbers)))))[0].clone()
+    };
+    assert_eq!(says("cardinalText"), ["one", "one"]);
+    assert_eq!(says("ordinalText"), ["first", "first"]);
+    assert_eq!(says("upperRoman"), ["I", "I"]);
+}
+
+#[test]
+fn one_chapter_less_counts_on_all_pages_after_it() {
+    let begins = "<w:pageBreakBefore/>";
+    let next = p(&format!("<w:pStyle w:val=\"Heading1\"/>{begins}"), "heading");
+    // The last page is in the third chapter, and has nothing but its number.
+    let body = heading(1) + &told() + &(next + &told()).repeat(2) + &p(begins, "") + &told() + &chaptered(1, "");
+    let mut d = chapters(&[(1, "decimal", "%1.")], &body);
+    let mut e = engine();
+    let first = told_on(&e.layout(d.snapshot()));
+    assert_eq!(first[..4], [["1-1"; 2], ["2-2"; 2], ["3-3"; 2], ["3-4"; 2]]);
+    let id = d.snapshot().body().blocks[0].id();
+    d.edit(None, |e| e.set_props(id, &Default::default()).map(|()| None)).unwrap();
+    let then = told_on(&e.layout(d.snapshot()));
+    assert_eq!(then[..4], [["1"; 2], ["1-2"; 2], ["2-3"; 2], ["2-4"; 2]]);
+}

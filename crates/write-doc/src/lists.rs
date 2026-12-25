@@ -2,7 +2,9 @@
 use crate::{
     Editor, Result,
     document::Snapshot,
+    model::key_of,
     numbering::{Level, Numbering},
+    order,
     xml::{El, Node},
 };
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -91,6 +93,16 @@ const STAIRS: [(u32, u32); 9] = [
     (4320, 1440),
 ];
 
+/// What a paragraph says about the list that it is in.
+pub fn list_props(num: i32, level: usize) -> String {
+    format!("<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{num}\"/></w:numPr>")
+}
+
+/// Word takes lists with the same number here for the same list.
+pub(crate) fn new_id() -> String {
+    format!("{:08X}", RandomState::new().build_hasher().finish() as u32)
+}
+
 impl ListKind {
     pub fn bullet(n: usize) -> ListKind {
         ListKind::Bullet { font: BULLETS[n].0.into(), sign: BULLETS[n].1.into() }
@@ -121,12 +133,10 @@ impl ListKind {
     /// The definition of a list of this kind.
     fn define(&self, id: i64, at: usize) -> El {
         let val = |name: &str, v: &str| El::new(name).with("w:val", v);
-        // Word takes lists with the same number here for the same list.
-        let unique = RandomState::new().build_hasher().finish() as u32;
         let kind = if matches!(self, ListKind::Outline(_)) { "multilevel" } else { "hybridMultilevel" };
         let mut e = El::new("w:abstractNum")
             .with("w:abstractNumId", id)
-            .child(val("w:nsid", &format!("{unique:08X}")))
+            .child(val("w:nsid", &new_id()))
             .child(val("w:multiLevelType", kind));
         for l in 0..9 {
             let (font, format, text, (left, hanging)) = self.level(l, at);
@@ -171,7 +181,7 @@ pub(crate) fn free_number<'a>(keys: impl Iterator<Item = &'a str>, prefix: &str)
     keys.filter_map(|k| k.strip_prefix(prefix)?.trim_end_matches('+').parse::<i64>().ok()).max().map_or(1, |n| n + 1)
 }
 
-fn free(snap: &Snapshot, prefix: &str) -> i64 {
+pub(crate) fn free(snap: &Snapshot, prefix: &str) -> i64 {
     free_number(snap.numbering.keys(), prefix)
 }
 
@@ -215,10 +225,9 @@ impl Editor<'_> {
                     to.kids.push(Node::El(old.clone()));
                 }
             }
-            let order = ["w:start", "w:numFmt", "w:pStyle", "w:suff", "w:lvlText", "w:lvlJc", "w:pPr", "w:rPr"];
             to.kids.sort_by_key(|k| match k {
-                Node::El(k) => order.iter().position(|o| *o == k.name),
-                Node::Text(_) => None,
+                Node::El(k) => order::rank(order::LVL, &key_of(&k.name)),
+                Node::Text(_) => 0,
             });
             *l = to;
         }

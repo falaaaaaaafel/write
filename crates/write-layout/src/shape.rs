@@ -139,6 +139,8 @@ impl Shaped {
 pub struct PageValues {
     pub page: i32,
     pub format: Arc<str>,
+    /// The number of the chapter with the sign after it, if pages show that.
+    pub chapter: Arc<str>,
     pub pages: i32,
     pub section_pages: i32,
 }
@@ -240,12 +242,23 @@ impl Display {
     }
 }
 
+impl PageValues {
+    /// The number of the page as it shows. Spelled out, it has small letters, unlike in lists (HD-11).
+    pub(crate) fn number(&self, format: &str) -> String {
+        let n = number(self.page, format);
+        match format {
+            "cardinalText" | "ordinalText" => format!("{}{}", self.chapter, n.to_lowercase()),
+            _ => format!("{}{n}", self.chapter),
+        }
+    }
+}
+
 fn field_value(code: &str, v: &PageValues) -> Option<String> {
     let mut words = code.split_whitespace();
-    let n = match words.next()?.to_ascii_uppercase().as_str() {
-        "PAGE" => (v.page, &*v.format),
-        "NUMPAGES" => (v.pages, "decimal"),
-        "SECTIONPAGES" => (v.section_pages, "decimal"),
+    let (count, format) = match words.next()?.to_ascii_uppercase().as_str() {
+        "PAGE" => (None, &*v.format),
+        "NUMPAGES" => (Some(v.pages), "decimal"),
+        "SECTIONPAGES" => (Some(v.section_pages), "decimal"),
         _ => return None,
     };
     let switch = words.skip_while(|w| !w.starts_with("\\*")).nth(1).unwrap_or_default();
@@ -256,9 +269,9 @@ fn field_value(code: &str, v: &PageValues) -> Option<String> {
         "ALPHABETIC" => "upperLetter",
         s if s.eq_ignore_ascii_case("arabic") => "decimal",
         s if s.eq_ignore_ascii_case("ordinal") => "ordinal",
-        _ => n.1,
+        _ => format,
     };
-    Some(number(n.0, format))
+    Some(count.map_or_else(|| v.number(format), |n| number(n, format)))
 }
 
 /// Works out what a paragraph shows.
@@ -459,7 +472,7 @@ fn in_run(d: &mut Display, name: &str, obj: &write_doc::model::Obj, at: u32, for
         }
         "w:pgNum" => {
             d.paged = true;
-            d.text(&number(a.values.page, &a.values.format), at, format);
+            d.text(&a.values.number(&a.values.format), at, format);
         }
         "w:separator" => d.object(Object::Rule(Some(144.0)), at, format),
         "w:continuationSeparator" => d.object(Object::Rule(None), at, format),

@@ -275,7 +275,7 @@ fn unlike(a: &Section, b: &Section) -> String {
         ("columns", (&a.columns, a.rule) != (&b.columns, b.rule)),
         ("headers", a.headers != b.headers),
         ("footers", a.footers != b.footers),
-        ("page numbers", a.number_format != b.number_format),
+        ("page numbers", (&a.number_format, a.chapter) != (&b.number_format, b.chapter)),
         ("page borders", a.borders != b.borders),
         ("vertical alignment", a.valign != b.valign),
     ];

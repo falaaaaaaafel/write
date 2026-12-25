@@ -1,6 +1,7 @@
 //! Lays out a document the way Word does: lines, tables, pages.
 //!
 //! Rule numbers such as LH-01 refer to `docs/riset/03-aturan-tata-letak-word.md`.
+mod chapters;
 mod cut;
 pub mod draw;
 mod engine;

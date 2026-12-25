@@ -17,6 +17,11 @@ pub type IdMap<V> = rustc_hash::FxHashMap<NodeId, V>;
 impl NodeId {
     /// Stands for nothing in any document.
     pub const NONE: NodeId = NodeId(0);
+
+    /// Paragraphs that are made up to show something, and that are in no document.
+    pub const fn aside(n: usize) -> NodeId {
+        NodeId(u64::MAX - n as u64)
+    }
 }
 
 /// Stands in the text for anything that is not a character: an image, a field code, a bookmark.
@@ -174,6 +179,11 @@ impl Para {
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
     }
+    /// Whether it holds no more than bookmarks and the like.
+    pub fn shows_nothing(&self) -> bool {
+        let nothing = |o: &Obj| o.kind != ObjKind::InRun || o.name() == "w:lastRenderedPageBreak";
+        self.runs.iter().all(|r| r.obj.as_ref().is_some_and(nothing))
+    }
     /// Runs with the character position where each one starts.
     pub fn spans(&self) -> impl Iterator<Item = (usize, &Run)> {
         self.runs.iter().scan(0, |at, r| {
@@ -285,6 +295,10 @@ impl Block {
             Block::Group(g) => g.id,
             Block::Raw(r) | Block::Section(r) => r.id,
         }
+    }
+    /// Marks between paragraphs, such as the start of a bookmark, are no part of the text.
+    pub fn is_text(&self) -> bool {
+        matches!(self, Block::Para(_) | Block::Group(_))
     }
     /// Whether both are the very same allocation, which means nothing in them changed.
     pub fn same(&self, other: &Block) -> bool {

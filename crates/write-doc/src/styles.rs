@@ -6,7 +6,7 @@ use crate::{
     format::*,
     model::Props,
     order, template,
-    xml::{El, Node, parse_fragment},
+    xml::{El, parse_fragment},
 };
 use std::sync::Arc;
 
@@ -29,10 +29,7 @@ pub struct StyleDraft {
 }
 
 fn put(e: &mut El, part: Option<El>, name: &str) {
-    e.kids.retain(|k| !matches!(k, Node::El(k) if k.name == name));
-    if let Some(part) = part {
-        order::place(e, part, order::STYLE);
-    }
+    order::replace(e, name, part, order::STYLE);
 }
 
 impl StyleDraft {
@@ -146,6 +143,30 @@ impl StyleDraft {
         self.para = f.change_para(self.base(f), None, &self.para, change);
     }
 
+    /// The id it has in the document, or gets there, and its definition.
+    pub(crate) fn define(&self, snap: &Snapshot) -> Result<(Arc<str>, String)> {
+        let known = |id: &Arc<str>| snap.styles.get(&format!("style:{id}")).is_some();
+        let id = match &self.id {
+            Some(id) => id.clone(),
+            None => free_id(snap, self).into(),
+        };
+        let mut e = self.source.clone();
+        e.set("w:styleId", &id);
+        let val = |name: &str, v: &str| El::new(name).with("w:val", v);
+        put(&mut e, Some(val("w:name", &self.name)), "w:name");
+        // Two styles must not be based on each other. The document keeps what it had then.
+        let based = self.based_on.as_ref().filter(|b| **b != id && known(b) && !leads_to(snap, b, &id));
+        put(&mut e, based.map(|b| val("w:basedOn", b)), "w:basedOn");
+        let next = self.next.as_ref().filter(|n| **n != id && known(n));
+        put(&mut e, next.map(|n| val("w:next", n)), "w:next");
+        let props = |name: &str, p: &Props, order: &[&str]| {
+            (!p.is_empty()).then(|| parse_fragment(&format!("<{name}>{}</{name}>", order::join(p, order)))).transpose()
+        };
+        put(&mut e, props("w:pPr", &self.para, order::PPR)?, "w:pPr");
+        put(&mut e, props("w:rPr", &self.run, order::RPR)?, "w:rPr");
+        Ok((id, e.to_string()))
+    }
+
     /// Takes over what a paragraph and its letters say on top of this style.
     pub fn absorb(&mut self, para: &Props, run: &Props) {
         let own = StyleDraft::new("", None, para, run);
@@ -185,27 +206,8 @@ impl Editor<'_> {
 
     /// Puts a style into the document, new or in place of what it was, and returns its id.
     pub fn keep_style(&mut self, d: &StyleDraft) -> Result<Arc<str>> {
-        let snap = self.snapshot().clone();
-        let known = |id: &Arc<str>| snap.styles.get(&format!("style:{id}")).is_some();
-        let id = match &d.id {
-            Some(id) => id.clone(),
-            None => free_id(&snap, d).into(),
-        };
-        let mut e = d.source.clone();
-        e.set("w:styleId", &id);
-        let val = |name: &str, v: &str| El::new(name).with("w:val", v);
-        put(&mut e, Some(val("w:name", &d.name)), "w:name");
-        // Two styles must not be based on each other. The document keeps what it had then.
-        let based = d.based_on.as_ref().filter(|b| **b != id && known(b) && !leads_to(&snap, b, &id));
-        put(&mut e, based.map(|b| val("w:basedOn", b)), "w:basedOn");
-        let next = d.next.as_ref().filter(|n| **n != id && known(n));
-        put(&mut e, next.map(|n| val("w:next", n)), "w:next");
-        let props = |name: &str, p: &Props, order: &[&str]| {
-            (!p.is_empty()).then(|| parse_fragment(&format!("<{name}>{}</{name}>", order::join(p, order)))).transpose()
-        };
-        put(&mut e, props("w:pPr", &d.para, order::PPR)?, "w:pPr");
-        put(&mut e, props("w:rPr", &d.run, order::RPR)?, "w:rPr");
-        self.define("styles", &format!("style:{id}"), Some(&e.to_string()))?;
+        let (id, xml) = d.define(self.snapshot())?;
+        self.define("styles", &format!("style:{id}"), Some(&xml))?;
         Ok(id)
     }
 }

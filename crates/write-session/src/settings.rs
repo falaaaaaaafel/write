@@ -22,6 +22,10 @@ pub struct Settings {
     /// Spaces, tabs, breaks and hidden text show.
     pub signs: bool,
     pub rulers: bool,
+    /// The pane has the headings, and not the pages.
+    pub headings: bool,
+    /// How wide the pane is, in lengths of a window that is not made larger. Without it, as it is at first.
+    pub pane: Option<u16>,
     pub appearance: Appearance,
     /// The pages are dark too while the window is.
     pub dark_page: bool,
@@ -38,6 +42,8 @@ impl Settings {
             match (name, value) {
                 ("marks", v) => s.signs = v == "on",
                 ("rulers", v) => s.rulers = v == "on",
+                ("headings", v) => s.headings = v == "on",
+                ("pane", v) => s.pane = v.parse().ok(),
                 ("window", v) => s.appearance = WAYS.iter().find(|l| l.0 == v).map_or(Appearance::System, |l| l.1),
                 ("dark-page", v) => s.dark_page = v == "on",
                 ("size", v) => s.size = v.parse().ok(),
@@ -52,9 +58,12 @@ impl Settings {
         let on = |b: bool| if b { "on" } else { "off" };
         let window = WAYS.iter().find(|l| l.1 == self.appearance).map_or("", |l| l.0);
         let size = self.size.map_or("system".into(), |n| n.to_string());
+        let pane = self.pane.map_or("usual".into(), |n| n.to_string());
         let lines = [
             ("marks", on(self.signs)),
             ("rulers", on(self.rulers)),
+            ("headings", on(self.headings)),
+            ("pane", &pane),
             ("window", window),
             ("dark-page", on(self.dark_page)),
             ("size", &size),
@@ -75,8 +84,15 @@ mod tests {
     fn they_are_the_same_the_next_time() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Settings::load(Some(dir.path())), Settings::default());
-        let other =
-            Settings { signs: true, rulers: true, appearance: Appearance::Dark, dark_page: true, size: Some(125) };
+        let other = Settings {
+            signs: true,
+            rulers: true,
+            headings: true,
+            pane: Some(320),
+            appearance: Appearance::Dark,
+            dark_page: true,
+            size: Some(125),
+        };
         other.keep(Some(dir.path()));
         assert_eq!(Settings::load(Some(dir.path())), other);
         // A file that someone else wrote, or a later version, does no harm.

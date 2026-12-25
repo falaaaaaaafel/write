@@ -48,8 +48,8 @@ Cara kerjanya sama dengan gelombang 1: uji lebih dulu, dua peninjau terpisah, la
 dan tangkapan layar.
 
 1. **Harian dan mode gelap.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
-2. **Section dan kolom.**
-3. **Bab.** Penomoran bertingkat dan daftar judul.
+2. **Section dan kolom.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
+3. **Bab.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 4. **Field dan rujukan.** Satu mesin field, menggantikan tiga pembaca yang ada sekarang; lalu caption,
    rujukan silang, daftar isi, dan daftar gambar.
 5. **Catatan kaki dan catatan akhir.**

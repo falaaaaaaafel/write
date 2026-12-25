@@ -1,12 +1,13 @@
 //! Writing in an open document: the caret, the keyboard, the clipboard and the file.
 use proptest::prelude::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 use write_doc::{
-    CharChange, Columns, Document, Edge, Keep, Line, PageChange, ParaChange, Pos, Start, Wrapping,
+    Chapter, CharChange, Columns, Document, Edge, Keep, Line, PageChange, ParaChange, Pos, Start, Wrapping,
     format::*,
+    levels::CHAPTERS,
     lists::ListKind,
     model::*,
     table::{AutoFit, Grid, Parts, TableChange},
@@ -14,7 +15,8 @@ use write_doc::{
 };
 use write_layout::{Engine, Layout, Rect, What, section::Section};
 use write_session::{
-    DOCUMENTS, Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Scope, Session, Unit, with_extension,
+    Beside, Chapters, DOCUMENTS, Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Scope, Session,
+    Unit, with_extension,
 };
 
 mod util;
@@ -527,6 +529,15 @@ enum Op {
     List(Option<ListKind>),
     Restart(i32),
     Continue,
+    Chapters(Option<usize>),
+    Levels(bool, usize, i32),
+    /// Moves a chapter before a heading, or to the end.
+    MoveChapter(usize, usize),
+    DeleteChapter(usize),
+    LevelChapter(usize, bool),
+    NewHeading(usize, Beside),
+    LevelParas(bool),
+    MoveParas(bool),
     Style(usize),
     NewStyle,
     Match,
@@ -618,6 +629,8 @@ fn op() -> impl Strategy<Value = Op> {
         on().prop_map(PageChange::Mirrored),
         (300u16..900).prop_map(|n| PageChange::Size(f32::from(n), f32::from(1100 - n))),
         (on(), 0i32..9).prop_map(|(b, n)| PageChange::Numbers("upperRoman".into(), b.then_some(n))),
+        prop::option::of((0..3usize, prop::sample::select(vec!['-', ':'])))
+            .prop_map(|c| PageChange::ChapterNumber(c.map(|(level, sign)| Chapter { level, sign }))),
         (1..4usize, 10u8..40).prop_map(|(n, s)| PageChange::Columns(Columns::even(n, f32::from(s)))),
         starts.clone().prop_map(PageChange::Start),
     ];
@@ -696,6 +709,15 @@ fn op() -> impl Strategy<Value = Op> {
         3 => list.prop_map(Op::List),
         1 => (1..20i32).prop_map(Op::Restart),
         1 => Just(Op::Continue),
+        1 => prop::option::of(0..CHAPTERS).prop_map(Op::Chapters),
+        1 => (any::<bool>(), 0..9usize, 1..5i32).prop_map(|(c, l, n)| Op::Levels(c, l, n)),
+        2 => (0..9usize, 0..9usize).prop_map(|(n, to)| Op::MoveChapter(n, to)),
+        1 => (0..9usize).prop_map(Op::DeleteChapter),
+        2 => (0..9usize, on()).prop_map(|(n, b)| Op::LevelChapter(n, b)),
+        2 => (0..9usize, prop::sample::select(vec![Beside::Before, Beside::After, Beside::Below]))
+            .prop_map(|(n, b)| Op::NewHeading(n, b)),
+        2 => on().prop_map(Op::LevelParas),
+        3 => on().prop_map(Op::MoveParas),
         2 => any::<usize>().prop_map(Op::Style),
         1 => Just(Op::NewStyle),
         1 => Just(Op::Match),
@@ -719,7 +741,10 @@ fn mixed() -> String {
     let link = "<w:p><w:r><w:t>see </w:t></w:r><w:hyperlink r:id=\"rId1\"><w:r><w:t>this link</w:t></w:r></w:hyperlink><w:bookmarkStart w:id=\"1\" w:name=\"b\"/><w:r><w:t>.</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
     let item = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p>";
     let page = "<w:p><w:r><w:t>page </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r><w:r><w:br/><w:t>new line</w:t></w:r></w:p>";
-    link.to_string() + &table() + item + &p(&"some words to wrap ".repeat(12)) + page + "<w:p/>"
+    let chapter =
+        |t: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>");
+    let text = p(&"some words to wrap ".repeat(12));
+    [link, &table(), item, &chapter("one"), &text, page, &chapter("two"), "<w:p/>"].concat()
 }
 
 fn picture(wide: bool) -> NewPicture {
@@ -851,6 +876,27 @@ fn words(s: &Session) -> Vec<String> {
     text.split_whitespace().map(String::from).collect()
 }
 
+/// Every paragraph with text, in no order of the document.
+fn words_of(s: &Session) -> Vec<String> {
+    let mut all: Vec<String> =
+        s.snapshot().body().paras().iter().map(|p| p.plain()).filter(|t| !t.is_empty()).collect();
+    all.sort();
+    all
+}
+
+/// The blocks from a heading to the next one that is no deeper, and what else may have other pages after that
+/// moved.
+fn chapter_blocks(s: &Session, n: usize) -> HashSet<NodeId> {
+    let all = s.headings();
+    let Some(h) = all.get(n) else { return HashSet::new() };
+    let end = all[n + 1..].iter().find(|o| o.level <= h.level).map(|o| o.para);
+    let holds = |b: &Block, id: NodeId| b.find_para(&mut |p| (p.id == id).then_some(())).is_some();
+    let blocks = &s.snapshot().body().blocks;
+    let own = blocks.iter().skip_while(|b| !holds(b, h.para)).take_while(|b| end.is_none_or(|e| !holds(b, e)));
+    // The setup at the end is that of whatever comes last.
+    own.chain(blocks.last()).map(Block::id).collect()
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -917,6 +963,71 @@ proptest! {
                 }
                 Op::Restart(n) => s.restart_numbers(n).unwrap(),
                 Op::Continue => s.continue_numbers().unwrap(),
+                Op::Chapters(n) => {
+                    s.set_chapters(n).unwrap();
+                    prop_assert_eq!(s.chapters(), n.map_or(Chapters::None, Chapters::Scheme));
+                }
+                Op::Levels(chapters, l, start) => {
+                    let mut all = if chapters { s.chapter_levels() } else { s.list_levels() };
+                    all.levels[l].start = start;
+                    all.levels[l].text = format!("({start}) %{}", l + 1);
+                    all.levels[(l + 1) % 9].style = (start > 2).then(|| format!("heading {}", l % 6 + 1));
+                    s.set_levels(&all).unwrap();
+                    prop_assert!(s.level_numbers(&all).is_ok());
+                }
+                Op::MoveChapter(n, to) => {
+                    let (was, heads, words) = (section_of_blocks(&s), s.headings(), words_of(&s));
+                    let inside = chapter_blocks(&s, n);
+                    match s.move_chapter(n, (to < heads.len()).then_some(to)) {
+                        Err(Error::HalfField) => {}
+                        done => done.unwrap(),
+                    }
+                    prop_assert_eq!(words, words_of(&s), "text got lost");
+                    let now = section_of_blocks(&s);
+                    for (id, then) in was.iter().filter(|b| !inside.contains(b.0)) {
+                        prop_assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays: {}", see(&s));
+                    }
+                }
+                Op::DeleteChapter(n) => {
+                    // A header that is still empty goes with the caret.
+                    s.leave_margin().unwrap();
+                    let (was, inside) = (section_of_blocks(&s), chapter_blocks(&s, n));
+                    match s.delete_chapter(n) {
+                        Err(Error::HalfField) => {}
+                        done => done.unwrap(),
+                    }
+                    let now = section_of_blocks(&s);
+                    for (id, then) in was.iter().filter(|b| !inside.contains(b.0)) {
+                        prop_assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays: {}", see(&s));
+                    }
+                }
+                Op::LevelChapter(n, deeper) => {
+                    let (was, can) = (s.headings(), s.can_level(n, deeper));
+                    s.level_chapter(n, deeper).unwrap();
+                    if can {
+                        let level = if deeper { was[n].level + 1 } else { was[n].level - 1 };
+                        prop_assert_eq!(s.headings()[n].level, level);
+                    }
+                }
+                Op::NewHeading(n, beside) => {
+                    let new = s.headings().get(n).filter(|h| h.moves()).map(|h| h.level + usize::from(beside == Beside::Below));
+                    s.add_heading(n, beside).unwrap();
+                    if let Some(level) = new {
+                        s.input("new").unwrap();
+                        let here = s.selection().head.para;
+                        let found = s.headings().iter().find(|h| h.para == here).map(|h| h.level);
+                        prop_assert_eq!(found, Some(level.min(8)));
+                    }
+                }
+                Op::LevelParas(deeper) => s.level_paras(deeper).unwrap(),
+                Op::MoveParas(down) => {
+                    let words = words_of(&s);
+                    match s.move_paras(down) {
+                        Err(Error::HalfField | Error::Merged) => {}
+                        done => done.unwrap(),
+                    }
+                    prop_assert_eq!(words, words_of(&s), "text got lost");
+                }
                 Op::Style(n) => {
                     let all = s.styles();
                     s.use_style(&all[n % all.len()].draft).unwrap();

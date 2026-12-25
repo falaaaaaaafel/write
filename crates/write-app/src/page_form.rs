@@ -15,9 +15,9 @@ use gpui::{
 };
 use std::sync::Arc;
 use write_doc::{
-    PageChange, Start,
+    Chapter, PageChange, Start,
     format::{Edges, VAlign},
-    page::{NUMBERINGS, PAPER_RANGE, PAPERS},
+    page::{CHAPTER_SIGNS, NUMBERINGS, PAPER_RANGE, PAPERS},
 };
 use write_session::{Scope, Session};
 
@@ -430,14 +430,27 @@ impl Form for Entity<PageForm> {
     }
 }
 
+/// What can stand after the number of a chapter, in the order of [`CHAPTER_SIGNS`].
+const SIGNS: [&str; 5] = ["Hyphen (-)", "Period (.)", "Colon (:)", "Em dash (—)", "En dash (–)"];
+
 /// How the pages of a section are numbered.
 pub struct NumberForm {
     look: Entity<Combo>,
+    /// The number of the chapter comes first: that of the headings of a level, and then a sign.
+    chapter: bool,
+    level: Entity<Combo>,
+    sign: Entity<Combo>,
+    /// The levels of headings that have numbers.
+    numbered: [bool; 9],
     from: Entity<Combo>,
     start: Entity<Amount>,
     /// The first section has none before it to go on from.
     first: bool,
     _watch: Vec<Subscription>,
+}
+
+fn heading_name(level: usize) -> SharedString {
+    format!("Heading {}", level + 1).into()
 }
 
 const GOES_ON: &str = "Continue from previous section";
@@ -469,6 +482,11 @@ impl NumberForm {
         );
         let first = s.sections_here().start == 0;
         let goes_on = if first { "Start at 1" } else { GOES_ON };
+        let now = section.chapter.unwrap_or(Chapter { level: 0, sign: '-' });
+        let level = choice("Chapter starts with", (0..9).map(heading_name).collect(), heading_name(now.level));
+        let sign = CHAPTER_SIGNS.iter().position(|s| s.0 == now.sign).unwrap_or(0);
+        let sign = choice("Separator", SIGNS.map(SharedString::from).to_vec(), SIGNS[sign].into());
+        let formats = s.layout().formats.clone();
         let start = section.number_start;
         let from = choice(
             "Page numbering",
@@ -478,27 +496,63 @@ impl NumberForm {
         let start = cx.new(|cx| {
             Amount::new("First number", Measure::Count, (0.0, 32767.0), Some(start.unwrap_or(1) as f32), w, cx)
         });
-        let watch = vec![
-            cx.subscribe(&look, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
-            cx.subscribe(&from, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
-            cx.subscribe(&start, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
-            cx.observe(&from, |_, _, cx| cx.notify()),
-        ];
-        NumberForm { look, from, start, first, _watch: watch }
+        let mut watch: Vec<_> =
+            [&look, &from, &level, &sign].map(|c| cx.subscribe(c, |_, _, _: &Confirmed, cx| cx.emit(Confirmed))).into();
+        watch.push(cx.subscribe(&start, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
+        watch.extend([&from, &level].map(|c| cx.observe(c, |_, _, cx| cx.notify())));
+        NumberForm {
+            look,
+            chapter: section.chapter.is_some(),
+            level,
+            sign,
+            numbered: std::array::from_fn(|n| formats.list_of_heading(n).is_some()),
+            from,
+            start,
+            first,
+            _watch: watch,
+        }
+    }
+
+    /// The level of the headings that chapters start with.
+    fn level(&self, cx: &App) -> usize {
+        let name = self.level.read(cx).value(cx);
+        (0..9).find(|n| heading_name(*n) == name).unwrap_or(0)
+    }
+
+    fn hint(&self, cx: &App) -> SharedString {
+        let level = self.level(cx);
+        if self.chapter && !self.numbered[level] {
+            let name = heading_name(level);
+            return format!("{name} has no number yet. Choose chapter numbers under Home, Multilevel List.").into();
+        }
+        if self.first { "Pages count from the start of the document." } else { "This is for one section." }.into()
     }
 }
 
 impl Render for NumberForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let starts = &*self.from.read(cx).value(cx) == STARTS;
-        let hint = if self.first { "Pages count from the start of the document." } else { "This is for one section." };
-        let choice = |name, c: &Entity<Combo>| line(name, div().w(px(210.0)).child(c.clone())).into_any_element();
+        let hint = self.hint(cx);
+        let choice = |name, c: &Entity<Combo>| line(name, div().w(px(240.0)).child(c.clone())).into_any_element();
         let mut lines = vec![choice("Number format", &self.look), choice("Page numbering", &self.from)];
         if starts {
             lines.push(line("First number", div().w(px(104.0)).child(self.start.clone())).into_any_element());
         }
-        div().flex().flex_col().gap(px(8.0)).child(card(None, lines)).child(
+        let include =
+            switch_line("Include chapter number", "As in 2-1, for the first page of chapter 2.", Some(self.chapter));
+        let include = include.on_click(cx.listener(|f, _, _, cx| {
+            f.chapter = !f.chapter;
+            cx.notify();
+        }));
+        let mut chapter = vec![include.into_any_element()];
+        if self.chapter {
+            chapter.extend([choice("Chapter starts with", &self.level), choice("Separator", &self.sign)]);
+        }
+        div().flex().flex_col().gap(px(8.0)).child(card(None, lines)).child(card(None, chapter)).child(
             div()
+                .id("hint")
+                .role(Role::Status)
+                .aria_label(hint.clone())
                 .px(px(14.0))
                 .flex()
                 .items_center()
@@ -515,7 +569,7 @@ impl Form for Entity<NumberForm> {
         self.clone().into()
     }
     fn size(&self) -> (f32, Option<f32>) {
-        (420.0, None)
+        (460.0, None)
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let f = self.read(cx);
@@ -525,7 +579,11 @@ impl Form for Entity<NumberForm> {
         let starts = &*f.from.read(cx).value(cx) == STARTS;
         f.start.read(cx).changed(cx)?;
         let start = f.start.read(cx).value(cx).filter(|_| starts).map(|n| n as i32);
-        Ok(Some(Deed::change(move |s| s.change_pages(Scope::Sections, &[PageChange::Numbers(format, start)]))))
+        let sign = f.sign.read(cx).value(cx);
+        let sign = SIGNS.iter().position(|s| *s == &*sign).map_or('-', |n| CHAPTER_SIGNS[n].0);
+        let chapter = f.chapter.then(|| Chapter { level: f.level(cx), sign });
+        let changes = [PageChange::Numbers(format, start), PageChange::ChapterNumber(chapter)];
+        Ok(Some(Deed::change(move |s| s.change_pages(Scope::Sections, &changes))))
     }
 }
 

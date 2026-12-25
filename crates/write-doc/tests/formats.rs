@@ -3,6 +3,7 @@ use write_doc::{
     Document, Paper, StyleDraft,
     format::*,
     model::*,
+    numbering::number,
     package::Package,
     xml::{namespace, parse_part},
 };
@@ -174,6 +175,24 @@ fn nu01_nu02_lists_share_a_count_until_one_starts_over() {
 }
 
 #[test]
+fn nu03_where_a_replaced_level_begins_is_for_the_list_to_say() {
+    let own = |more: &str| {
+        let lvl = |l: usize, text: &str, more: &str| {
+            format!(
+                "<w:lvlOverride w:ilvl=\"{l}\"><w:lvl w:ilvl=\"{l}\"><w:start w:val=\"5\"/><w:numFmt w:val=\"decimal\"/>{more}\
+                 <w:lvlText w:val=\"{text}\"/></w:lvl></w:lvlOverride>"
+            )
+        };
+        let both = lvl(0, "(%1)", "") + &lvl(1, "(%2)", more);
+        levels(&[("decimal", "%1.", ""), ("decimal", "%2.", "")])
+            + &format!("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/>{both}</w:num>")
+    };
+    let items = [(1, 0), (1, 1), (1, 0), (1, 1)];
+    assert_eq!(labels(&own(""), &items), ["(1)", "(1)", "(2)", "(1)"]);
+    assert_eq!(labels(&own("<w:lvlRestart w:val=\"0\"/>"), &items), ["(1)", "(1)", "(2)", "(1)"]);
+}
+
+#[test]
 fn nu05_to_nu09_levels_restart_and_combine() {
     let num = "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
     let n = levels(&[("upperRoman", "%1", ""), ("decimal", "%1.%2", ""), ("decimal", "%1.%2.%3", "<w:isLgl/>")]) + num;
@@ -185,6 +204,45 @@ fn nu05_to_nu09_levels_restart_and_combine() {
     assert_eq!(labels(&never, &[(1, 0), (1, 1), (1, 0), (1, 1)]), ["1", "1", "2", "2"]);
     let ahead = levels(&[("decimal", "%1", ""), ("decimal", "%1.%3", "")]) + num;
     assert_eq!(labels(&ahead, &[(1, 1)]), [""]);
+}
+
+#[test]
+fn nu09_legal_numbers_keep_their_leading_zero() {
+    let num = "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let n = levels(&[("upperRoman", "Article %1.", ""), ("decimalZero", "Section %1.%2", "<w:isLgl/>")]) + num;
+    assert_eq!(labels(&n, &[(1, 0), (1, 1), (1, 1)]), ["Article I.", "Section 1.01", "Section 1.02"]);
+}
+
+/// The numbers up to 32767 as Word printed them, for each format it has.
+#[test]
+fn nu17_numbers_read_as_word_writes_them() {
+    let table = include_str!("number-formats.tsv");
+    let rows = table.lines().filter(|l| !l.starts_with('#'));
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let [format, n, want] = row.split('\t').collect::<Vec<_>>()[..] else { panic!("{row}") };
+        assert_eq!(number(n.parse().unwrap(), format), want, "{n} as {format}");
+        seen.insert(format);
+    }
+    assert_eq!(seen.len(), 55);
+    // One of the reader's own, given by example.
+    assert_eq!([number(7, "001, 002, 003, ..."), number(1234, "001, 002, 003, ...")], ["007", "1234"]);
+}
+
+#[test]
+fn nu18_an_empty_paragraph_that_ends_a_section_is_not_counted() {
+    let n = levels(&[("decimal", "%1.", "")]) + "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let p = |sect: &str, runs: &str| {
+        format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>{sect}</w:pPr>{runs}</w:p>")
+    };
+    let text = "<w:r><w:t>x</w:t></w:r>";
+    let mark = "<w:bookmarkStart w:id=\"0\" w:name=\"a\"/><w:bookmarkEnd w:id=\"0\"/>";
+    let body = p("", text) + &p("<w:sectPr/>", mark) + &p("<w:sectPr/>", text) + &p("", "") + &p("", text);
+    let d = open("", &n, &body);
+    let all = Formats::new(d.snapshot()).labels(d.snapshot().body());
+    let got: Vec<_> = d.snapshot().body().paras().iter().map(|p| all.get(&p.id).map(|l| l.text.clone())).collect();
+    let want = [Some("1."), None, Some("2."), Some("3."), Some("4.")];
+    assert_eq!(got, want.map(|w| w.map(String::from)));
 }
 
 #[test]

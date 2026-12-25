@@ -8,7 +8,7 @@ use crate::{
     store::{self, Item, items_of},
     xml::{El, parse_fragment},
 };
-use loro::{LoroMap, LoroText, TreeID, TreeParentId};
+use loro::{LoroMap, LoroText, LoroTree, TreeID, TreeParentId};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -345,6 +345,9 @@ impl Editor<'_> {
         self.doc.snapshot()
     }
 
+    pub(crate) fn node(&self, id: NodeId) -> Result<(LoroTree, TreeID)> {
+        self.doc.node(id)
+    }
     fn text(&self, id: NodeId) -> Result<LoroText> {
         let (tree, at) = self.doc.node(id)?;
         store::text_of(&tree, at)
@@ -410,6 +413,11 @@ impl Editor<'_> {
         let item = Item { ch: OBJECT, props: run.props.clone(), obj };
         self.text(pos.para)?.delete(pos.at, 1)?;
         self.insert_items(pos, &[item]).map(drop)
+    }
+
+    /// Takes one object out of the text, also when it is half of a pair.
+    pub(crate) fn take_object(&mut self, pos: Pos) -> Result<()> {
+        Ok(self.text(pos.para)?.delete(pos.at, 1)?)
     }
 
     /// Deletes a part of a paragraph and returns where it was. That can be further ahead than it began,

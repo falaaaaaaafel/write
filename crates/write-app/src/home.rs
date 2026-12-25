@@ -25,13 +25,14 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use write_doc::{
     CharChange, Edge, ParaChange, SIZE_RANGE, SIZES,
     format::{Align, Baseline, CharFormat, HIGHLIGHTS, LineHeight, LineStyle, Rgb, StyleKind},
+    levels::{CHAPTERS, chapters},
     lists::{BULLETS, ListKind, NUMBERS, OUTLINES},
     numbering::number,
     table::TableChange,
     theme::Paint,
 };
 use write_layout::fonts::{SIGNS, symbol};
-use write_session::{Case, Session, StyleChoice, Toggle};
+use write_session::{Case, Chapters, Session, StyleChoice, Toggle};
 
 /// Where the buttons with a list are in the window.
 pub(crate) type Spots = Rc<RefCell<HashMap<Drop, Bounds<Pixels>>>>;
@@ -182,6 +183,34 @@ fn list_face(signs: Vec<(f32, AnyElement)>) -> AnyElement {
             .child(div().flex_1().h(px(3.0)).rounded(px(1.5)).bg(t.edge))
     };
     div().size_full().px(px(8.0)).flex().flex_col().justify_center().children(signs.into_iter().map(row)).into_any()
+}
+
+/// The ways to number chapters, each with the first of its levels.
+fn chapter_items(s: &Session) -> Vec<Item> {
+    let t = theme();
+    let now = s.chapters();
+    let pick = |n: usize| {
+        let levels = chapters(n);
+        // What the first of each level reads.
+        let label = |l: usize| {
+            let of = |k: usize| number(1, if levels[l].legal && k < l { "decimal" } else { &levels[k].format });
+            (0..=l).fold(levels[l].text.clone(), |t, k| t.replace(&format!("%{}", k + 1), &of(k)))
+        };
+        let labels = [0, 1, 2].map(label);
+        let name = format!("Chapters {}, {}", labels[0], labels[1]);
+        let face: Picture = Rc::new(move || {
+            let row =
+                |(l, label): (usize, &String)| (l as f32 * 7.0, div().flex_none().child(label.clone()).into_any());
+            list_face(labels.iter().enumerate().map(row).collect())
+        });
+        Pick { more: None, name: name.into(), act: Act::Chapters(Some(n)), on: now == Chapters::Scheme(n), face }
+    };
+    vec![
+        Item::Head("Chapter Numbers"),
+        Item::Grid(3, (98.0, 66.0), 6.0, (0..CHAPTERS).map(pick).collect()),
+        Item::act("x", t.quiet, "No Chapter Numbers", Act::Chapters(None), now != Chapters::None),
+        Item::act("sliders-horizontal", t.green, "Customize Chapter Numbers…", Act::ChapterLevels, true),
+    ]
 }
 
 /// The sign of a bullet as it is drawn.
@@ -636,7 +665,11 @@ impl Shell {
                     });
                     (format!("Levels {} {}", name(0), name(1)), ListKind::Outline(i), face)
                 };
-                lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0))
+                let mut items = chapter_items(s);
+                items.push(Item::Head("Lists in the Text"));
+                items.extend(lists((0..OUTLINES.len()).map(kind).collect(), 3, (98.0, 66.0)));
+                items.push(Item::act("sliders-horizontal", t.green, "Define Multilevel List…", Act::ListLevels, true));
+                items
             }
             Drop::Appearance => appearance_items(cx),
             Drop::Position | Drop::Wrap => picture_items(of, s),

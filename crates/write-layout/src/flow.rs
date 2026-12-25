@@ -2,6 +2,7 @@
 mod margin;
 
 use crate::{
+    chapters::Chapters,
     cut::Cut,
     engine::{Engine, Scene, Setting},
     line::{Line, ParaBox, break_lines},
@@ -20,7 +21,6 @@ use write_doc::{
     Snapshot, Which,
     format::{Border, Edges, LineStyle, Merge, ParaFormat, Rgb, TableFloat, VAlign},
     model::{Block, GroupKind, NodeId, Para},
-    numbering::number,
 };
 
 /// A block of the running text. Endnotes follow the body as if they were part of it.
@@ -210,6 +210,9 @@ struct Flow<'a> {
     /// What headers and footers leave for the text, where that is the same on every page: by section,
     /// for even pages or not, and by kind.
     rooms: HashMap<(usize, bool, Which), (Rect, Vec<Hole>)>,
+    chapters: Arc<Chapters>,
+    /// The chapter that the page is in, while headers and footers are added to it.
+    chapter: Option<Arc<str>>,
     /// The number of pages in the document and in the section, as far as it is known.
     pages: i32,
     section_pages: i32,
@@ -243,12 +246,14 @@ pub fn layout(e: &mut Engine, snap: &Arc<Snapshot>) -> Layout {
     }
     secs.last_mut().expect("there is always one").items.end = items.len();
     let secs = Arc::new(secs);
+    let chapters = Arc::new(Chapters::new(&scene, &items, &secs));
 
     let mut past = e.past.take();
     let mut pages = past.as_ref().map_or(1, |p| p.done.len()).max(1) as i32;
     for attempt in 0..3 {
-        let known = past.take().and_then(|p| p.common(&scene, &items, &secs).map(|c| (p, c)));
-        let mut f = Flow::new(e, scene.clone(), std::mem::take(&mut items), secs.clone(), pages, known);
+        let known = past.take().and_then(|p| p.common(&scene, &items, &secs, &chapters).map(|c| (p, c)));
+        let text = std::mem::take(&mut items);
+        let mut f = Flow::new(e, scene.clone(), text, secs.clone(), chapters.clone(), pages, known);
         f.see_margins();
         f.run_all();
         let n = f.done.len() as i32;
@@ -263,6 +268,7 @@ pub fn layout(e: &mut Engine, snap: &Arc<Snapshot>) -> Layout {
             scene: scene.clone(),
             items: f.items,
             sections: secs.clone(),
+            chapters: chapters.clone(),
             starts: f.starts,
             done: f.done,
             stuck,
@@ -274,6 +280,14 @@ pub fn layout(e: &mut Engine, snap: &Arc<Snapshot>) -> Layout {
         return Layout::new(out, secs, scene.formats.clone(), faces, stuck);
     }
     unreachable!("the last attempt returns")
+}
+
+/// How the pages of a section show the number of their chapter.
+fn shown_chapter(s: &Section, number: Option<&Arc<str>>) -> Arc<str> {
+    match (s.chapter, number) {
+        (Some(c), Some(n)) if !n.is_empty() => format!("{n}{}", c.sign).into(),
+        _ => "".into(),
+    }
 }
 
 fn flatten(b: &Block, part: &Arc<str>, mark: Option<&Arc<str>>, out: &mut Vec<Item>) {
@@ -292,6 +306,7 @@ impl<'a> Flow<'a> {
         scene: Arc<Scene>,
         items: Vec<Item>,
         sections: Arc<Vec<Section>>,
+        chapters: Arc<Chapters>,
         pages: i32,
         past: Option<(Past, Common)>,
     ) -> Self {
@@ -363,6 +378,8 @@ impl<'a> Flow<'a> {
             rooms: HashMap::new(),
             pages,
             section_pages: pages,
+            chapters,
+            chapter: None,
             counts_pages: false,
             stuck: 0,
         }
@@ -514,10 +531,19 @@ impl<'a> Flow<'a> {
     }
 
     fn values(&self) -> PageValues {
-        let s = self.section();
+        self.values_in(self.s.section, self.s.page.number)
+    }
+
+    fn values_in(&self, section: usize, page: i32) -> PageValues {
+        let s = &self.sections[section];
+        let chapter = self.chapter.clone().unwrap_or_else(|| {
+            let number = s.chapter.and_then(|c| self.chapters.at(c.level, self.s.item));
+            shown_chapter(s, number)
+        });
         PageValues {
-            page: self.s.page.number,
+            page,
             format: s.number_format.clone(),
+            chapter,
             pages: self.pages,
             section_pages: self.section_pages,
         }
@@ -612,12 +638,7 @@ impl<'a> Flow<'a> {
         }
         let sec = sec.clone();
         let mut body = sec.body();
-        let values = PageValues {
-            page: number,
-            format: sec.number_format.clone(),
-            pages: self.pages,
-            section_pages: self.section_pages,
-        };
+        let values = self.values_in(section, number);
         let mut holes = Vec::new();
         // The numbers in them are filled in later, and do not count as numbers in the text.
         let paged = std::mem::take(&mut self.e.paged);
@@ -2072,14 +2093,24 @@ impl<'a> Flow<'a> {
         self.s.page.back.clear();
         self.s.page.front.clear();
         let mut done = std::mem::take(&mut self.done);
+        let (chapters, sections) = (self.chapters.clone(), self.sections.clone());
+        let mut last: [Option<&Arc<str>>; 9] = [None; 9];
         for d in &mut done {
             let counts = (total, in_section[d.draft.section]);
-            if d.made.as_ref().is_none_or(|m| m.counts.is_some_and(|c| c != counts)) {
+            let section = &sections[d.draft.section];
+            // The first chapter that begins on a page is the one that its header tells.
+            let here = |level| chapters.on(&d.draft.main).find(|h| h.0 == level).map(|h| &h.1);
+            let chapter = shown_chapter(section, section.chapter.and_then(|c| here(c.level).or(last[c.level])));
+            chapters.on(&d.draft.main).for_each(|(level, number)| last[*level] = Some(number));
+            let as_before = |m: &Made| m.chapter == chapter && m.counts.is_none_or(|c| c == counts);
+            if !d.made.as_ref().is_some_and(as_before) {
                 self.e.paged = false;
+                self.chapter = Some(chapter.clone());
                 let page = Arc::new(self.finish_page(&d.draft, counts));
-                d.made = Some(Made { page, counts: self.e.paged.then_some(counts) });
+                d.made = Some(Made { page, chapter, counts: self.e.paged.then_some(counts) });
             }
         }
+        self.chapter = None;
         self.done = done;
         self.done.iter().filter_map(|d| Some(d.made.as_ref()?.page.clone())).collect()
     }
@@ -2096,7 +2127,7 @@ impl<'a> Flow<'a> {
             size: sec.size,
             section: d.section,
             number: d.number,
-            label: number(d.number, &sec.number_format),
+            label: values.number(&sec.number_format),
             body: d.body,
             items: vec![],
             zones: d.zones.clone(),

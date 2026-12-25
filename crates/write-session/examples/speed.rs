@@ -46,6 +46,19 @@ fn main() {
         time(&mut s, "arrow down", 60, &mut |s, _| s.go(Motion::Down, false));
         time(&mut s, "arrow right", 60, &mut |s, _| s.go(Motion::Right, false));
         time(&mut s, "undo", 5, &mut |s, _| s.undo().expect("undo works"));
+        time(&mut s, "list of headings", 12, &mut |s, i| {
+            key(s, i);
+            let t = Instant::now();
+            let found = s.headings().len();
+            if i == 0 {
+                println!("  {found} headings in {:.1?}", t.elapsed());
+            }
+        });
+        let count = s.headings().len();
+        time(&mut s, "move a chapter", 6.min(count), &mut |s, i| {
+            let to = if i % 2 == 0 { Some(0) } else { None };
+            s.move_chapter(if i % 2 == 0 { count - 1 } else { 0 }, to).expect("moving works");
+        });
         time(&mut s, "is it modified", 20, &mut |s, _| assert!(s.modified()));
         time(&mut s, "prepare to save", 5, &mut |s, _| drop(s.draft()));
         time(&mut s, "write the file", 3, &mut |s, _| drop(s.draft().save().expect("saving works")));

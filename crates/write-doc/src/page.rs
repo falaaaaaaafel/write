@@ -1,6 +1,7 @@
 //! Page setup: the paper, its margins, and the headers and footers that stand in them.
 use crate::{
     Editor, Error, Result, StyleDraft,
+    change::twentieths,
     edit::Pos,
     format::{Edges, Formats, VAlign, on, twips},
     lines::Line,
@@ -164,6 +165,29 @@ impl BorderPages {
     }
 }
 
+/// The number of a chapter in front of that of a page, as in 2-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chapter {
+    /// The level of the headings that the number comes from. The highest is 0.
+    pub level: usize,
+    /// What stands between the numbers.
+    pub sign: char,
+}
+
+/// The signs that can stand after the number of a chapter, by their names in files.
+pub const CHAPTER_SIGNS: [(char, &str); 5] =
+    [('-', "hyphen"), ('.', "period"), (':', "colon"), ('—', "emDash"), ('–', "enDash")];
+
+impl Chapter {
+    /// Reads it from the setup of a section.
+    pub fn of(s: &El) -> Option<Chapter> {
+        let e = s.get("w:pgNumType")?;
+        let level = e.attr("w:chapStyle")?.parse::<usize>().ok().filter(|n| (1..=9).contains(n))?;
+        let sign = CHAPTER_SIGNS.iter().find(|s| Some(s.1) == e.attr("w:chapSep")).map_or('-', |s| s.0);
+        Some(Chapter { level: level - 1, sign })
+    }
+}
+
 /// A change to the pages of a section. Lengths are in points.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageChange {
@@ -182,6 +206,8 @@ pub enum PageChange {
     /// How pages are numbered, by the name in files, and the first number when it does not go on
     /// from the section before.
     Numbers(Arc<str>, Option<i32>),
+    /// The number of the chapter in front of those numbers, or none.
+    ChapterNumber(Option<Chapter>),
     /// Where the section begins.
     Start(Start),
     Columns(Columns),
@@ -223,10 +249,6 @@ const LEAST_ROOM: f32 = 28.0;
 /// The narrowest column that Word allows, and the most of them.
 pub const LEAST_COLUMN: f32 = 36.0;
 pub const MOST_COLUMNS: usize = 45;
-
-fn twentieths(points: f32) -> String {
-    format!("{:.0}", points * 20.0)
-}
 
 /// What is known about a page before it is changed.
 struct Now {
@@ -398,19 +420,13 @@ impl PageChange {
             PageChange::FooterFrom(d) => part(s, "w:pgMar").set("w:footer", twentieths(*d)),
             PageChange::FirstDiffers(on) => switch(s, "w:titlePg", *on),
             PageChange::Numbers(format, start) => {
-                let e = part(s, "w:pgNumType");
-                if &**format == "decimal" {
-                    e.unset("w:fmt")
-                } else {
-                    e.set("w:fmt", format)
-                }
-                match start {
-                    Some(n) => e.set("w:start", n),
-                    None => e.unset("w:start"),
-                }
-                if e.attrs.is_empty() {
-                    s.kids.retain(|k| !matches!(k, Node::El(e) if e.name == "w:pgNumType"));
-                }
+                let format = Some(&**format).filter(|f| *f != "decimal");
+                set_numbers(s, [("w:fmt", format), ("w:start", start.map(|n| n.to_string()).as_deref())]);
+            }
+            PageChange::ChapterNumber(c) => {
+                let level = c.map(|c| (c.level + 1).to_string());
+                let sign = c.and_then(|c| CHAPTER_SIGNS[1..].iter().find(|s| s.0 == c.sign)).map(|s| s.1);
+                set_numbers(s, [("w:chapStyle", level.as_deref()), ("w:chapSep", sign)]);
             }
             PageChange::Start(start) => set_start(s, *start),
             PageChange::Columns(c) => set_columns(s, c, now.room().0),
@@ -426,6 +442,20 @@ impl PageChange {
             PageChange::EvenDiffers(_) | PageChange::Mirrored(_) | PageChange::GutterAtTop(_) => {}
         }
         fit_columns(s, now.room().0, above);
+    }
+}
+
+/// Says how pages are numbered. Without anything left to say, nothing is said.
+fn set_numbers(s: &mut El, says: [(&str, Option<&str>); 2]) {
+    let e = part(s, "w:pgNumType");
+    for (name, value) in says {
+        match value {
+            Some(v) => e.set(name, v),
+            None => e.unset(name),
+        }
+    }
+    if e.attrs.is_empty() {
+        s.kids.retain(|k| !matches!(k, Node::El(e) if e.name == "w:pgNumType"));
     }
 }
 
@@ -481,6 +511,11 @@ impl Editor<'_> {
             Some(xml) if xml.starts_with("<w:sectPr") => (parse_fragment(&xml)?, Place::End(last)),
             _ => (El::new("w:sectPr"), Place::After(last)),
         })
+    }
+
+    /// How the pages of a section are set up.
+    pub(crate) fn setup_of(&mut self, section: NodeId) -> Result<El> {
+        Ok(self.setup(section)?.0)
     }
 
     pub(crate) fn change_setup(&mut self, section: NodeId, f: impl FnOnce(&mut El) -> Result<()>) -> Result<()> {

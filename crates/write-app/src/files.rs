@@ -502,7 +502,7 @@ impl Shell {
         ];
         let title = format!("Save changes to “{name}”?");
         let text = "Your changes will be lost if you don’t save them.";
-        self.menu = None;
+        self.close_menu(cx);
         self.question = Some(Question::new(title, text, answers, w, cx));
         w.activate_window();
         cx.notify();

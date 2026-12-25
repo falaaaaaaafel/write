@@ -2,10 +2,12 @@
 //! passes on what the user does, so all of it can be tested without one.
 mod caret;
 mod case;
+mod chapters;
 mod file;
 mod find;
 mod format;
 mod frames;
+mod headings;
 mod heard;
 mod look;
 mod pages;
@@ -25,10 +27,12 @@ mod typing;
 
 pub use caret::{Marked, Motion, Unit};
 pub use case::Case;
+pub use chapters::{Chapters, ListLevels};
 pub use file::{DOCUMENTS, Saved, Saving, private_folder, with_extension};
 pub use find::Query;
 pub use format::{Numbers, StyleChoice};
 pub use frames::{Frame, Framed};
+pub use headings::{Beside, Heading};
 pub use heard::{Drawing, InCell, Line, Step, Told};
 pub use look::{Look, Toggle};
 pub use pages::Margin;

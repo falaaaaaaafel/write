@@ -13,9 +13,9 @@ macro_rules! icons {
 }
 
 icons! {
-    "align-center-horizontal-simple" "align-left-simple" "align-right-simple" "anchor-simple" "arrow-down-right" "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up"
-    "arrow-u-up-left" "arrow-u-up-right" "arrows-clockwise" "arrows-down-up" "arrows-in-line-horizontal"
-    "arrows-in-line-horizontal-fill" "arrows-merge" "arrows-out-line-horizontal" "arrows-out-line-horizontal-fill" "arrows-horizontal"
+    "align-center-horizontal-simple" "align-left-simple" "align-right-simple" "anchor-simple" "arrow-bend-down-right" "arrow-down" "arrow-down-right" "arrow-circle-left" "arrow-circle-right" "arrow-counter-clockwise" "arrow-line-down" "arrow-line-up" "arrow-up"
+    "arrow-u-up-left" "arrow-u-up-right" "arrows-clockwise" "arrows-down-up" "arrows-in-line-horizontal" "arrows-in-line-vertical"
+    "arrows-in-line-horizontal-fill" "arrows-merge" "arrows-out-line-horizontal" "arrows-out-line-horizontal-fill" "arrows-out-line-vertical" "arrows-horizontal"
     "arrows-horizontal-fill" "arrows-vertical" "border-all" "border-all-fill" "border-bottom" "border-inside"
     "border-inside-horizontal" "border-inside-vertical" "border-left" "border-none" "border-outside" "border-right"
     "border-top" "bring-forward" "caret-down" "caret-left" "caret-right" "caret-up" "cell-bottom-center" "cell-bottom-left"

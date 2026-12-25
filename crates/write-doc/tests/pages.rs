@@ -1,6 +1,6 @@
 //! Page setup, headers and footers, as they end up in the file.
 use write_doc::{
-    Document, PageChange::*, Paper, Pos, Which, format::Edges, model::*, package::Package, xml::namespace,
+    Chapter, Document, PageChange::*, Paper, Pos, Which, format::Edges, model::*, package::Package, xml::namespace,
 };
 
 fn open_strict(body: &str, strict: bool) -> Document {
@@ -102,6 +102,26 @@ fn what_is_added_stands_in_the_prescribed_order() {
     );
     change(&mut d, id, &[FirstDiffers(false), Numbers("decimal".into(), None)]);
     assert!(!setups(&d)[0].contains("titlePg") && !setups(&d)[0].contains("pgNumType"));
+}
+
+#[test]
+fn the_number_of_a_chapter_goes_in_front_of_that_of_a_page() {
+    let mut d = open(&(para("a") + "<w:sectPr><w:pgNumType w:fmt=\"upperLetter\" w:chapSep=\"colon\"/></w:sectPr>"));
+    let id = end(&d);
+    let numbers = |d: &Document| {
+        let s = setups(d).remove(0);
+        s.find("<pgNumType").map(|n| s[n..].split_inclusive('>').next().unwrap().to_string()).unwrap_or_default()
+    };
+    change(&mut d, id, &[ChapterNumber(Some(Chapter { level: 1, sign: '—' }))]);
+    assert_eq!(numbers(&d), "<pgNumType fmt=\"upperLetter\" chapSep=\"emDash\" chapStyle=\"2\"/>");
+    // The number of the page is a thing of its own.
+    change(&mut d, id, &[Numbers("decimal".into(), Some(1))]);
+    assert_eq!(numbers(&d), "<pgNumType chapSep=\"emDash\" chapStyle=\"2\" start=\"1\"/>");
+    // A hyphen is what there is without a word about it.
+    change(&mut d, id, &[ChapterNumber(Some(Chapter { level: 0, sign: '-' }))]);
+    assert_eq!(numbers(&d), "<pgNumType chapStyle=\"1\" start=\"1\"/>");
+    change(&mut d, id, &[ChapterNumber(None), Numbers("decimal".into(), None)]);
+    assert_eq!(numbers(&d), "");
 }
 
 #[test]

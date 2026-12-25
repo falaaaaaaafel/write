@@ -1,6 +1,7 @@
 //! What one layout leaves behind for the next. Pages up to a change stay as they are, and so do
 //! the pages after it from the first one that begins the same way as before.
 use crate::{
+    chapters::Chapters,
     engine::{Scene, notes_in},
     flow::{Draft, Item, State},
     page::Page,
@@ -29,6 +30,8 @@ pub(crate) struct Done {
 #[derive(Clone)]
 pub(crate) struct Made {
     pub page: Arc<Page>,
+    /// The number of the chapter that it is in, as it shows.
+    pub chapter: Arc<str>,
     /// Pages in the document and in the section, if the page may show them.
     pub counts: Option<(i32, i32)>,
 }
@@ -37,10 +40,11 @@ pub(crate) struct Past {
     pub scene: Arc<Scene>,
     pub items: Vec<Item>,
     pub sections: Arc<Vec<Section>>,
+    pub chapters: Arc<Chapters>,
     pub starts: Vec<Start>,
     pub done: Vec<Done>,
     pub stuck: usize,
-    /// The number of pages that fields in the text were given, and whether there are any.
+    /// The number of pages that fields in the text were given, and whether there are any about pages.
     pub pages: i32,
     pub counts_pages: bool,
 }
@@ -59,9 +63,9 @@ pub(crate) struct Common {
 impl Past {
     /// Compares with a new version. `None` when something changed that all pages depend on. The
     /// definitions are the same for all that was laid out, or else there is no past.
-    pub fn common(&self, scene: &Scene, items: &[Item], sections: &[Section]) -> Option<Common> {
+    pub fn common(&self, scene: &Scene, items: &[Item], sections: &[Section], chapters: &Chapters) -> Option<Common> {
         let (was, is) = (&self.scene, scene);
-        let counted = self.counts_pages && self.pages != self.done.len() as i32;
+        let counted = self.counts_pages && (self.pages != self.done.len() as i32 || !self.chapters.same(chapters));
         if counted || self.sections.len() != sections.len() {
             return None;
         }

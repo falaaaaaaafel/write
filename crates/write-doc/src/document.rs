@@ -63,7 +63,17 @@ impl Sheet {
         self.entries.iter().map(|(k, _)| k.as_str())
     }
     pub fn get(&self, key: &str) -> Option<El> {
-        self.entries.iter().find(|(k, _)| k == key).and_then(|(_, x)| parse_fragment(x).ok())
+        parse_fragment(self.xml(key)?).ok()
+    }
+    pub(crate) fn xml(&self, key: &str) -> Option<&str> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, x)| &**x)
+    }
+    /// Replaces a definition, or adds one at the end.
+    pub(crate) fn set(&mut self, key: &str, xml: &str) {
+        match self.entries.iter_mut().find(|(k, _)| k == key) {
+            Some((_, x)) => *x = xml.into(),
+            None => self.entries.push((key.to_string(), xml.into())),
+        }
     }
 }
 

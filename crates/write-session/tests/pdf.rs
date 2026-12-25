@@ -2,8 +2,8 @@
 mod util;
 use lopdf::{Dictionary, Document, Object};
 use util::{looks::*, *};
-use write_doc::package::Package;
-use write_session::{PdfWishes, Session};
+use write_doc::{Chapter, PageChange, package::Package};
+use write_session::{PdfWishes, Scope, Session};
 
 fn made(s: &Session, wishes: PdfWishes) -> Document {
     Document::load_mem(&s.pdf(wishes).make().unwrap().bytes).unwrap()
@@ -294,13 +294,21 @@ fn page_numbers_are_those_of_the_document() {
                 let l = d.dereference(&c[1]).unwrap().1.as_dict().unwrap();
                 let style = l.get(b"S").map_or("", |s| str::from_utf8(s.as_name().unwrap()).unwrap());
                 let from = l.get(b"St").map_or(1, |n| n.as_i64().unwrap());
-                (c[0].as_i64().unwrap(), format!("{style}{from}"))
+                let said = l.get(b"P").map(|t| lopdf::decode_text_string(t).unwrap());
+                (c[0].as_i64().unwrap(), said.unwrap_or_else(|_| format!("{style}{from}")))
             })
             .collect()
     };
     assert_eq!(labels(&s), [(0, "r1".to_string()), (1, "D5".into()), (2, "D6".into())]);
     s = open(&(p("one") + NEXT_PAGE + &p("two")));
     assert_eq!(labels(&s), [], "a file that counts from 1 needs none");
+    // The number of the chapter belongs to it.
+    let chapter = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Chapter</w:t></w:r></w:p>";
+    s = open(&(chapter.to_string() + NEXT_PAGE + chapter));
+    s.set_chapters(Some(0)).unwrap();
+    let sign = Chapter { level: 0, sign: '-' };
+    s.change_pages(Scope::Document, &[PageChange::ChapterNumber(Some(sign))]).unwrap();
+    assert_eq!(labels(&s), [(0, "1-1".to_string()), (1, "2-2".into())]);
 }
 
 #[test]

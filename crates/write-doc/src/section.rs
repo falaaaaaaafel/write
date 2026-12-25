@@ -24,16 +24,16 @@ pub(crate) fn reference(footer: bool) -> &'static str {
     if footer { "w:footerReference" } else { "w:headerReference" }
 }
 
-fn is_reference(e: &El) -> bool {
+pub(crate) fn is_reference(e: &El) -> bool {
     [true, false].map(reference).contains(&e.name.as_str())
 }
 
-fn drop_all(s: &mut El, gone: impl Fn(&El) -> bool) {
+pub(crate) fn drop_all(s: &mut El, gone: impl Fn(&El) -> bool) {
     s.kids.retain(|k| !matches!(k, Node::El(e) if gone(e)));
 }
 
 /// Whether both say what is shown in the same place, on the same pages of a section.
-fn same_place(a: &El, b: &El) -> bool {
+pub(crate) fn same_place(a: &El, b: &El) -> bool {
     a.name == b.name && Which::of(a.attr("w:type")) == Which::of(b.attr("w:type"))
 }
 
@@ -47,7 +47,7 @@ fn fill(s: &mut El, from: &El) {
 }
 
 /// Takes over how another section begins: where, with which header, and with which number.
-fn begin_like(s: &mut El, first: &El) {
+pub(crate) fn begin_like(s: &mut El, first: &El) {
     for name in ["w:type", "w:titlePg"] {
         drop_all(s, |e| e.name == name);
         if let Some(e) = first.get(name) {

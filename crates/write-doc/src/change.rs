@@ -5,6 +5,7 @@
 use crate::{
     format::*,
     lines::{Edge, Line, ground, set_side},
+    lists::list_props,
     model::Props,
     theme::Paint,
     xml::{El, Node},
@@ -171,7 +172,7 @@ fn next_size(size: f32, up: bool) -> f32 {
     to.clamp(SIZE_RANGE.0, SIZE_RANGE.1)
 }
 
-fn twentieths(points: f32) -> String {
+pub(crate) fn twentieths(points: f32) -> String {
     format!("{:.0}", points * 20.0)
 }
 
@@ -504,16 +505,13 @@ impl Formats {
     }
 
     fn set_list(&self, p: &Props, list: Option<(i32, usize)>) -> Props {
-        let xml = |num: i32, level: usize| {
-            format!("<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{num}\"/></w:numPr>")
-        };
         let in_lists = self.named("List Paragraph").map(|s| s.id.clone());
         let style = self.style_of(p);
         // The distance from the margin comes with the list.
         let mut out = p.with("ind", None);
         match list {
             Some((num, level)) => {
-                out = out.with("numPr", Some(&xml(num, level)));
+                out = out.with("numPr", Some(&list_props(num, level)));
                 if let Some(id) = in_lists.filter(|_| self.is_default(&style)) {
                     out = out.with("pStyle", Some(&El::new("w:pStyle").with("w:val", id).to_string()));
                 }
@@ -525,7 +523,7 @@ impl Formats {
                 }
                 // A list that comes with the style needs to be told that it does not count here.
                 if self.para(&out, None).list.is_some() {
-                    out = out.with("numPr", Some(&xml(0, 0)));
+                    out = out.with("numPr", Some(&list_props(0, 0)));
                 }
             }
         }

@@ -40,11 +40,6 @@ impl Crossing {
     }
 }
 
-/// Marks between paragraphs, such as the start of a bookmark, are no part of the text.
-fn is_text(b: &Block) -> bool {
-    matches!(b, Block::Para(_) | Block::Group(_))
-}
-
 /// The formatting of a paragraph that has a style and nothing else. Without a name that is the usual one.
 pub(crate) fn styled(style: &str) -> Props {
     let name = format!("<w:pStyle w:val=\"{style}\"/>");
@@ -76,7 +71,7 @@ impl Session {
         if a >= z || sections[a].same_pages(&sections[z]) {
             return Crossing::None;
         }
-        let some = |blocks: &[Block]| blocks.iter().any(is_text);
+        let some = |blocks: &[Block]| blocks.iter().any(Block::is_text);
         let before = !self.edges(from).0 || some(&blocks[sections[a].blocks.start..i]);
         let after = !self.edges(to).1 || some(&blocks[j + 1..sections[z].blocks.end.max(j + 1)]);
         match (before, after) {
@@ -151,7 +146,7 @@ impl Session {
         let start = if columns { Start::Continuous } else { Start::NextPage };
         let snap = self.snapshot().clone();
         let body = &snap.body().blocks;
-        let text = |n: &usize| is_text(&body[*n]);
+        let text = |n: &usize| body[*n].is_text();
         let sections = self.layout().sections.clone();
         let of = |block: usize| sections.iter().position(|s| s.blocks.contains(&block)).unwrap_or(0);
         let mut a = blocks.start;

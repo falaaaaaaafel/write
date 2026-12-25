@@ -11,8 +11,8 @@ use crate::{
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Bounds, BoxShadow, Context, Corners, Div, ElementId, FontWeight, Global,
     Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
-    ScrollHandle, SharedString, SpringAnimation, Stateful, StyleRefinement, Svg, Task, Toggled, Window, canvas, div,
-    fill, point, prelude::*, size, svg,
+    ScrollDelta, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, Stateful, StyleRefinement, Svg, Task,
+    Toggled, Window, canvas, div, fill, point, prelude::*, size, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -770,6 +770,39 @@ fn grouped(name: &'static str, dialog: Option<(&'static str, Act)>, content: imp
 struct Grip {
     /// Where on the thumb it is held, while it is.
     held: Option<Pixels>,
+}
+
+/// How far a list is scrolled, how much of it shows, and how long it is.
+#[derive(Default)]
+pub struct Roll {
+    pub at: f32,
+    pub view: f32,
+    pub total: f32,
+}
+
+impl Roll {
+    pub fn to(&mut self, y: f32) {
+        self.at = y.clamp(0.0, (self.total - self.view).max(0.0));
+    }
+
+    pub fn by(&mut self, e: &ScrollEvent) {
+        let by = match e.delta {
+            ScrollDelta::Pixels(d) => usual(d.y),
+            ScrollDelta::Lines(d) => d.y * 40.0,
+        };
+        self.to(self.at - by);
+    }
+
+    /// Takes a new length.
+    pub fn set(&mut self, total: f32) {
+        self.total = total;
+        self.to(self.at);
+    }
+
+    /// Scrolls no further than needed to show this part whole.
+    pub fn reveal(&mut self, top: f32, bottom: f32) {
+        self.to(self.at.max(bottom - self.view).min(top));
+    }
 }
 
 /// A scroll bar on the right edge of its parent.

@@ -3,7 +3,9 @@ use crate::{
     document::Snapshot,
     xml::{El, parse_fragment},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
+
+pub use crate::numbers::number;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
@@ -18,8 +20,8 @@ pub struct Level {
     pub rpr: El,
     /// The paragraph style that goes with this level.
     pub(crate) style: Option<String>,
-    restart: Option<usize>,
-    legal: bool,
+    pub(crate) restart: Option<usize>,
+    pub(crate) legal: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,11 +35,20 @@ pub enum Suffix {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub text: String,
+    /// Where in the text the number itself is, without words and signs around it.
+    number: Range<usize>,
     pub suffix: Suffix,
     pub align: String,
     pub bullet: bool,
     pub level: usize,
     pub(crate) rpr: El,
+}
+
+impl Label {
+    /// The number itself, without words and signs around it: 1 for Chapter 1, and a for (a).
+    pub fn number(&self) -> &str {
+        &self.text[self.number.clone()]
+    }
 }
 
 #[derive(Debug, Default)]
@@ -92,7 +103,12 @@ impl Numbering {
                     starts.insert(i, s);
                 }
                 if let Some(l) = o.get("w:lvl") {
-                    levels.insert(i, level(l));
+                    let mut l = level(l);
+                    // Where it begins, and begins again, is for the list itself to say (NU-03).
+                    if let Some(Some(of)) = out.abstracts.get(list).and_then(|all| all.get(i)) {
+                        (l.start, l.restart) = (of.start, of.restart);
+                    }
+                    levels.insert(i, l);
                 }
             }
             out.nums.insert(id, Num { list: list.into(), starts, levels });
@@ -203,8 +219,10 @@ impl Counters<'_> {
                 *slot = None;
             }
         }
+        let (text, number) = self.numbering.text(num, at, values);
         Some(Label {
-            text: self.numbering.text(num, at, values),
+            text,
+            number,
             suffix: level.suffix,
             align: level.align.clone(),
             bullet: level.format == "bullet",
@@ -215,12 +233,14 @@ impl Counters<'_> {
 }
 
 impl Numbering {
-    fn text(&self, num: i32, at: usize, values: &[Option<i32>; 9]) -> String {
-        let Some(level) = self.level(num, at) else { return String::new() };
+    /// What a label says, and where the number in it is.
+    fn text(&self, num: i32, at: usize, values: &[Option<i32>; 9]) -> (String, Range<usize>) {
+        let Some(level) = self.level(num, at) else { return Default::default() };
         if level.format == "bullet" {
-            return level.text.clone();
+            return (level.text.clone(), 0..0);
         }
         let mut out = String::new();
+        let mut place: Option<Range<usize>> = None;
         let mut chars = level.text.chars().peekable();
         while let Some(c) = chars.next() {
             let digit = chars.peek().and_then(|d| d.to_digit(10)).filter(|d| c == '%' && *d > 0);
@@ -232,121 +252,15 @@ impl Numbering {
             let l = d as usize - 1;
             if l > at {
                 // A level that is not reached yet voids the whole number (NU-07).
-                return String::new();
+                return Default::default();
             }
             let format = self.level(num, l).map_or("decimal", |l| l.format.as_str());
-            let format = if level.legal { "decimal" } else { format };
+            // Word keeps the zero in front, as in Section 1.01 (NU-09).
+            let format = if level.legal && format != "decimalZero" { "decimal" } else { format };
+            let from = place.map_or(out.len(), |p| p.start);
             out.push_str(&number(values[l].unwrap_or(0), format));
+            place = Some(from..out.len());
         }
-        out
-    }
-}
-
-/// Writes a number in one of the formats used for lists, pages and notes.
-pub fn number(n: i32, format: &str) -> String {
-    let letters = |base: u8| {
-        if n < 1 {
-            return n.to_string();
-        }
-        // After Z comes AA, then BB: the same letter repeated.
-        let i = (n - 1) as usize;
-        char::from(base + (i % 26) as u8).to_string().repeat((i / 26 + 1).min(20))
-    };
-    match format {
-        "none" => String::new(),
-        "upperRoman" => roman(n),
-        "lowerRoman" => roman(n).to_lowercase(),
-        "upperLetter" => letters(b'A'),
-        "lowerLetter" => letters(b'a'),
-        "decimalZero" => format!("{n:02}"),
-        "ordinal" => {
-            let end = match (n % 100, n % 10) {
-                (11..=13, _) => "th",
-                (_, 1) => "st",
-                (_, 2) => "nd",
-                (_, 3) => "rd",
-                _ => "th",
-            };
-            format!("{n}{end}")
-        }
-        "decimalEnclosedCircle" if (1..=20).contains(&n) => {
-            char::from_u32(0x2460 + n as u32 - 1).map(String::from).unwrap_or_default()
-        }
-        "numberInDash" => format!("- {n} -"),
-        "arabicAbjad" | "arabicAlpha" => {
-            const ALPHA: [char; 28] = [
-                'أ', 'ب', 'ت', 'ث', 'ج', 'ح', 'خ', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ع', 'غ', 'ف',
-                'ق', 'ك', 'ل', 'م', 'ن', 'ه', 'و', 'ي',
-            ];
-            const ABJAD: [char; 28] = [
-                'أ', 'ب', 'ج', 'د', 'ه', 'و', 'ز', 'ح', 'ط', 'ي', 'ك', 'ل', 'م', 'ن', 'س', 'ع', 'ف', 'ص', 'ق', 'ر',
-                'ش', 'ت', 'ث', 'خ', 'ذ', 'ض', 'ظ', 'غ',
-            ];
-            let set = if format == "arabicAlpha" { ALPHA } else { ABJAD };
-            usize::try_from(n.saturating_sub(1))
-                .ok()
-                .and_then(|i| set.get(i))
-                .map_or_else(|| n.to_string(), char::to_string)
-        }
-        "hindiNumbers" => n
-            .to_string()
-            .chars()
-            .map(|c| c.to_digit(10).and_then(|d| char::from_u32(0x0660 + d)).unwrap_or(c))
-            .collect(),
-        "chicago" => {
-            let i = n.saturating_sub(1).max(0) as usize;
-            ["*", "†", "‡", "§"][i % 4].repeat((i / 4 + 1).min(20))
-        }
-        _ => n.to_string(),
-    }
-}
-
-fn roman(n: i32) -> String {
-    if !(1..=32767).contains(&n) {
-        return n.to_string();
-    }
-    let mut left = n;
-    let mut out = String::new();
-    for (v, s) in [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ] {
-        while left >= v {
-            out.push_str(s);
-            left -= v;
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::number;
-
-    #[test]
-    fn number_formats() {
-        for (n, f, want) in [
-            (4, "lowerRoman", "iv"),
-            (1999, "upperRoman", "MCMXCIX"),
-            (28, "lowerLetter", "bb"),
-            (112, "ordinal", "112th"),
-            (23, "ordinal", "23rd"),
-            (7, "decimalZero", "07"),
-            (6, "chicago", "††"),
-            (0, "upperRoman", "0"),
-        ] {
-            assert_eq!(number(n, f), want);
-        }
+        (out, place.unwrap_or_default())
     }
 }

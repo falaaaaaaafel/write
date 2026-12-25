@@ -407,6 +407,21 @@ const LISTS: &[(&str, &str, &str)] = &[
     ("Kinds of Multilevel Lists > Levels I. A.", "upperRoman", "%1."),
 ];
 
+const CHAPTERS: &[Case] = &[
+    ("Kinds of Multilevel Lists > Chapters 1, 1.1", "numbering*|<lvlText val=\"%1.%2\"/>"),
+    ("Kinds of Multilevel Lists > Chapters Chapter 1, 1.1", "numbering*|<lvlText val=\"Chapter %1\"/>"),
+    ("Kinds of Multilevel Lists > Chapters BAB I, 1.1", "numbering*|<isLgl/>"),
+    ("Kinds of Multilevel Lists > Chapters BAB I, A.", "numbering*|<lvlText val=\"BAB %1\"/>"),
+    ("Kinds of Multilevel Lists > Chapters Article I., Section 1.01", "numbering*|<lvlText val=\"Article %1.\"/>"),
+    ("Kinds of Multilevel Lists > Chapters I., A.", "numbering*|<numFmt val=\"upperRoman\"/>"),
+    (
+        "Kinds of Multilevel Lists > Chapters 1, 1.1; Kinds of Multilevel Lists > No Chapter Numbers",
+        "numbering*|!<pStyle",
+    ),
+    ("Kinds of Multilevel Lists > Customize Chapter Numbers…", "?Level 9"),
+    ("Kinds of Multilevel Lists > Define Multilevel List…", "?Level 9"),
+];
+
 /// Steps that lead to something else than another look of the text, done by hand in `home`.
 fn commands(h: &mut Hands) {
     h.press("Select All");
@@ -486,7 +501,7 @@ fn home(cx: &mut TestAppContext) {
         assert_eq!(level(&mut h), None, "{steps}");
         h.app.keys("ctrl-z ctrl-z");
     }
-    h.all(STYLES.iter().copied());
+    h.all(STYLES.iter().chain(CHAPTERS).copied());
     colours(&mut h);
     commands(&mut h);
     h.nothing_is_left();

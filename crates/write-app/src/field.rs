@@ -42,6 +42,8 @@ pub struct Field {
     past: Vec<(String, usize, usize)>,
     /// The first press selects all of the text.
     pub whole: bool,
+    /// Which characters stand for something and are not letters of the text.
+    pub signs: Option<fn(char) -> bool>,
     focus: FocusHandle,
     blink: Blink,
     held: bool,
@@ -115,6 +117,7 @@ impl Field {
             marked: None,
             past: vec![],
             whole: false,
+            signs: None,
             focus,
             blink: Blink::default(),
             held: false,
@@ -129,6 +132,11 @@ impl Field {
     }
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Writes something in place of what is selected, as if it was typed.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.put(self.chosen(), text, cx);
     }
 
     /// Puts another text into the box. Nobody is told, as nobody typed it.
@@ -273,17 +281,32 @@ impl Field {
         let (style, t) = (w.text_style(), theme());
         let empty = self.text.is_empty();
         let shown: SharedString = if empty { self.hint.clone() } else { self.text.clone().into() };
-        let run = |len: usize, underline: bool| TextRun {
+        let run = |len: usize, underline: bool, sign: bool| TextRun {
             len,
             font: style.font(),
-            color: if empty { t.faint } else { style.color },
+            color: if empty {
+                t.faint
+            } else if sign {
+                t.accent
+            } else {
+                style.color
+            },
             background_color: None,
             underline: underline.then_some(UnderlineStyle { thickness: px(1.0), ..Default::default() }),
             strikethrough: None,
         };
         let marked = self.marked.clone().unwrap_or(0..0);
-        let runs = [(marked.start, false), (marked.len(), true), (shown.len() - marked.end, false)];
-        let runs: Vec<TextRun> = runs.into_iter().filter(|r| r.0 > 0).map(|(n, u)| run(n, u)).collect();
+        let signs = self.signs.filter(|_| !empty);
+        let look = |(at, c): (usize, char)| (c.len_utf8(), marked.contains(&at), signs.is_some_and(|f| f(c)));
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut last = None;
+        for (len, underline, sign) in shown.char_indices().map(look) {
+            match runs.last_mut().filter(|_| last == Some((underline, sign))) {
+                Some(r) => r.len += len,
+                None => runs.push(run(len, underline, sign)),
+            }
+            last = Some((underline, sign));
+        }
         let line = w.text_system().shape_line(shown, style.font_size.to_pixels(w.rem_size()), &runs, None);
         let (x, room) = (if empty { px(0.0) } else { line.x_for_index(self.head) }, b.size.width - px(2.0));
         self.shift = self.shift.max(x - room).min(x).min((line.width() - room).max(px(0.0))).max(px(0.0));

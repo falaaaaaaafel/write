@@ -90,8 +90,13 @@ fn sheet() -> String {
     );
     let mut para = |id: &str, name: &str, order: u32, next: &str, ppr: &str, rpr: &str| {
         let next = if next.is_empty() { String::new() } else { format!("<w:next w:val=\"{next}\"/>") };
-        // The last ones are for places of their own and not for the gallery.
-        let quick = if order < 99 { "<w:qFormat/>" } else { "" };
+        // The last ones are for places of their own and not for the gallery. Headings that few documents need
+        // are there once something uses them.
+        let quick = match order {
+            99.. => "",
+            _ if matches!(name, "heading 7" | "heading 8" | "heading 9") => "<w:semiHidden/><w:unhideWhenUsed/>",
+            _ => "<w:qFormat/>",
+        };
         s.push_str(&format!(
             "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/>{next}<w:uiPriority w:val=\"{order}\"/>{quick}<w:pPr>{ppr}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>"
         ));
@@ -104,6 +109,9 @@ fn sheet() -> String {
         (22, 160, "1F3FA8", "<w:i/><w:iCs/>"),
         (22, 120, "1F3FA8", ""),
         (22, 120, "5A6684", "<w:i/><w:iCs/>"),
+        (22, 120, "5A6684", ""),
+        (22, 120, "5A6684", "<w:i/><w:iCs/>"),
+        (22, 120, "5A6684", ""),
     ]
     .into_iter()
     .enumerate()

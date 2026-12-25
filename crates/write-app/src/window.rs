@@ -17,6 +17,7 @@ use crate::{
         FONT, Hushed, Strip, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped,
         zoom_slider,
     },
+    level_form::LevelForm,
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
     page_border_form::PageBorderForm,
@@ -88,6 +89,8 @@ pub struct Shell {
     in_table: bool,
     on_picture: bool,
     pub(crate) show_nav: bool,
+    /// The width of the pane before the mouse took hold of its edge.
+    pub(crate) pulled: Option<Option<u16>>,
     pub(crate) show_structure: bool,
     /// The ribbon and the row of its tabs, which may be wider than the window.
     pub(crate) strip: Strip,
@@ -178,6 +181,7 @@ impl Shell {
             in_table: false,
             on_picture: false,
             show_nav: true,
+            pulled: None,
             show_structure: false,
             strip: Strip::default(),
             tab_strip: Strip::default(),
@@ -298,12 +302,19 @@ impl Shell {
         if *act == Act::KeyTips(true) && !alt {
             return;
         }
+        // A chapter that is held stays where it was, and so does the edge of the pane.
+        if *act == Act::Escape && cx.stop_active_drag(w) {
+            if let Some(pane) = self.pulled.take() {
+                choose(cx, |s| s.pane = pane);
+            }
+            return;
+        }
         let tips = self.tips.take();
         if let Some(t) = tips.as_ref().filter(|_| *act == Act::Escape) {
             // Back to the tabs from what is on one of them, and out from there.
             return if t.deep() { self.show_tips(w, cx) } else { self.leave(w, cx) };
         }
-        let menu = self.menu.take();
+        let menu = self.close_menu(cx);
         let open = menu.as_ref().and_then(|m| m.of);
         self.remember(act);
         if *act == Act::Escape {
@@ -384,6 +395,12 @@ impl Shell {
             Act::Discard => self.ask_to_discard(w, cx),
             Act::DiscardNow => self.discard(cx),
             Act::ToggleNav => self.show_nav = !self.show_nav,
+            Act::Headings(on) => choose(cx, |s| s.headings = *on),
+            Act::ShowLevels(count) => self.desk.iter().for_each(|d| {
+                let outline = d.1.read(cx).outline().clone();
+                outline.update(cx, |o, cx| o.show_levels(*count, cx));
+            }),
+            Act::HeadingMenu(n) => self.heading_menu(*n, w, cx),
             Act::Structure => {
                 self.show_structure = !self.show_structure;
                 let on = self.show_structure;
@@ -399,7 +416,7 @@ impl Shell {
             Act::TabStops | Act::Font | Act::Paragraph | Act::NumberValue | Act::NewStyle | Act::ModifyStyle(_) => {
                 self.ask(act, w, cx)
             }
-            Act::Frame | Act::Sort => self.ask(act, w, cx),
+            Act::Frame | Act::Sort | Act::ChapterLevels | Act::ListLevels => self.ask(act, w, cx),
             Act::PageSetup(_) | Act::PageNumbers | Act::MoreColumns | Act::PageBorders => self.ask(act, w, cx),
             Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
             Act::SectionMenu(first, last) => self.section_menu(*first..=*last, w, cx),
@@ -488,6 +505,12 @@ impl Shell {
                 let form = cx.new(|cx| SortForm::new(desk.clone(), there.unwrap_or_default(), w, cx));
                 Dialog::of("Sort", form, 0, desk, w, cx)
             }
+            Act::ChapterLevels | Act::ListLevels => {
+                let of = act == &Act::ChapterLevels;
+                let levels = if of { session.borrow().chapter_levels() } else { session.borrow().list_levels() };
+                let form = cx.new(|cx| LevelForm::new(desk.clone(), levels, measure, w, cx));
+                Dialog::of(if of { "Chapter Numbers" } else { "Multilevel List" }, form, 0, desk, w, cx)
+            }
             Act::NumberValue => {
                 let form = cx.new(|cx| StartForm::new(w, cx));
                 Dialog::of("Set Numbering Value", form, 0, desk, w, cx)
@@ -548,9 +571,18 @@ impl Shell {
         self.dialog = Some((dialog, watch));
     }
 
+    /// Closes the menu, and what it was about has no mark any more.
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) -> Option<Menu> {
+        let menu = self.menu.take()?;
+        if let Some((_, nav)) = &self.desk {
+            nav.read(cx).outline().clone().update(cx, |o, cx| o.ask(None, cx));
+        }
+        Some(menu)
+    }
+
     /// Closes the menu and goes back to the text, or to the dialog that is over it.
     pub(crate) fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         let back = match (&self.dialog, &self.desk) {
             (Some((d, _)), _) => d.focus_handle(cx),
             (_, Some((d, _))) => d.focus_handle(cx),
@@ -888,9 +920,10 @@ impl Shell {
     fn foot(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let (desk, _) = self.desk.clone()?;
         // In a narrow window there is room for what matters most.
-        let beside = if self.show_nav { px(nav::WIDTH + 12.0) } else { px(0.0) };
+        let beside = if self.show_nav { 12.0 + nav::width(window, cx) + nav::EDGE } else { 0.0 };
         // The ruler beside the pages stays free.
-        let left = px(if settings(cx).rulers { ROOM.1 + 12.0 } else { 12.0 });
+        let left = if settings(cx).rulers { ROOM.1 } else { 0.0 } + 12.0 - if self.show_nav { nav::EDGE } else { 0.0 };
+        let (beside, left) = (px(beside), px(left));
         let room = window.viewport_size().width - beside - left - px(16.0);
         let (status, zoom) = (self.status(&desk, room, cx), self.zoom(&desk, room, window, cx));
         let on = |d: Div| d.h(px(34.0)).flex().items_center().occlude();
@@ -958,6 +991,11 @@ impl Render for Shell {
         size::follow(window, cx);
         self.show_look(window, cx);
         self.show_numbers(cx);
+        // The mouse can let go of the edge of the pane anywhere, also outside of the window.
+        if self.pulled.is_some() && !cx.has_active_drag() {
+            self.pulled = None;
+            cx.defer(|cx| choose(cx, |_| ()));
+        }
         cx.set_global(Hushed(self.menu.is_some() || self.dialog.is_some()));
         let t = theme();
         let fill = |v: gpui::StyleRefinement| v.size_full();
@@ -971,19 +1009,22 @@ impl Render for Shell {
             .map(|f| div().absolute().top(px(4.0)).right(px(24.0)).child(appear("find", From::Above, div().child(f))));
         let foot = if self.opening.is_none() { self.foot(window, cx) } else { None };
         let work = div()
+            .id("work")
             .flex_1()
             .min_h_0()
             .flex()
+            .on_drag_move(cx.listener(Self::pull_edge))
             .when_some(nav.filter(|_| self.show_nav), |d, nav| {
                 d.child(
                     island(22.0)
                         .flex_none()
-                        .w(px(nav::WIDTH))
+                        .w(px(nav::width(window, cx)))
                         .ml(px(12.0))
                         .mb(px(12.0))
                         .overflow_hidden()
                         .child(nav.cached(fill(gpui::StyleRefinement::default()))),
                 )
+                .child(self.pane_edge(window, cx))
             })
             .child(
                 div().flex_1().min_w_0().h_full().relative().children(desk).children(foot).children(panel).when_some(

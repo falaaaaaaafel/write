@@ -1235,7 +1235,8 @@ impl Formats {
         let mut out = IdMap::default();
         // Few paragraphs differ in what decides this, and there can be many of them.
         let mut known = HashMap::new();
-        for p in story.paras() {
+        // An empty paragraph that is there only to end a section has no number (NU-18).
+        for p in story.paras().into_iter().filter(|p| !(p.props.has("sectPr") && p.shows_nothing())) {
             let key = (p.props.get("pStyle"), p.props.get("numPr"));
             if let Some(list) = *known.entry(key).or_insert_with(|| self.list_of(p))
                 && let Some(label) = counters.next(list.0, list.1)
@@ -1246,7 +1247,31 @@ impl Formats {
         out
     }
 
-    fn list_of(&self, p: &Para) -> Option<(i32, usize)> {
+    /// The headings that are numbered by their own style, with their level and number. These are the chapters
+    /// that page numbers can begin with (HD-10).
+    pub fn chapters(&self, story: &Story, labels: &IdMap<Label>) -> HashMap<NodeId, (usize, Arc<str>)> {
+        let list = |(num, level)| (self.numbering.list(num), level);
+        let mut known = HashMap::new();
+        let chapter = |p: &Arc<Para>| {
+            let label = labels.get(&p.id)?;
+            let style = self.style_of(&p.props);
+            let of_style = known.entry(style.clone()).or_insert_with(|| {
+                let level = self.info(&style).and_then(|s| heading_level(&s.name))?;
+                Some((level, list(self.list_of_style(&style)?)))
+            });
+            let (level, own) = (*of_style)?;
+            (own == list(self.list_of(p)?)).then(|| (p.id, (level, label.number().into())))
+        };
+        story.paras().into_iter().filter_map(chapter).collect()
+    }
+
+    /// The list and level that come with a paragraph style.
+    pub(crate) fn list_of_style(&self, style: &str) -> Option<(i32, usize)> {
+        self.numbering.level_of(None, self.styles.get(style).and_then(|s| s.ppr.get("numPr")), style)
+    }
+
+    /// The list and level of a paragraph, from itself or its style.
+    pub fn list_of(&self, p: &Para) -> Option<(i32, usize)> {
         let style = self.style_of(&p.props);
         self.numbering.level_of(
             p.props.el("numPr").as_ref(),

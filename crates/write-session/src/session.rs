@@ -38,12 +38,18 @@ pub enum Error {
     Named(String),
     #[error("A style needs a name.")]
     NoName,
-    #[error("Cells that were merged over several rows are in the way of sorting. Split them first.")]
+    #[error("Cells that were merged over several rows are in the way. Split them first.")]
     Merged,
     #[error(
         "There is nothing to sort here. Select paragraphs without a table among them, or put the caret in a list or a table."
     )]
     NothingToSort,
+    #[error(
+        "There is a part of something in here that goes on elsewhere, such as a table of contents. Select all of it first."
+    )]
+    HalfField,
+    #[error("The number of level {0} is too long. It can have up to 31 characters, with up to 9 numbers in it.")]
+    LongNumber(usize),
     #[error("{0}")]
     Edit(write_doc::Error),
     #[error("The PDF could not be made. {0}")]
@@ -86,6 +92,7 @@ pub struct Session {
     pub(crate) hits: RefCell<Option<crate::find::Hits>>,
     pub(crate) choices: RefCell<Option<crate::format::Choices>>,
     pub(crate) table_styles: RefCell<Option<crate::tables::TableStyles>>,
+    pub(crate) outline: RefCell<Option<crate::headings::Headings>>,
 
     pub(crate) selection: Selection,
     /// The page where the caret is. A header shows on many, and is written in on one of them.
@@ -188,6 +195,7 @@ impl Session {
             hits: RefCell::new(None),
             choices: RefCell::new(None),
             table_styles: RefCell::new(None),
+            outline: RefCell::new(None),
             selection: nowhere,
             near: 0,
             away: None,

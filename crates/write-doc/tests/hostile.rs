@@ -31,7 +31,9 @@ fn small<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 #[test]
 fn numbers_stay_short() {
     let all = "none decimal decimalZero upperRoman lowerRoman upperLetter lowerLetter ordinal numberInDash \
-               decimalEnclosedCircle arabicAbjad arabicAlpha hindiNumbers chicago anything";
+               decimalEnclosedCircle arabicAbjad arabicAlpha hebrew1 hebrew2 hindiNumbers hindiConsonants thaiLetters \
+               thaiCounting cardinalText ordinalText vietnameseCounting koreanLegal chineseCountingThousand \
+               japaneseLegal chicago 0000000000000000000000000000000000000000000000000 anything";
     for format in all.split_whitespace() {
         for n in [i32::MIN, -1, 0, 1, 77, 32_767, 1_000_000, i32::MAX] {
             assert!(number(n, format).chars().count() < 200, "{n} as {format}");

@@ -7,7 +7,12 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use write_doc::{CharChange, Editor, Like, ParaChange, Selection, StyleDraft, format::*, lists::ListKind, model::*};
+use write_doc::{
+    CharChange, Editor, Like, ParaChange, Selection, StyleDraft,
+    format::*,
+    lists::{ListKind, list_props},
+    model::*,
+};
 
 /// A style to choose from.
 #[derive(Clone, Debug)]
@@ -232,7 +237,7 @@ impl Session {
 
     // --- Lists ----------------------------------------------------------------------------------
 
-    fn list_of(&self, id: NodeId) -> Option<(i32, usize)> {
+    pub(crate) fn list_of(&self, id: NodeId) -> Option<(i32, usize)> {
         self.layout().shown(id)?.format.list
     }
 
@@ -322,8 +327,7 @@ impl Session {
         self.dress(|e| {
             let new = other(e, num, level)?;
             for (p, level) in rest.iter().zip(levels) {
-                let xml = format!("<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{new}\"/></w:numPr>");
-                e.set_prop(p.id, "numPr", Some(&xml))?;
+                e.set_prop(p.id, "numPr", Some(&list_props(new, level)))?;
             }
             Ok(())
         })
@@ -492,7 +496,7 @@ fn less(p: &Props, gone: impl Fn(&str, &str) -> bool) -> Props {
 }
 
 /// Gives paragraphs a style in place of what was set by hand.
-fn put_on(e: &mut Editor, formats: &Formats, parts: &[Part], id: &Arc<str>) -> write_doc::Result<()> {
+pub(crate) fn put_on(e: &mut Editor, formats: &Formats, parts: &[Part], id: &Arc<str>) -> write_doc::Result<()> {
     for p in parts {
         let now = &p.para.props;
         let new = formats.change_para(id, None, now, &ParaChange::Style(id.clone()));
