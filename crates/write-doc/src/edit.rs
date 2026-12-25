@@ -110,6 +110,12 @@ pub(crate) struct History {
 /// More steps than anyone goes back, few enough to stay small in memory.
 const MAX_STEPS: usize = 5000;
 
+/// The blocks that went from one state of a document to another, and those that came.
+pub(crate) fn exchanged(before: &Snapshot, after: &Snapshot) -> (Vec<Block>, Vec<Block>) {
+    let (old, new): (Vec<_>, Vec<_>) = changes(before, after).into_iter().map(|c| (c.old, c.new)).unzip();
+    (old.concat(), new.concat())
+}
+
 fn changes(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
     let mut out = Vec::new();
     // A part that this step made is there from before it, but without the notes.
@@ -242,9 +248,12 @@ impl Document {
 
     /// The document as it was when its citations were up to date last.
     fn settled(&self) -> Arc<Snapshot> {
-        if let Some(s) = &self.settled {
-            return s.clone();
-        }
+        self.settled.clone().unwrap_or_else(|| self.before_last())
+    }
+
+    /// The document as it was before the last step, or before all steps whose fields are still to be brought up to
+    /// date.
+    fn before_last(&self) -> Arc<Snapshot> {
         let now = self.snapshot();
         let (mut stories, mut sheets) = (now.stories.clone(), now.sheets());
         for step in self.history.done.iter().rev().take_while(|s| s.fresh != Fresh::Yes) {
@@ -257,6 +266,7 @@ impl Document {
     pub fn freshen(&mut self, formats: &Formats, pages: Pages, anew: Option<Pos>) -> Result<Vec<Moved>> {
         let was = self.settled();
         let mut moved = self.freshen_part(|e| e.freshen_cites(Some(&was)))?;
+        moved.extend(self.freshen_part(|e| e.hand_on_authorities(formats, &was))?);
         self.settled = Some(self.snapshot().clone());
         moved.extend(self.freshen_part(|e| e.freshen(formats, pages, anew))?);
         Ok(moved)
@@ -645,37 +655,92 @@ impl Editor<'_> {
         let snap = self.snapshot().clone();
         let story = snap.stories.iter().find(|s| s.para(from.para).is_some()).cloned();
         let story = story.ok_or_else(|| Error::Edit("the selection is outside the document".into()))?;
-        let from = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
-        self.sweep(&story.blocks, from.para, to.para)?;
-        let last = self.para(to.para)?.len();
-        self.delete_in(to.para, 0..to.at)?;
+        let (from, after) = self.empty_between(&story.blocks, from, to)?;
         let ((tree, a), (_, b)) = (self.doc.node(from.para)?, self.doc.node(to.para)?);
         if tree.parent(a) == tree.parent(b) {
-            let after = last - to.at.min(last);
             let kept = self.para(from.para)?.len() + self.para(to.para)?.len().saturating_sub(after);
             self.join(from.para, to.para)?;
             // What began in the one and ended in the other, such as a table of contents, is whole now and goes.
             return Ok(Pos { at: self.delete_in(from.para, from.at..kept)?, ..from });
         }
-        Ok(from)
+        self.gather(from, to.para, after)
+    }
+
+    /// Takes away what is between places in two paragraphs, but not these themselves nor the marks of fields that
+    /// have an end elsewhere. Returns where that was, and how much the second paragraph has after it.
+    pub(crate) fn empty_between(&mut self, blocks: &[Block], from: Pos, to: Pos) -> Result<(Pos, usize)> {
+        let from = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
+        let loose = self.sweep(blocks, from.para, to.para)?;
+        let after = self.para(to.para)?.len().saturating_sub(to.at);
+        self.delete_in(to.para, 0..to.at)?;
+        self.put_loose(from.para, &loose)?;
+        Ok((from, after))
+    }
+
+    /// Puts marks of fields that `sweep` returned at the end of a paragraph.
+    pub(crate) fn put_loose(&mut self, para: NodeId, loose: &[Item]) -> Result<()> {
+        if loose.is_empty() {
+            return Ok(());
+        }
+        let at = self.para(para)?.len();
+        self.insert_items(Pos { para, at }, loose).map(drop)
+    }
+
+    /// What was between `from` and the last `after` characters of another paragraph is gone, and both paragraphs stay.
+    /// The marks of fields that had to be left there come together at `from`, and those of fields that are whole then
+    /// go. Returns where that was.
+    pub(crate) fn gather(&mut self, from: Pos, to: NodeId, after: usize) -> Result<Pos> {
+        let p = self.para(to)?;
+        let left = p.len().saturating_sub(after);
+        let marks: Vec<(usize, Item)> =
+            items_of(&p, 0).into_iter().take(left).enumerate().filter(|(_, i)| i.of_field()).collect();
+        for (at, _) in marks.iter().rev() {
+            self.take_object(Pos { para: to, at: *at })?;
+        }
+        self.put_loose(from.para, &marks.into_iter().map(|m| m.1).collect::<Vec<_>>())?;
+        Ok(Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from })
+    }
+
+    /// The marks of fields in these paragraphs, tables and the like that belong to fields with an end elsewhere.
+    pub(crate) fn loose_in(&mut self, blocks: &[NodeId]) -> Result<Vec<Item>> {
+        let (mut loose, mut open) = (Vec::new(), Vec::new());
+        for id in blocks {
+            let paras = if self.is_para(*id)? { vec![*id] } else { self.paras_in(*id)? };
+            for para in paras {
+                for item in items_of(&self.para(para)?, 0).into_iter().filter(Item::of_field) {
+                    match item.obj.as_ref().map_or(0, Obj::nests) {
+                        1 => open.push(loose.len()),
+                        // One that is all in there leaves nothing.
+                        -1 if let Some(from) = open.pop() => {
+                            loose.truncate(from);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    loose.push(item);
+                }
+            }
+        }
+        Ok(loose)
     }
 
     /// Takes away everything between two paragraphs, but not those themselves. What is left of the first
-    /// one must be known by then.
-    pub(crate) fn sweep(&mut self, blocks: &[Block], from: NodeId, to: NodeId) -> Result<()> {
+    /// one must be known by then. Returns the marks of fields that went although the fields began or end elsewhere.
+    pub(crate) fn sweep(&mut self, blocks: &[Block], from: NodeId, to: NodeId) -> Result<Vec<Item>> {
         let mut state = Sweep { from, to, inside: false, remove: vec![], clear: vec![] };
         state.walk(blocks);
         for id in state.clear {
             self.delete_in(id, 0..usize::MAX)?;
         }
-        let mut lost = Vec::new();
+        let (mut lost, loose) = (Vec::new(), self.loose_in(&state.remove)?);
         for id in state.remove {
             if let Some(end) = self.end_in(id)? {
                 lost.extend(self.para(end)?.props.el("sectPr"));
             }
             self.remove(id)?;
         }
-        self.hand_on(&lost, from, to)
+        self.hand_on(&lost, from, to)?;
+        Ok(loose)
     }
 
     /// Appends paragraph `b` to `a` and removes `b`.
@@ -851,6 +916,11 @@ impl Editor<'_> {
 
     pub(crate) fn part_of(&self, id: NodeId) -> Option<String> {
         self.doc.part_of(id)
+    }
+
+    /// The document as it was before the last step whose fields are still to be brought up to date.
+    pub(crate) fn before_last(&self) -> Arc<Snapshot> {
+        self.doc.before_last()
     }
 
     /// Whether a node is in the text itself, and not in a header, a note or the like.

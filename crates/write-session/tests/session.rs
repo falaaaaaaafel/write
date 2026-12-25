@@ -6,21 +6,24 @@ use std::{
 };
 use write_cite::Cite;
 use write_doc::{
-    Caption, CaptionNumbers, Chapter, CharChange, CiteStyle, Clip, Columns, Contents, Document, Edge, Keep, Line,
-    LinkGoal, Listed, NoteKind, NoteLine, NoteOptions, NotePlace, PageChange, ParaChange, Pos, Reference, Restart,
-    Start, TargetKind, Wrapping,
+    Authorities, Caption, CaptionNumbers, Chapter, CharChange, CiteStyle, Clip, Columns, Contents, Document, Edge,
+    Entry, Index, Keep, Line, LinkGoal, Listed, NoteKind, NoteLine, NoteOptions, NotePlace, PageChange, ParaChange,
+    Pos, Reference, Restart, Start, TargetKind, Wrapping,
+    authorities::{AuthorityMark, AuthorityPlan},
     field::Field,
     format::*,
+    index::{IndexMark, IndexPlan, Paged},
     levels::CHAPTERS,
     lists::ListKind,
     model::*,
+    rich::Rich,
     table::{AutoFit, Grid, Parts, TableChange},
     theme::Paint,
 };
 use write_layout::{Engine, Layout, Rect, What, section::Section};
 use write_session::{
-    Beside, Chapters, DOCUMENTS, Error, Layer, Look, Motion, Motion::*, NewPicture, Query, Safety, Scope, Session,
-    Unit, with_extension,
+    Beside, Chapters, DOCUMENTS, Error, Layer, Listing, Look, Motion, Motion::*, NewPicture, Query, Safety, Scope,
+    Session, Unit, with_extension,
 };
 
 mod util;
@@ -577,6 +580,25 @@ enum Op {
     Refer(Refer),
     Note(Noted),
     Source(Sourced),
+    Index(Indexed),
+}
+
+/// What is done with marks, and with the indexes and tables of authorities made of them.
+#[derive(Clone, Debug)]
+enum Indexed {
+    /// What is selected, or this at the caret. The pages can be bold.
+    Mark(&'static str, bool),
+    /// A court case, and whether the mark says all about it.
+    Case(bool),
+    MarkAll(&'static str),
+    AllCases,
+    /// The marks at the selection say this then, or go.
+    Again(Option<&'static str>),
+    Insert(Option<usize>, bool),
+    Change(Option<usize>, bool),
+    Tables(bool),
+    ChangeTable(bool),
+    Remove,
 }
 
 /// What is done with citations and lists of sources.
@@ -806,8 +828,23 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Sourced::Renew),
         2 => (0..3usize).prop_map(Sourced::Paste),
     ];
+    let entry = || prop::sample::select(vec!["words", "words:some", "Apple; pear:core", ":"]);
+    let columns = || prop::option::of(1..4usize);
+    let indexed = prop_oneof![
+        6 => (entry(), on()).prop_map(|(e, b)| Indexed::Mark(e, b)),
+        2 => on().prop_map(Indexed::Case),
+        2 => prop::sample::select(vec!["words", "Figure", "item"]).prop_map(Indexed::MarkAll),
+        1 => Just(Indexed::AllCases),
+        2 => prop::option::of(entry()).prop_map(Indexed::Again),
+        5 => (columns(), on()).prop_map(|(n, b)| Indexed::Insert(n, b)),
+        4 => (columns(), on()).prop_map(|(n, b)| Indexed::Change(n, b)),
+        2 => on().prop_map(Indexed::Tables),
+        2 => on().prop_map(Indexed::ChangeTable),
+        2 => Just(Indexed::Remove),
+    ];
     prop_oneof![
         12 => sourced.prop_map(Op::Source),
+        12 => indexed.prop_map(Op::Index),
         12 => noted.prop_map(Op::Note),
         2 => (1..4usize, 1..4usize).prop_map(|(r, c)| Op::NewTable(r, c)),
         8 => (any::<usize>(), any::<usize>()).prop_map(|(a, z)| Op::Cells(a, z)),
@@ -990,6 +1027,103 @@ fn sourced(s: &mut Session, what: Sourced) -> Result<(), Error> {
     }
 }
 
+/// How each part of the text that is not in an index or a table looks as a page.
+fn pages_of_text(s: &Session) -> HashMap<NodeId, Section> {
+    let snap = s.snapshot();
+    let mut all = section_of_blocks(s);
+    all.retain(|id, _| snap.body().para(*id).is_some_and(|p| !p.shows_nothing()));
+    all.retain(|id, _| snap.written_at(Pos { para: *id, at: 0 }).is_none());
+    all
+}
+
+fn indexed(s: &mut Session, what: Indexed) -> Result<(), Error> {
+    let index = |columns: Option<usize>, plain: bool| Index {
+        plan: IndexPlan { columns, heading: (!plain).then(|| "A".into()), run_in: plain, ..IndexPlan::default() },
+        leader: plain.then_some('.'),
+    };
+    let table = |category: usize, heading: bool| Authorities {
+        plan: AuthorityPlan { category, heading, passim: heading, ..AuthorityPlan::default() },
+        leader: heading.then_some('-'),
+    };
+    let entry = |text: &str, bold: bool| {
+        let mark = IndexMark::parted(&Rich::plain(text)).unwrap_or_else(|| IndexMark::of(Rich::plain(text)));
+        Entry::Index(IndexMark { paged: Paged { bold, ..Paged::default() }, ..mark })
+    };
+    let case = |told: bool| {
+        let long = told.then(|| Rich::plain("some words, 12"));
+        let category = told.then_some(2);
+        Entry::Authority(AuthorityMark { long, short: "words".into(), category, ..AuthorityMark::default() })
+    };
+    let marks = |s: &Session| s.snapshot().entries(&s.layout().formats).len();
+    let (before, was) = (marks(s), pages_of_text(s));
+    let mut added = 0;
+    match what {
+        Indexed::Mark(..) | Indexed::Case(_) => {
+            let new = match what {
+                Indexed::Mark(text, bold) => match s.selected_term() {
+                    Some(term) => Entry::Index(IndexMark::of(term)),
+                    None => entry(text, bold),
+                },
+                _ => case(matches!(what, Indexed::Case(true))),
+            };
+            // What is worked out from the text can still be waiting for that.
+            s.freshen()?;
+            let (can, looks) = (s.can_mark(), see(s));
+            let done = s.mark_entry(&new);
+            assert_eq!(can, done.is_ok(), "{done:?}: {}", see(s));
+            if can {
+                added = 1;
+                assert!(s.entries_here().iter().any(|e| e.1 == new), "{new:?} is not in {:?}", s.entries_here());
+                // Lists can have another line now, and citations that were pasted read as those here. Nothing else shows.
+                let fields = s.snapshot().body().fields();
+                let lists = fields.iter().any(|f| ["TOC", "TOA", "INDEX"].contains(&f.name().as_str()));
+                assert!(lists || !s.snapshot().citations().is_empty() || looks == see(s), "{looks} is now {}", see(s));
+            }
+        }
+        Indexed::MarkAll(words) => added = s.mark_all(&entry("all of them", false), words)?,
+        Indexed::AllCases => added = s.mark_all(&case(true), "some words")?,
+        Indexed::Again(to) => {
+            let Some((at, _)) = s.entries_here().pop() else { return Ok(()) };
+            if let Some(text) = to {
+                s.change_entry(at, &entry(text, true))?;
+            } else {
+                s.remove_entry(at)?;
+            }
+            assert_eq!(marks(s), before - usize::from(to.is_none()), "{}", see(s));
+            return Ok(());
+        }
+        Indexed::Insert(columns, plain) => {
+            let count = |s: &Session| s.snapshot().body().fields().iter().filter(|f| f.name() == "INDEX").count();
+            let (can, all) = (s.takes_contents(), count(s));
+            s.insert_index(&index(columns, plain))?;
+            assert_eq!(count(s), all + usize::from(can), "{}", see(s));
+        }
+        Indexed::Change(columns, plain) => {
+            if s.list_here() == Some(Listing::Index) {
+                let new = index(columns, plain);
+                s.change_index(&new)?;
+                assert_eq!(s.list_here(), Some(Listing::Index), "{}", see(s));
+                assert_eq!(s.index().map(|x| (x.plan.run_in, x.plan.heading)), Some((plain, new.plan.heading)));
+            }
+        }
+        Indexed::Tables(headed) => s.insert_authorities(&[table(1, headed), table(2, headed)])?,
+        Indexed::ChangeTable(headed) => {
+            if s.list_here() == Some(Listing::Authorities) {
+                let new = table(2, headed);
+                s.change_authorities(&new)?;
+                assert_eq!(s.authorities().map(|t| t.plan), Some(new.plan), "{}", see(s));
+            }
+        }
+        Indexed::Remove => s.remove_list()?,
+    }
+    assert_eq!(marks(s), before + added, "{}", see(s));
+    let now = pages_of_text(s);
+    for (id, then) in &was {
+        assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays looks different: {}", see(s));
+    }
+    Ok(())
+}
+
 fn refer(s: &mut Session, r: Refer) -> Result<(), Error> {
     match r {
         Refer::Caption(above, bare, sign) => {
@@ -1040,7 +1174,7 @@ fn refer(s: &mut Session, r: Refer) -> Result<(), Error> {
             Ok(())
         }
         Refer::RemoveContents => {
-            s.remove_contents().unwrap();
+            s.remove_list().unwrap();
             Ok(())
         }
     }
@@ -1178,9 +1312,20 @@ fn unsound(t: &Group) -> Option<String> {
 }
 
 /// The section of every block of the body.
+/// The section of each block. A header without anything in it is no other than none: text that has none needs one
+/// after a section that has some.
 fn section_of_blocks(s: &Session) -> HashMap<NodeId, Section> {
-    let blocks = &s.snapshot().body().blocks;
-    let all = &s.layout().sections;
+    let snap = s.snapshot();
+    let shows = |part: &str| {
+        let story = snap.stories.iter().find(|s| *s.part == *part);
+        story.is_some_and(|s| s.paras().iter().any(|p| !p.is_empty()))
+    };
+    let mut all = s.layout().sections.to_vec();
+    for x in &mut all {
+        x.headers.retain(|_, part| shows(part));
+        x.footers.retain(|_, part| shows(part));
+    }
+    let blocks = &snap.body().blocks;
     all.iter().flat_map(|x| blocks[x.blocks.clone()].iter().map(|b| (b.id(), x.clone()))).collect()
 }
 
@@ -1332,6 +1477,14 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 let took = sourced(&mut s, what.clone());
                 prop_assert!(matches!(took, Ok(()) | Err(Error::Told)), "{:?}: {:?}: {}", what, took, see(&s));
             }
+            Op::Index(what) => {
+                let took = indexed(&mut s, what.clone());
+                let fine =
+                    matches!(took, Ok(()) | Err(Error::Told | Error::Stays(_) | Error::NoMark | Error::MarkInList));
+                // A narrow page can have no room for the columns.
+                let narrow = matches!(&took, Err(Error::Edit(e)) if e.to_string().contains("too narrow"));
+                prop_assert!(fine || narrow, "{:?}: {:?}: {}", what, took, see(&s));
+            }
             Op::Note(n) => {
                 let (was, before) = (s.snapshot().clone(), s.selection());
                 if let Err(e) = noted(&mut s, n) {
@@ -1340,7 +1493,7 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     prop_assert_eq!(before, s.selection());
                 }
             }
-            Op::Renew(contents) => match if contents { s.renew_contents() } else { s.renew() } {
+            Op::Renew(contents) => match if contents { s.renew_list() } else { s.renew() } {
                 Err(Error::Stays(_)) => {}
                 done => done.unwrap(),
             },
@@ -1381,6 +1534,8 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 prop_assert!(s.level_numbers(&all).is_ok());
             }
             Op::MoveChapter(n, to) => {
+                // A header that is still empty goes with the caret.
+                s.leave_margin().unwrap();
                 let (was, heads, words) = (section_of_blocks(&s), s.headings(), words_of(&s));
                 let inside = chapter_blocks(&s, n);
                 match s.move_chapter(n, (to < heads.len()).then_some(to)) {
@@ -1635,6 +1790,16 @@ fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
         prop_assert!(s.caret().is_some(), "no caret after {}: {}", what, see(&s));
         for t in tables(s.snapshot()) {
             prop_assert_eq!(unsound(&t), None, "after {}", what);
+        }
+        for story in &s.snapshot().stories {
+            let marks =
+                story.paras().into_iter().flat_map(|p| p.runs.iter().filter_map(|r| r.obj.clone()).collect::<Vec<_>>());
+            let mut depth = 0;
+            for o in marks {
+                depth += o.nests();
+                prop_assert!(depth >= 0, "a field without a beginning after {}: {}", what, see(&s));
+            }
+            prop_assert_eq!(depth, 0, "a field without an end after {}: {}", what, see(&s));
         }
         let count: usize = s.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum();
         prop_assert_eq!(s.words(), count);

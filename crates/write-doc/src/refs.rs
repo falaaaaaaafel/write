@@ -6,6 +6,7 @@ use crate::{
     code::Code,
     field::{Bookmark, Field, bookmarks},
     format::{Formats, heading_level},
+    listing::is_filled,
     model::{Block, GroupKind, IdMap, NodeId, Obj, Para, Props, Story},
     numbering::Label,
     toc::apart,
@@ -58,7 +59,7 @@ pub struct Refs<'a> {
     pub(crate) codes: Vec<Code>,
     /// The place of each note in the text, by the paragraphs of the note.
     notes: HashMap<usize, Place>,
-    marks: HashMap<String, Bookmark>,
+    marks: OnceCell<HashMap<String, Bookmark>>,
     lists: Lists,
     counts: HashMap<usize, i32>,
     /// The numbers of each kind of caption, and where they are.
@@ -103,8 +104,9 @@ fn way(code: &Code) -> Option<Way> {
 impl<'a> Refs<'a> {
     pub fn new(snap: &'a Snapshot, formats: &'a Formats, pages: Pages<'a>) -> Self {
         let mut fields: Vec<_> = snap.stories.iter().flat_map(|s| s.fields()).collect();
-        // A table of contents can list anything in a box.
-        let (mut paras, boxes) = with_boxes(snap.body(), fields.iter().any(|f| f.name() == "TOC"));
+        // A table of contents or an index can list anything in a box.
+        let lists = |f: &Field<Pos>| is_filled(&f.name());
+        let (mut paras, boxes) = with_boxes(snap.body(), fields.iter().any(lists));
         let body = paras.len();
         paras.extend(snap.stories[1..].iter().flat_map(|s| s.paras()).cloned());
         let order: IdMap<usize> = paras.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
@@ -123,7 +125,7 @@ impl<'a> Refs<'a> {
             boxes,
             order,
             fields,
-            marks: HashMap::new(),
+            marks: OnceCell::new(),
             notes: HashMap::new(),
             lists: Lists::default(),
             counts: HashMap::new(),
@@ -135,13 +137,6 @@ impl<'a> Refs<'a> {
             depth: Cell::new(0),
             codes,
         };
-        if out.codes.iter().any(|c| c.name.ends_with("REF") || c.name == "SEQ" && c.args.len() > 1 || c.name == "TOC") {
-            let in_boxes: Vec<Block> = out.boxes.keys().map(|n| Block::Para(out.paras[*n].clone())).collect();
-            let marks = snap.stories.iter().flat_map(|s| bookmarks(&s.blocks)).chain(bookmarks(&in_boxes));
-            for (key, mark) in marks {
-                out.marks.entry(key).or_insert(mark);
-            }
-        }
         if out.fields.last().is_some_and(|f| out.place(f.range.start).0 >= body) {
             out.notes = out.notes();
         }
@@ -166,7 +161,7 @@ impl<'a> Refs<'a> {
         self.boxes.get(&self.order[&pos.para]).map_or(pos, |h| h.at)
     }
 
-    fn page_at(&self, pos: Pos) -> Option<PageAt> {
+    pub(crate) fn page_at(&self, pos: Pos) -> Option<PageAt> {
         (self.pages)(self.outside(pos))
     }
 
@@ -182,7 +177,7 @@ impl<'a> Refs<'a> {
 
     /// Where the reader of the text comes past a field. That of a note is where the text refers to it. A header
     /// has no such place.
-    fn passed(&self, n: usize) -> Option<Place> {
+    pub(crate) fn passed(&self, n: usize) -> Option<Place> {
         let place = self.place(self.fields[n].range.start);
         if place.0 < self.body { Some(place) } else { self.notes.get(&place.0).copied() }
     }
@@ -433,11 +428,24 @@ impl<'a> Refs<'a> {
 
     /// What a bookmark is about.
     pub(crate) fn marked(&self, name: &str) -> Option<Range<Pos>> {
-        self.marks.get(&name.to_lowercase()).map(|m| m.range.clone())
+        self.all_marks().get(&name.to_lowercase()).map(|m| m.range.clone())
     }
 
     pub(crate) fn marks(&self) -> impl Iterator<Item = &Bookmark> {
-        self.marks.values()
+        self.all_marks().values()
+    }
+
+    /// The bookmarks by their names in small letters. Most documents have no use for them.
+    fn all_marks(&self) -> &HashMap<String, Bookmark> {
+        self.marks.get_or_init(|| {
+            let in_boxes: Vec<Block> = self.boxes.keys().map(|n| Block::Para(self.paras[*n].clone())).collect();
+            let all = self.snap.stories.iter().flat_map(|s| bookmarks(&s.blocks)).chain(bookmarks(&in_boxes));
+            let mut out = HashMap::new();
+            for (name, mark) in all {
+                out.entry(name).or_insert(mark);
+            }
+            out
+        })
     }
 
     /// The page of a place as that shows its number.

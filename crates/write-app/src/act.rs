@@ -4,7 +4,7 @@ use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::{Path, PathBuf};
 use write_cite::Cite;
 use write_doc::{
-    CharChange, Edge, Errand, Keep, Line, NoteKind, PageChange, ParaChange, Start, Wrapping,
+    CharChange, Edge, Entry, Errand, Keep, Line, NoteKind, PageChange, ParaChange, Pos, Start, Wrapping,
     format::{Align, LineHeight, LineStyle, VAlign},
     lists::ListKind,
     table::TableChange,
@@ -368,9 +368,9 @@ pub enum Act {
     MoreContents,
     Figures,
     ChangeContents,
-    /// Writes the table at the caret anew, so that it looks as its styles say again, or takes it away.
-    UpdateContents,
-    RemoveContents,
+    /// Writes the table or index at the caret anew, so that it looks as its styles say again, or takes it away.
+    UpdateList,
+    RemoveList,
     /// Makes headings of the selected paragraphs, so that tables of contents have them, or plain text.
     ContentsLevel(Option<usize>),
     /// Works out anew all that Write works out from the text, such as numbers and references.
@@ -408,6 +408,18 @@ pub enum Act {
     Zotero(Errand),
     TellZotero(i64),
     LeaveZotero,
+    /// Dialogs for an entry of the index and for a reference to a court or a law. With a place, they are about the
+    /// mark that is there.
+    MarkEntry(Option<Pos>),
+    MarkCitation(Option<Pos>),
+    /// Puts such a mark at what is selected, or wherever these words are.
+    Mark(Entry, Option<String>),
+    DeleteMark(Pos),
+    /// Marks what a list of words in another file says.
+    MarkFromFile,
+    /// Dialogs for an index and for tables of authorities, or for those at the caret.
+    Index,
+    Authorities,
     /// Dialogs: for a caption, for a reference to another place, for bookmarks and for a link.
     Caption,
     CrossReference,
@@ -592,6 +604,8 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-alt-3", Style("Heading 3".into()), None),
         ("ctrl-k", Link, None),
         ("ctrl-shift-f5", Bookmark, None),
+        ("alt-shift-x", MarkEntry(None), None),
+        ("alt-shift-i", MarkCitation(None), None),
         ("f9", UpdateFields, None),
     ];
     let moves = [

@@ -6,6 +6,8 @@ use crate::{
     contents::Table,
     field::{Field, Mark},
     format::{Formats, on},
+    indexing::Renewal,
+    listing::{is_filled, is_list},
     model::{IdMap, NodeId, OBJECT, Obj, ObjKind, Para, Props},
     refs::{Pages, Refs},
     store::Item,
@@ -146,6 +148,7 @@ impl Snapshot {
         let whole = f.result.start.para == f.result.end.para;
         match code.name.as_str() {
             "TOC" => story == 0 && Plan::read(&code).is_some() && self.table_stays(f).is_none(),
+            "INDEX" | "TOA" => story == 0 && self.table_stays(f).is_none(),
             "ADDIN" => self.writes_cites(f),
             "PAGE" | "NUMPAGES" | "SECTION" | "SECTIONPAGES" => true,
             "STYLEREF" if story > 0 => true,
@@ -157,19 +160,43 @@ impl Snapshot {
     /// Which of these stretches of paragraphs have something in them that Write works out.
     pub fn kept_between(&self, formats: &Formats, places: &[(Pos, Pos)]) -> Vec<bool> {
         let refs = Refs::new(self, formats, &|_| None);
+        let own = |found: &mut dyn Iterator<Item = &Field<Pos>>| {
+            let mut found = found.peekable();
+            found.peek().is_some() && found.all(|f| !f.locked)
+        };
+        self.fields_between(places, |n, f| f.locked || self.is_kept(&refs, n, f), own)
+    }
+
+    /// Which of these stretches of paragraphs have a part of a list in them, such as a table of contents or one of
+    /// sources, whether Write keeps that up to date or not.
+    pub fn listed_between(&self, places: &[(Pos, Pos)]) -> Vec<bool> {
+        self.fields_between(places, |_, f| is_list(f), |found| found.next().is_some())
+    }
+
+    /// Whether a place is in a list, see [`Snapshot::listed_between`].
+    pub fn is_listed(&self, pos: Pos) -> bool {
+        let story = self.stories.iter().find(|s| s.para(pos.para).is_some());
+        story.is_some_and(|s| s.has_field_at(pos)) && self.listed_between(&[(pos, pos)])[0]
+    }
+
+    /// Asks about those fields of some kind that are in, or around, each of these stretches of paragraphs.
+    fn fields_between(
+        &self,
+        places: &[(Pos, Pos)],
+        which: impl Fn(usize, &Field<Pos>) -> bool,
+        ask: impl Fn(&mut dyn Iterator<Item = &Field<Pos>>) -> bool,
+    ) -> Vec<bool> {
         let mut order: IdMap<(usize, usize)> = IdMap::default();
         let mut fields = Vec::new();
         for (n, story) in self.stories.iter().enumerate() {
             order.extend(story.paras().iter().enumerate().map(|(i, p)| (p.id, (n, i))));
-            fields.extend(story.fields().into_iter().filter(|f| f.locked || self.is_kept(&refs, n, f)));
+            fields.extend(story.fields().into_iter().filter(|f| which(n, f)));
         }
         let place = |pos: Pos| (order.get(&pos.para).copied(), pos.at);
-        let is_kept = |(a, z): &(Pos, Pos)| {
-            let around = |f: &&Field<Pos>| place(f.range.start) < place(*z) && place(*a) < place(f.range.end);
-            let mut found = fields.iter().filter(around).peekable();
-            found.peek().is_some() && found.all(|f| !f.locked)
+        let ask = |(a, z): &(Pos, Pos)| {
+            ask(&mut fields.iter().filter(|f| place(f.range.start) < place(*z) && place(*a) < place(f.range.end)))
         };
-        places.iter().map(is_kept).collect()
+        places.iter().map(ask).collect()
     }
 }
 
@@ -181,7 +208,7 @@ const DIRTY: &str = "w:dirty";
 
 /// Whether Write works out what a field in the text shows.
 fn is_ours(f: &Field<Pos>) -> bool {
-    matches!(f.name().as_str(), "SEQ" | "STYLEREF" | "REF" | "PAGEREF" | "NOTEREF" | "TOC")
+    is_filled(&f.name()) || matches!(f.name().as_str(), "SEQ" | "STYLEREF" | "REF" | "PAGEREF" | "NOTEREF")
 }
 
 /// Whether what it shows depends on nothing that could be out of date in a file.
@@ -300,13 +327,18 @@ impl Editor<'_> {
         };
         let stale_table = |(n, f)| Table::stale(&refs, &snap, n, whole(f));
         let mut tables: Vec<Table> = refs.fields().iter().enumerate().filter_map(stale_table).collect();
+        let was = || self.before_last();
+        let due = |(n, f)| Renewal::of(&refs, &snap, n, whole(f), &was);
+        let mut renewals: Vec<Renewal> = refs.fields().iter().enumerate().filter_map(due).collect();
         // One that shares a paragraph with the one before it has to wait until that is written.
-        let mut ends: HashSet<NodeId> = HashSet::new();
-        tables.retain(|t| {
-            let apart = t.ends().iter().all(|p| !ends.contains(p));
-            ends.extend(t.ends().into_iter().filter(|_| apart));
+        let mut taken: HashSet<NodeId> = HashSet::new();
+        let mut is_apart = |ends: [NodeId; 2]| {
+            let apart = ends.iter().all(|p| !taken.contains(p));
+            taken.extend(ends.into_iter().filter(|_| apart));
             apart
-        });
+        };
+        tables.retain(|t| is_apart(t.ends()));
+        renewals.retain(|r| is_apart(r.ends()));
         let anew: HashSet<NodeId> = tables.iter().flat_map(Table::loses).collect();
         let (mut out, mut boxes) = (Vec::new(), Boxed::default());
         // From the end on, so that the places of those before stay the same.
@@ -321,6 +353,9 @@ impl Editor<'_> {
             let page = |e: &Entry| refs.page_of(e.about.start).unwrap_or_else(|| "1".into());
             let pages: Vec<String> = t.entries.iter().map(page).collect();
             self.write_table(formats, t, &names, &pages, &mut out)?;
+        }
+        for r in &renewals {
+            self.renew(formats, r, &mut out)?;
         }
         self.keep_boxes(&refs, boxes, &out)?;
         Ok(out)

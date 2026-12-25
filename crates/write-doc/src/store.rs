@@ -74,6 +74,11 @@ impl Item {
     pub fn object(kind: ObjKind, xml: &str, props: &Props) -> Item {
         Item { ch: OBJECT, props: props.clone(), obj: Some(Obj { kind, xml: xml.into() }) }
     }
+
+    /// Whether it is a part of a field that is not its text.
+    pub(crate) fn of_field(&self) -> bool {
+        self.obj.as_ref().is_some_and(|o| matches!(o.name(), "w:fldChar" | "w:instrText"))
+    }
 }
 
 /// Text of an element: Word ignores space at the ends unless told to keep it.

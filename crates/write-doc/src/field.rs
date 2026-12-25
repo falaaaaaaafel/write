@@ -160,11 +160,23 @@ impl Field<Pos> {
     }
 }
 
+/// The code of a field as Word writes it. A tab stands by itself, as one inside the text of a file is a mere blank.
+pub(crate) fn code_items(code: &str, look: &Props) -> Vec<Item> {
+    let mut out = Vec::new();
+    for (n, part) in code.split('\t').enumerate() {
+        out.extend((n > 0).then(|| Item::letter('\t', look)));
+        let text = El::new("w:instrText").with("xml:space", "preserve").text_child(part);
+        out.extend((!part.is_empty()).then(|| Item::object(ObjKind::InRun, &text.to_string(), look)));
+    }
+    out
+}
+
 /// A field as Word writes it. `look` is that of its marks, and `shown` that of its result.
 pub(crate) fn field_items(code: &str, result: &str, look: &Props, shown: &Props) -> Vec<Item> {
-    let text = El::new("w:instrText").with("xml:space", "preserve").text_child(&format!(" {code} "));
     let part = |e: El| Item::object(ObjKind::InRun, &e.to_string(), look);
-    let mut out = vec![part(mark("begin")), part(text), part(mark("separate"))];
+    let mut out = vec![part(mark("begin"))];
+    out.extend(code_items(&format!(" {code} "), look));
+    out.push(part(mark("separate")));
     out.extend(result.chars().map(|c| Item::letter(c, shown)));
     out.push(part(mark("end")));
     out

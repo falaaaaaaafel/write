@@ -112,3 +112,19 @@ fn a_page_number_that_does_not_show_has_a_look_too() {
     s.format(&CharChange::Bold(true)).unwrap();
     assert_eq!(s.look().letter(|c| c.bold), Some(true));
 }
+
+#[test]
+fn places_marked_for_the_index_have_a_sign() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let field = |code: &str| mark("begin") + &format!("<w:r><w:instrText>{code}</w:instrText></w:r>") + &mark("end");
+    let t = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let marks = field("XE \"fig\"") + &field("TA \\s \"fig\"");
+    let line = |fields: &str| format!("<w:p>{}{fields}{}{}</w:p>", t("fig"), t("tree"), field("PAGE"));
+    let s = open(&(line(&marks) + &line(&field("RD other.docx"))));
+    // Several at one place show as one, and other fields are no marks.
+    assert_eq!(signs(&s, 0), [[Sign::Mark, Sign::Paragraph]]);
+    // Another document that lists take in shows in no other way.
+    assert_eq!(signs(&s, 1), [[Sign::Mark, Sign::Paragraph]]);
+    let b = s.layout().shown(s.snapshot().body().paras()[0].id).unwrap().clone();
+    assert_eq!(b.signs(0)[0].from, b.caret_x(0, 3));
+}

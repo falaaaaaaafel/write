@@ -774,8 +774,8 @@ impl Desk {
             Act::Contents(levels, titled) => {
                 _ = self.edit(cx, |s| s.insert_contents(&Contents::headings(*levels), *titled));
             }
-            Act::UpdateContents => drop(self.edit(cx, Session::renew_contents)),
-            Act::RemoveContents => drop(self.edit(cx, Session::remove_contents)),
+            Act::UpdateList => drop(self.edit(cx, Session::renew_list)),
+            Act::RemoveList => drop(self.edit(cx, Session::remove_list)),
             Act::ContentsLevel(level) => drop(self.edit(cx, |s| s.set_contents_level(*level))),
             Act::DeleteCitation => {
                 let here = self.session.borrow().citation_here();
@@ -786,8 +786,9 @@ impl Desk {
             Act::SourceList(title) => drop(self.edit(cx, |s| s.insert_source_list(*title))),
             Act::UpdateCitations => drop(self.edit(cx, Session::renew_citations)),
             Act::UpdateAll => drop(self.edit(cx, Session::renew)),
-            Act::UpdateFields => drop(self.edit(cx, |s| match s.contents_here() {
-                Some(_) => s.renew_contents(),
+            Act::DeleteMark(at) => drop(self.edit(cx, |s| s.remove_entry(*at))),
+            Act::UpdateFields => drop(self.edit(cx, |s| match s.list_here() {
+                Some(_) => s.renew_list(),
                 None => s.renew(),
             })),
             Act::OpenLink => {

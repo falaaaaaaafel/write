@@ -330,7 +330,7 @@ fn what_can_be_seen_makes_no_room_for_a_table() {
     for (content, kept) in [(floating, "wp:anchor"), (formula, "m:oMathPara"), (half, "w:name=\"half\"")] {
         let mut d = open(&(p(content) + &p("<w:bookmarkEnd w:id=\"7\"/>") + &heading(1, "One")));
         let here = at(&d, 0, 0);
-        d.edit(None, |e| e.insert_contents(here, &Contents::headings(3), false, &mut Vec::new()).map(|()| None))
+        d.edit(None, |e| e.insert_contents(here, &Contents::headings(3), false, &mut Vec::new()).map(|_| None))
             .unwrap();
         freshen(&mut d);
         assert!(part(&d, "word/document.xml").contains(kept), "{kept}");
@@ -437,6 +437,6 @@ fn a_table_parts_styles_as_the_document_does() {
     let plan = Plan { styles: vec![("BAB".into(), 1), ("Sub".into(), 2)], ..Plan::default() };
     let here = at(&d, 0, 0);
     let c = Contents { plan, leader: None };
-    d.edit(None, |e| e.insert_contents(here, &c, false, &mut Vec::new()).map(|()| None)).unwrap();
+    d.edit(None, |e| e.insert_contents(here, &c, false, &mut Vec::new()).map(|_| None)).unwrap();
     assert!(part(&d, "word/document.xml").contains("\\t \"BAB;1;Sub;2\""));
 }

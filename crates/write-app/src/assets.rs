@@ -40,7 +40,8 @@ icons! {
     "article" "article-fill" "arrows-clockwise-fill" "subtitles-fill" "arrow-bend-up-right" "arrow-bend-up-right-fill"
     "arrow-square-out" "globe-simple" "asterisk" "eye" "text-superscript-fill"
     "quotes" "quotes-fill" "books" "books-fill" "plugs-connected" "plugs-connected-fill" "book" "book-open" "newspaper"
-    "graduation-cap" "scales" "file-text" "chats-circle"
+    "graduation-cap" "scales" "scales-fill" "file-text" "chats-circle"
+    "tag" "tag-fill" "text-columns" "text-columns-fill" "gavel" "gavel-fill" "file-magnifying-glass"
 }
 
 /// Whether there is an icon with this name.

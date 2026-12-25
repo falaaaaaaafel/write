@@ -254,3 +254,48 @@ Sepuluh baris terakhir ditemukan oleh uji acak, bukan oleh peninjau.
 - Teks sitasi yang diubah tangan di Word dihormati, tetapi di Write sendiri belum ada cara mengubahnya. Yang diketik di dalam sitasi ditolak.
 - Dokumen dengan sitasi berbentuk bookmark hanya bisa dibaca.
 - Pratinjau di dialog dihitung pada setiap ketikan: 0,08 detik di dokumen berisi 1.500 sitasi.
+
+## Tahap 7: indeks dan rujukan hukum
+
+Bentuk tanda, baris, dan section-nya diukur dari dokumen buatan Word dan ditulis di `riset/06-indeks.md`.
+
+| Temuan | Sekarang |
+| --- | --- |
+| Menandai dari berkas daftar kata menaruh tanda di tengah kata, atau di dalam kode tanda lain, bila istilahnya tumpang tindih seperti `Vitamin` dan `Vitamin C` | Tandanya berdampingan, masing-masing tepat di belakang katanya |
+| Tanda bisa ditaruh di dalam daftar isi atau indeks, lalu hilang ketika daftarnya ditulis ulang | Ditolak, dengan pesan yang menyebut sebabnya |
+| Menghapus teks melewati beberapa paragraf meninggalkan ujung field tanpa pasangannya | Ujungnya ikut terhapus atau tetap bersama field-nya |
+| Setiap kali kolom indeks diganti di dokumen dengan "Different First Page", bertambah satu pemisah section dan satu paragraf kosong | Jumlah section tetap, dan setelah indeksnya dihapus dokumen kembali seperti semula |
+| Menghapus semua tanda sekaligus tidak mengubah indeksnya | Indeksnya mengatakan tidak ada entri. Daftar yang tandanya sudah hilang sejak dokumen dibuka tetap dibiarkan |
+| Menghapus paragraf yang memuat rujukan lengkap sebuah perkara mengeluarkan perkara itu dari daftar, padahal masih dirujuk di tempat lain | Rujukan berikutnya menerima teks lengkapnya |
+| Tabel yang diganti kategorinya tetap berjudul kategori lama, dan yang sempat kosong berjudul "No table of authorities entries found." | Judulnya benar. Judul yang diganti penulis tetap |
+| Indeks satu kolom di teks berkolom dua tampil dalam dua kolom | Punya section sendiri dengan satu kolom, seperti di Word |
+| Nomor halaman rata kanan tetap di tempat lama setelah margin atau kolomnya diubah | Mengikuti tepi kolomnya |
+| Tab di kode field ditulis sebagai karakter tab, yang di berkas berarti spasi | Ditulis seperti Word |
+| Satu halaman tertulis dua kali di dekat sebuah rentang: `1, 1–2, 1` | `1, 1–2` |
+| Tanda yang disimpan sebagai field sederhana tidak terbaca | Terbaca |
+| Dialog menawarkan kolom untuk indeks di sel tabel, yang tidak bisa punya kolom | Pilihannya tidak ditampilkan |
+| Di dokumen yang daftarnya memuat dokumen lain (field `RD`), indeks baru masuk tanpa isi dan tanpa pesan | Ditolak, dengan pesan yang menyebut sebabnya. Tempat field-nya terlihat di tampilan ¶ |
+| Mengubah indeks kadang memindahkan kursor ke indeks lain di dekatnya | Kursornya tetap di indeks yang diubah |
+
+### Ukuran
+
+- **Dibandingkan dengan isi yang disimpan Word:** 38 indeks dan daftar rujukan hukum di 23 dokumen. Dari 456 baris,
+  448 sama teksnya dan 377 juga sama nomor halamannya. Delapan baris yang berbeda ada di dokumen uji yang isinya
+  sengaja tidak cocok dengan tandanya, atau yang tandanya hilang. Sisanya beda halaman, karena dokumennya sudah
+  disunting setelah indeksnya dibuat atau pergantian halamannya berbeda.
+- **Buka lalu simpan** 10.573 berkas: 10.453 tanpa kehilangan, 0 dengan kehilangan, 89 bukan dokumen Word, 31 rusak
+  sejak semula.
+- **Halaman sama dengan Word** tidak berubah: 97,1 % dan 91,5 % di kumpulan utama, 78,8 % dan 75,5 % di kumpulan kedua.
+- **Kecepatan** per ketukan di 200 halaman: 18 sampai 22 ms.
+- **Uji acak** 48.000 rangkaian perintah lolos setelah perbaikan terakhir.
+
+### Belum
+
+- Bahasa pengurutan indeks tidak bisa dipilih. Yang tertulis di dokumen (`\z`) dihormati, dan indeks baru memakai
+  bahasa dokumennya.
+- Belum ada pilihan rupa siap pakai (Classic, Fancy, Modern). Rupanya mengikuti style `Index 1` sampai `Index 9`.
+- Kategori rujukan hukum tidak bisa diberi nama sendiri; nomor 8 sampai 16 tampil sebagai nomor.
+- Tidak ada "Next Citation", dan dialognya tertutup setelah satu tanda.
+- Perkara yang sisa tandanya hanya ada di kotak teks tidak menerima teks lengkap dari tanda yang dihapus.
+- Dua hal di Word belum dipastikan: cara membaca `\“` di kode tanda, dan apa yang tampil untuk perkara yang tidak punya
+  rujukan lengkap.

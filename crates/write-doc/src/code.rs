@@ -1,16 +1,40 @@
 //! What a field is told to do: its name, what it is about, and its switches, such as `\h`. And how numbers look
 //! that a field shows.
-use crate::numbering::number;
+use crate::{listing::is_filled, model::Props, numbering::number, rich::Rich};
 
-/// The code of a field in its parts.
+/// The code of a field in its parts. Where the looks of its words matter, these are [`Rich`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Code {
+pub struct Code<T = String> {
     /// In capitals, such as `PAGE`.
     pub name: String,
     /// The words that belong to no switch, such as the name of a bookmark.
-    pub args: Vec<String>,
+    pub args: Vec<T>,
     /// The letter of each switch in lower case, with the word that belongs to it.
-    switches: Vec<(char, String)>,
+    switches: Vec<(char, T)>,
+}
+
+/// What a word of a code is kept as.
+trait Word: Default {
+    fn put(&mut self, letter: char, look: &Props);
+    fn text(&self) -> String;
+}
+
+impl Word for String {
+    fn put(&mut self, letter: char, _: &Props) {
+        self.push(letter);
+    }
+    fn text(&self) -> String {
+        self.clone()
+    }
+}
+
+impl Word for Rich {
+    fn put(&mut self, letter: char, look: &Props) {
+        self.push(letter, look);
+    }
+    fn text(&self) -> String {
+        Rich::text(self)
+    }
 }
 
 /// The switches of a field that are followed by a word of their own.
@@ -31,29 +55,26 @@ fn takes_word(field: &str, switch: char) -> bool {
     "*#@".contains(switch) || of.contains(switch)
 }
 
-impl Code {
-    pub fn read(code: &str) -> Code {
-        let mut out = Code::default();
-        // What follows this name is for the program that wrote it, and can be long.
-        if code.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("ADDIN")) {
-            out.name = "ADDIN".into();
-            return out;
-        }
+impl<T> Code<T> {
+    pub fn has(&self, switch: char) -> bool {
+        self.switches.iter().any(|s| s.0 == switch)
+    }
+}
+
+#[expect(private_bounds, reason = "only for the two kinds of words in this module")]
+impl<T: Word> Code<T> {
+    fn of<'a>(letters: impl Iterator<Item = (char, &'a Props)>) -> Code<T> {
+        let mut out = Code { name: String::new(), args: Vec::new(), switches: Vec::new() };
         // The switch that waits for its word.
         let mut waits = false;
-        for word in split(code) {
-            match word {
-                Word::Switch(c) => {
-                    out.switches.push((c, String::new()));
+        for piece in split::<T>(letters) {
+            match piece {
+                Piece::Switch(c) => {
+                    out.switches.push((c, T::default()));
                     waits = takes_word(&out.name, c);
                 }
-                Word::Text(t) if out.name.is_empty() && out.switches.is_empty() => {
-                    // A sum needs no blank after its sign.
-                    let (name, rest) = t.split_at(if t.starts_with('=') { 1 } else { t.len() });
-                    out.name = name.to_uppercase();
-                    out.args.extend((!rest.is_empty()).then(|| rest.to_string()));
-                }
-                Word::Text(t) => match out.switches.last_mut().filter(|_| waits) {
+                Piece::Text(t) if out.name.is_empty() && out.switches.is_empty() => out.name = t.text().to_uppercase(),
+                Piece::Text(t) => match out.switches.last_mut().filter(|_| waits) {
                     Some(s) => (s.1, waits) = (t, false),
                     None => out.args.push(t),
                 },
@@ -61,14 +82,38 @@ impl Code {
         }
         out
     }
+}
 
-    pub fn has(&self, switch: char) -> bool {
-        self.switches.iter().any(|s| s.0 == switch)
+impl Code<Rich> {
+    pub(crate) fn read_rich(code: &Rich) -> Code<Rich> {
+        Code::of(code.letters())
+    }
+
+    pub(crate) fn after(&self, switch: char) -> Option<&Rich> {
+        self.switches.iter().find(|s| s.0 == switch).map(|s| &s.1)
+    }
+}
+
+impl Code {
+    pub fn read(code: &str) -> Code {
+        // What follows this name is for the program that wrote it, and can be long.
+        if code.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("ADDIN")) {
+            return Code { name: "ADDIN".into(), ..Code::default() };
+        }
+        let look = Props::default();
+        Code::of(code.chars().map(|c| (c, &look)))
     }
 
     /// The word after a switch. Empty for one that stands alone.
     pub fn after(&self, switch: char) -> Option<&str> {
         self.switches.iter().find(|s| s.0 == switch).map(|s| s.1.as_str())
+    }
+
+    /// The same without the backslashes that only say that the sign after them is one like any other.
+    pub fn own(&self, switch: char) -> Option<String> {
+        let mut letters = self.after(switch)?.chars();
+        let next = || letters.next().and_then(|c| if c == '\\' { letters.next() } else { Some(c) });
+        Some(std::iter::from_fn(next).collect())
     }
 
     /// The words after all switches of one kind.
@@ -138,8 +183,11 @@ impl std::fmt::Display for Code {
         // Word does not mind quotes that nothing needs, and has them around most words itself.
         let sign = |c: char| !c.is_alphanumeric() && c != '_';
         let plain = |w: &str| w.contains(|c| !sign(c)) && !w.contains(|c| sign(c) && c != '.' && c != '-');
-        let quoted = |w: &str| match !plain(w) || matches!(self.name.as_str(), "TOC" | "HYPERLINK") {
-            true => format!("\"{}\"", w.replace('\\', "\\\\").replace('"', "\\\"")),
+        let quoted = |w: &str| match !plain(w) || is_filled(&self.name) || self.name == "HYPERLINK" {
+            true => {
+                let letters = w.chars().flat_map(|c| needs_backslash(c).then_some('\\').into_iter().chain([c]));
+                format!("\"{}\"", letters.collect::<String>())
+            }
             false => w.to_string(),
         };
         write!(f, "{}", self.name)?;
@@ -277,32 +325,51 @@ fn split_outside(s: &str, by: char) -> Vec<&str> {
     out
 }
 
-enum Word {
+/// Whether words can stand between two of these. Word takes the curly ones for that as well.
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '“' | '”')
+}
+
+/// Whether a backslash has to stand before a letter that is one of a word between quotes.
+pub(crate) fn needs_backslash(c: char) -> bool {
+    is_quote(c) || c == '\\'
+}
+
+enum Piece<T> {
     Switch(char),
-    Text(String),
+    Text(T),
 }
 
 /// The words of a code, with those between quotes as one.
-fn split(code: &str) -> Vec<Word> {
-    let (mut out, mut word, mut quoted) = (Vec::new(), None::<String>, false);
-    let mut chars = code.chars().peekable();
-    while let Some(c) = chars.next() {
+fn split<'a, T: Word>(letters: impl Iterator<Item = (char, &'a Props)>) -> Vec<Piece<T>> {
+    let (mut out, mut word, mut quoted) = (Vec::new(), None::<T>, false);
+    let mut letters = letters.peekable();
+    while let Some((c, look)) = letters.next() {
         match c {
-            '"' | '“' | '”' => {
+            c if is_quote(c) => {
                 quoted = !quoted;
                 word.get_or_insert_default();
             }
             // A backslash keeps its meaning for a quote or another one, and begins a switch otherwise.
-            '\\' if matches!(chars.peek(), Some('"' | '\\')) => word.get_or_insert_default().extend(chars.next()),
-            '\\' if !quoted => {
-                out.extend(word.take().map(Word::Text));
-                out.extend(chars.next().map(|c| Word::Switch(c.to_ascii_lowercase())));
+            '\\' if letters.peek().is_some_and(|(c, _)| needs_backslash(*c)) => {
+                let word = word.get_or_insert_default();
+                letters.next().into_iter().for_each(|(c, look)| word.put(c, look));
             }
-            c if c.is_whitespace() && !quoted => out.extend(word.take().map(Word::Text)),
-            c => word.get_or_insert_default().push(c),
+            '\\' if !quoted => {
+                out.extend(word.take().map(Piece::Text));
+                out.extend(letters.next().map(|(c, _)| Piece::Switch(c.to_ascii_lowercase())));
+            }
+            c if c.is_whitespace() && !quoted => out.extend(word.take().map(Piece::Text)),
+            // A sum needs no blank after its sign.
+            '=' if out.is_empty() && word.is_none() => {
+                let mut sign = T::default();
+                sign.put(c, look);
+                out.push(Piece::Text(sign));
+            }
+            c => word.get_or_insert_default().put(c, look),
         }
     }
-    out.extend(word.map(Word::Text));
+    out.extend(word.map(Piece::Text));
     out
 }
 
@@ -316,6 +383,7 @@ mod tests {
         assert_eq!((c.name.as_str(), c.args.as_slice()), ("HYPERLINK", ["a b".to_string()].as_slice()));
         assert_eq!((c.after('o'), c.after('l'), c.after('m')), (Some(""), Some("x\"y"), None));
         assert_eq!(Code::read(r#"HYPERLINK "C:\\a""#).arg(), Some(r"C:\a"));
+        assert_eq!(Code::read(r#"XE "The \“Raven\”""#).arg(), Some("The “Raven”"));
         // The word after some switches is about the field, and after others about the switch.
         let c = Code::read("REF \\h _Ref1 \\* MERGEFORMAT");
         assert_eq!((c.arg(), c.after('h'), c.after('*')), (Some("_Ref1"), Some(""), Some("MERGEFORMAT")));
@@ -335,6 +403,7 @@ mod tests {
             "SEQ Abb. \\* ARABIC",
             "REF a \\d \"-\"",
             "SEQ \"a b\"",
+            "TOC \\t \"\\“My\\” Style,2\"",
         ] {
             assert_eq!(Code::read(code).to_string(), code);
         }

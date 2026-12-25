@@ -178,7 +178,7 @@ fn a_table_of_contents_can_be_written_anew() {
     s.format(&CharChange::Bold(true)).unwrap();
     s.renew().unwrap();
     assert!(s.look().letter(|c| c.bold) == Some(true), "it says the right thing");
-    s.renew_contents().unwrap();
+    s.renew_list().unwrap();
     s.go(Motion::Start, false);
     s.go(Motion::LineEnd, true);
     assert_eq!(s.look().letter(|c| c.bold), Some(false));

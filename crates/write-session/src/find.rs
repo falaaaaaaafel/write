@@ -69,7 +69,7 @@ impl Session {
         hits
     }
 
-    fn find_now(&self, q: &Query) -> Vec<(Pos, Pos)> {
+    pub(crate) fn find_now(&self, q: &Query) -> Vec<(Pos, Pos)> {
         let want: Vec<char> = q.text.chars().map(|c| plain(c, q.case)).collect();
         let mut out = Vec::new();
         let Some(first) = want.first() else { return out };

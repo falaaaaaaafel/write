@@ -73,6 +73,18 @@ pub enum Error {
         "The citations here are in the style “{0}”, which Write does not have. Choose another one, or load its style file."
     )]
     NoStyle(String),
+    #[error(
+        "There is no table with words in this file. Make one with two columns: the words to look for, and the entry for them."
+    )]
+    NoWords,
+    #[error("A header or footer is on many pages, so nothing in it can be marked. Mark it in the text.")]
+    NoMark,
+    #[error(
+        "Lists in this document take in other documents too, which Write does not read, so a new one would not be complete. Take the RD fields out first."
+    )]
+    OtherFiles,
+    #[error("What a list shows comes from the text, so nothing in the list can be marked. Mark it in the text.")]
+    MarkInList,
     #[error("The text still cites this source. Take its citations out first.")]
     Cited,
     #[error("{}", stays(.0))]
@@ -97,9 +109,12 @@ pub enum Error {
 
 fn stays(why: &write_doc::Stays) -> &'static str {
     match why {
-        write_doc::Stays::Locked => "This table is locked, so it stays as it is. Delete it and insert a new one.",
+        write_doc::Stays::Locked => "This list is locked, so it stays as it is. Delete it and insert a new one.",
         write_doc::Stays::HoldsSection => {
-            "A section ends inside this table, so it stays as it is. Take the section break out first."
+            "A section ends inside this list, so it stays as it is. Take the section break out first."
+        }
+        write_doc::Stays::OtherFiles => {
+            "This list is about other documents too, which Write does not read, so it stays as it is."
         }
     }
 }
@@ -367,10 +382,9 @@ impl Session {
         self.renew_all(None)
     }
 
-    /// Writes the table of contents or the list of figures at the caret anew, so that its lines look as their
-    /// styles say again.
-    pub fn renew_contents(&mut self) -> Result<(), Error> {
-        self.renew_all(self.table_to_write()?.map(|f| f.range.start))
+    /// Writes the list at the caret anew, so that its lines look as their styles say again.
+    pub fn renew_list(&mut self) -> Result<(), Error> {
+        self.renew_all(self.list_to_write()?.map(|f| f.range.start))
     }
 
     fn renew_all(&mut self, table: Option<Pos>) -> Result<(), Error> {

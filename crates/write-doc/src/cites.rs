@@ -367,10 +367,19 @@ pub(crate) enum Met {
     Note(NoteRef),
 }
 
-/// The fields in a paragraph in the order in which they begin.
+/// The fields in a paragraph in the order in which they begin. What stands in the text of a citation goes with that.
 fn fields_of(p: &Para) -> Vec<Field> {
     let mut out = if p.has_fields() { p.fields() } else { Vec::new() };
     out.sort_by_key(|f| f.range.start);
+    let mut end = 0;
+    out.retain(|f| {
+        let inside = f.range.end <= end;
+        let said = of_zotero(&f.code).filter(|_| !inside);
+        if said.is_some_and(|said| ITEMS.iter().any(|name| said.starts_with(name))) {
+            end = f.range.end;
+        }
+        !inside
+    });
     out
 }
 
@@ -394,8 +403,7 @@ impl Snapshot {
     /// The citations in a paragraph, as fields.
     pub fn citations_in(&self, p: &Para) -> Vec<Field<Pos>> {
         let is_ours = |f: &Field| json_in(&f.code, &ITEMS).is_some();
-        let fields = if p.has_fields() { p.fields() } else { Vec::new() };
-        fields.into_iter().filter(is_ours).map(|f| f.of_para(p.id)).collect()
+        fields_of(p).into_iter().filter(is_ours).map(|f| f.of_para(p.id)).collect()
     }
 
     /// The citation around a place or beside it.

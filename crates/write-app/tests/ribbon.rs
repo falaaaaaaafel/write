@@ -553,6 +553,10 @@ const REFERENCES: &[Case] = &[
     ("Bibliography > Works Cited", "<t>Works Cited</t>"),
     ("Bibliography > Daftar Pustaka", "<t>Daftar Pustaka</t>"),
     ("Bibliography > Without a Title", "ADDIN ZOTERO_BIBL"),
+    ("Mark Entry…", "?Main entry"),
+    ("Insert Index…", "?Blank Lines"),
+    ("Mark Citation…", "?Short citation"),
+    ("Table of Authorities…", "?Original formatting"),
 ];
 
 #[gpui::test]
@@ -664,6 +668,37 @@ fn references(cx: &mut TestAppContext) {
     h.press("Edit Citation…");
     assert!(h.app.shows("Change"));
     h.app.keys("escape");
+    // And about marks and the lists that are made of them.
+    h.press("Mark from File…");
+    assert!(h.app.cx.did_prompt_for_paths());
+    for (mark, field, list, verb, update) in [
+        ("Mark Entry…", "Main entry", "Insert Index…", "Change Index…", "Update Index"),
+        ("Mark Citation…", "Citation", "Table of Authorities…", "Table of Authorities…", "Update Authorities"),
+    ] {
+        h.app.keys("ctrl-home");
+        h.press(mark);
+        h.app.tap(field);
+        h.app.typed("Tides");
+        if h.app.shows("Short citation") {
+            h.app.tap("Short citation");
+            h.app.typed("Tides");
+        }
+        h.app.tap("Mark");
+        h.app.keys("ctrl-end");
+        h.press(list);
+        h.app.tap("Insert");
+        h.app.keys("up");
+        assert!(
+            h.app.session(|s| s.list_here()).is_some_and(|l| l != write_session::Listing::Contents),
+            "{:?}",
+            h.app.text()
+        );
+        h.press(verb);
+        h.app.tap("Change");
+        let before = h.app.text();
+        h.press(update);
+        assert_eq!(h.app.text(), before);
+    }
     h.nothing_is_left();
 }
 

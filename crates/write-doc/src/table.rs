@@ -412,10 +412,18 @@ impl Editor<'_> {
         if a.is_none() {
             at = Some(Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from });
         }
-        self.sweep(&story.blocks, first, last)?;
+        let loose = self.sweep(&story.blocks, first, last)?;
         if z.is_none() {
-            let end = Pos { at: self.delete_in(to.para, 0..to.at)?, ..to };
-            at = at.or(Some(end));
+            let after = self.para(to.para)?.len().saturating_sub(to.at);
+            self.delete_in(to.para, 0..to.at)?;
+            self.insert_items(Pos { at: 0, ..to }, &loose)?;
+            let left = self.para(to.para)?.len() - after;
+            at = at.or(Some(Pos { at: self.delete_in(to.para, 0..left)?, ..to }));
+        } else if a.is_none() {
+            self.put_loose(from.para, &loose)?;
+            self.delete_in(from.para, from.at..usize::MAX)?;
+        } else if let Some(para) = between {
+            self.put_loose(para, &loose)?;
         }
         // Rows of the table that it begins in, and of the one that it ends in.
         let row = |i: &Inside| i.table.parts(GroupKind::Row).iter().position(|r| r.id == i.row.id).unwrap_or(0);
@@ -438,9 +446,10 @@ impl Editor<'_> {
             }
             return Ok(cell.paras().first().map(|p| Pos { para: p.id, at: 0 }));
         };
-        for k in cell.kids.iter().filter(|k| k.id() != para) {
-            self.remove(k.id())?;
-        }
+        let others: Vec<NodeId> = cell.kids.iter().map(Block::id).filter(|id| *id != para).collect();
+        let loose = self.loose_in(&others)?;
+        others.iter().try_for_each(|id| self.remove(*id))?;
+        self.put_loose(para, &loose)?;
         self.delete_in(para, 0..usize::MAX)?;
         Ok(Some(Pos { para, at: 0 }))
     }

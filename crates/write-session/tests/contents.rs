@@ -2,7 +2,7 @@
 mod util;
 use util::*;
 use write_doc::{Caption, Contents, LinkGoal, PageChange, Pos, Reference, Stays, TargetKind, toc::Plan};
-use write_session::{Error, Motion, NewPicture, Scope, Session, Unit};
+use write_session::{Error, Listing, Motion, NewPicture, Scope, Session, Unit};
 
 /// A heading of the first level has a style. The test document has none for the others.
 fn head(level: usize, text: &str) -> String {
@@ -140,7 +140,7 @@ fn a_table_can_be_removed() {
     s.insert_contents(&Contents::headings(3), true).unwrap();
     s.go(Motion::Start, false);
     s.go(Motion::ParaDown, false);
-    s.remove_contents().unwrap();
+    s.remove_list().unwrap();
     assert_eq!(text(&s), ["One", "Detail", "words", "Two"]);
     assert!(!saved(&s).contains("sdt"));
     assert_eq!(see(&s), "|One¶Detail¶words¶Two");
@@ -152,14 +152,14 @@ fn a_table_can_be_removed() {
     s.insert_contents(&Contents::headings(3), false).unwrap();
     s.go(Motion::Start, false);
     s.go(Motion::ParaDown, false);
-    s.remove_contents().unwrap();
+    s.remove_list().unwrap();
     assert_eq!(text(&s), ["before", "One", "Detail", "words", "Two"]);
     // The only thing in a document.
     let mut s = open("<w:p/>");
     s.insert_contents(&Contents::headings(3), true).unwrap();
     s.go(Motion::Start, false);
     s.go(Motion::ParaDown, false);
-    s.remove_contents().unwrap();
+    s.remove_list().unwrap();
     assert_eq!(text(&s), [""]);
 }
 
@@ -286,7 +286,7 @@ fn a_table_that_has_to_stay_says_why() {
     for (lock, props) in [(" w:fldLock=\"1\"", ""), ("", "<w:sectPr/>")] {
         let mut s = open(&(table(lock, props) + &book()));
         let was = text(&s);
-        for done in [s.renew_contents(), s.change_contents(&Contents::headings(1))] {
+        for done in [s.renew_list(), s.change_contents(&Contents::headings(1))] {
             assert!(matches!(done, Err(Error::Stays(_))), "{done:?}");
         }
         // The others can still be brought up to date.
@@ -339,7 +339,7 @@ fn what_goes_below_a_table_stays_when_that_is_written_anew() {
         assert_eq!(tables(&s), 2);
         let first = s.snapshot().body().fields().iter().find(|f| f.name() == "TOC").unwrap().range.start;
         s.select(first, first);
-        s.renew_contents().unwrap();
+        s.renew_list().unwrap();
         assert_eq!(tables(&s), 2);
     }
 }
@@ -386,4 +386,31 @@ fn nothing_goes_into_a_table_together_with_the_end_of_its_section() {
     s.erase(Motion::Left).unwrap();
     s.freshen().unwrap();
     assert_eq!(text(&s)[..3], ["One\t1", "Detail\t1", "Two\t1"]);
+}
+
+#[test]
+fn a_section_that_ends_in_a_table_goes_without_the_pages_before_it() {
+    let sect = |wide: &str, tall: &str| format!("<w:sectPr><w:pgSz w:w=\"{wide}\" w:h=\"{tall}\"/></w:sectPr>");
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = "<w:r><w:instrText>TOC \\o</w:instrText></w:r>";
+    let head = mark("begin") + code + &mark("separate") + "<w:r><w:t>old</w:t></w:r>";
+    let table = |ends: &str| format!("<w:p><w:pPr>{ends}</w:pPr>{head}</w:p><w:p>{}</w:p>", mark("end"));
+    let wide = |s: &Session, text: &str| {
+        let para = s.snapshot().body().paras().iter().find(|p| p.plain() == text).unwrap().id;
+        let page = s.layout().page_at(Pos { para, at: 0 }).unwrap().page;
+        s.layout().pages[page].size.0 > 700.0
+    };
+    // The text before it stays on its pages, and so does what follows.
+    let last = sect("16838", "11906");
+    let mut s = open(&(p("one") + &table(&sect("11906", "16838")) + &p("two") + &last));
+    assert!(!wide(&s, "one") && wide(&s, "two"));
+    s.go(Motion::Down, false);
+    assert_eq!(s.list_here(), Some(Listing::Contents));
+    s.remove_list().unwrap();
+    assert!(!wide(&s, "one") && wide(&s, "two"));
+    // A table that is all of its section takes that with it.
+    let mut s = open(&(table(&sect("11906", "16838")) + &p("two") + &last));
+    let sections = s.layout().sections.len();
+    s.remove_list().unwrap();
+    assert_eq!((wide(&s, "two"), s.layout().sections.len()), (true, sections - 1));
 }

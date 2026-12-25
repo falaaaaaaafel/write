@@ -198,3 +198,73 @@ fn letters_that_slant_do_so_in_a_reference() {
 fn at_of(para: write_doc::model::NodeId, at: usize) -> Pos {
     Pos { para, at }
 }
+
+/// Fields that go over several paragraphs, as others make them, with their two ends in any of these.
+#[test]
+fn a_field_that_loses_one_end_keeps_the_other() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let begin = mark("begin") + "<w:r><w:instrText>QUOTE</w:instrText></w:r>" + &mark("separate");
+    let body = p(&t("a"))
+        + &p(&(t("b") + &begin + &t("c")))
+        + &p(&t("d"))
+        + &p(&(t("e") + &mark("end") + &t("f")))
+        + &p(&t("g"));
+    // Where a paragraph begins, ends, and is in its midst: `b` has three marks behind it, and `e` one.
+    let places = [
+        (0, 0),
+        (0, 1),
+        (1, 0),
+        (1, 1),
+        (1, 4),
+        (1, 5),
+        (2, 0),
+        (2, 1),
+        (3, 0),
+        (3, 1),
+        (3, 2),
+        (3, 3),
+        (4, 0),
+        (4, 1),
+    ];
+    for (i, a) in places.iter().enumerate() {
+        for z in &places[i..] {
+            for apart in [false, true] {
+                let mut d = open(&body);
+                let (from, to) = (at(&d, a.0, a.1), at(&d, z.0, z.1));
+                if apart && from.para == to.para {
+                    continue;
+                }
+                let gone =
+                    |e: &mut write_doc::Editor| if apart { e.delete_apart(from, to) } else { e.delete(from, to) };
+                d.edit(None, |e| gone(e).map(|p| Some(Selection::caret(p)))).unwrap();
+                let xml = part(&d, "word/document.xml");
+                let (begins, ends) = (xml.find("\"begin\""), xml.find("\"end\""));
+                // It goes only when both its ends do.
+                let whole = *a <= (1, 1) && *z >= (3, 2);
+                let told = format!("{a:?} to {z:?}, apart: {apart}: {xml}");
+                assert_eq!((begins.is_none(), ends.is_none()), (whole, whole), "{told}");
+                assert!(begins <= ends && xml.contains("QUOTE") != whole, "{told}");
+                d.undo().unwrap();
+                assert_eq!(text(&d), "a|bc|d|ef|g", "{told}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_emptied_cell_has_nothing_of_a_field_left() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let field = p(&(mark("begin") + "<w:r><w:instrText>QUOTE</w:instrText></w:r>" + &mark("separate") + &t("a")))
+        + &p(&(mark("end") + &t("b")));
+    let cell = |text: &str| format!("<w:tc>{text}</w:tc>");
+    let mut d = open(&format!(
+        "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{}{}</w:tr></w:tbl>{}",
+        cell(&field),
+        cell(&p(&t("c"))),
+        p(&t("d"))
+    ));
+    let s = Selection { anchor: at(&d, 0, 0), head: at(&d, 2, 1) };
+    d.edit(None, |e| e.delete_chosen(s).map(|p| Some(Selection::caret(p)))).unwrap();
+    let xml = part(&d, "word/document.xml");
+    assert_eq!((text(&d).as_str(), xml.contains("fldChar")), ("||d", false), "{xml}");
+}

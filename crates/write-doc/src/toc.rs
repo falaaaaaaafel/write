@@ -7,6 +7,7 @@ use crate::{
     model::{Obj, Para, Props, Run},
     numbering::Suffix,
     refs::Refs,
+    rich::Rich,
 };
 use std::{
     collections::HashMap,
@@ -194,7 +195,7 @@ pub struct Entry {
     /// The number of the heading, and what stands after that.
     pub label: Option<(String, Suffix)>,
     /// The text, with the look that parts of it have by themselves.
-    pub title: Vec<(String, Props)>,
+    pub title: Rich,
     /// What stands before the number of the page. `None` when it shows no page.
     pub page: Option<String>,
 }
@@ -209,7 +210,7 @@ impl Entry {
     /// What it says without the page.
     pub fn text(&self) -> String {
         let label = self.label.as_ref().map(|(l, s)| format!("{l}{}", if *s == Suffix::Tab { '\t' } else { ' ' }));
-        label.unwrap_or_default() + &self.title.iter().map(|t| t.0.as_str()).collect::<String>()
+        label.unwrap_or_default() + &self.title.text()
     }
 }
 
@@ -260,13 +261,7 @@ impl Refs<'_> {
     /// The same for a plan, with the table for it `besides` the text. `None` when it is about a part that there is not.
     pub fn listed(&self, plan: &Plan, besides: Option<&Range<Pos>>) -> Option<Vec<Entry>> {
         let formats = self.formats;
-        let part = match &plan.part {
-            Some(name) => {
-                let range = self.marked(name)?;
-                self.place(range.start)..self.place(range.end)
-            }
-            None => (0, 0)..(usize::MAX, 0),
-        };
+        let part = self.part(plan.part.as_deref())?;
         let own = besides.map(|r| self.place(r.start).0..self.place(r.end).0);
         let page = |level: usize, place: usize| {
             let shows = !plan.pageless.as_ref().is_some_and(|l| l.contains(&level));
@@ -351,7 +346,7 @@ impl Refs<'_> {
                 let its = code.after('f').filter(|k| !k.is_empty()).unwrap_or("C");
                 if its.eq_ignore_ascii_case(kind) && all.contains(&level) {
                     let page = page(level, place).filter(|_| !code.has('n'));
-                    let title = vec![(code.arg().unwrap_or_default().to_string(), Props::default())];
+                    let title = Rich::plain(code.arg().unwrap_or_default());
                     out.push(Entry { about: self.fields()[n].range.clone(), level, label: None, title, page });
                 }
             }
@@ -360,8 +355,8 @@ impl Refs<'_> {
     }
 
     /// The text of an entry, with what tells some of its letters apart from the rest.
-    fn title(&self, p: &Para, range: &Range<Pos>, plan: &Plan) -> Vec<(String, Props)> {
-        let mut out: Vec<(String, Props)> = Vec::new();
+    fn title(&self, p: &Para, range: &Range<Pos>, plan: &Plan) -> Rich {
+        let mut out = Rich::default();
         let own = apart(self.formats, p);
         let mut tabs = 0;
         for (c, at) in self.letters(range).unwrap_or_default() {
@@ -374,11 +369,8 @@ impl Refs<'_> {
                 '\n' if !plan.keeps_breaks => ' ',
                 c => c,
             };
-            match out.last_mut() {
-                Some(last) if last.1 == own(&run.props) => last.0.push(c),
-                _ => out.push((c.to_string(), own(&run.props))),
-            }
+            out.push(c, &own(&run.props));
         }
-        if out.iter().all(|t| t.0.trim().is_empty()) { Vec::new() } else { out }
+        if out.text().trim().is_empty() { Rich::default() } else { out }
     }
 }

@@ -382,7 +382,7 @@ fn put(d: &mut Document, n: usize, place: usize, cites: &[Cite]) {
 
 fn put_list(d: &mut Document, n: usize, title: Option<&str>) {
     let at = at(d, n, 0);
-    d.edit(None, |e| e.insert_source_list(at, title, &mut Vec::new()).map(|()| None)).unwrap();
+    d.edit(None, |e| e.insert_source_list(at, title, &mut Vec::new()).map(|_| None)).unwrap();
     freshen(d);
 }
 

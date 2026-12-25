@@ -3,18 +3,22 @@
 use crate::{
     act::{Act, Drop},
     citations::citation_menu,
-    kit::{big, group, low, shelf, small, stack},
+    kit::{big, group, line, low, radio, segments, shelf, small, stack},
+    marking::mark_menu,
     notes::note_menu,
     popup::{Item, Pick},
+    runs::filling,
     size::px,
     theme::{on_page, theme},
     window::Shell,
 };
-use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Role, Window, div, prelude::*};
 use std::rc::Rc;
 use write_doc::Contents;
 use write_session::{Listed, Session};
 
+const LEADERS: [(&str, Option<char>); 5] =
+    [("Nothing", None), ("Dots", Some('.')), ("Dashes", Some('-')), ("Line", Some('_')), ("Middle Dots", Some('·'))];
 /// How many levels the tables have that are one press away.
 const USUAL: usize = 3;
 /// The levels that text can get from the list.
@@ -36,7 +40,7 @@ impl Shell {
                         "arrows-clockwise",
                         t.green,
                         "Update Table",
-                        Act::UpdateContents,
+                        Act::UpdateList,
                         inside,
                     ))),
             ))
@@ -56,6 +60,8 @@ impl Shell {
                         true,
                     ))),
             ))
+            .child(self.index_group(cx))
+            .child(self.authorities_group(cx))
             .into_any_element()
     }
 
@@ -99,7 +105,7 @@ pub fn contents_items(s: &Session) -> Vec<Item> {
         false => Item::act("sliders-horizontal", t.blue, own, Act::MoreContents, true),
     });
     if inside {
-        items.push(Item::act("trash", t.rose, "Remove This Table", Act::RemoveContents, true));
+        items.push(Item::act("trash", t.rose, "Remove This Table", Act::RemoveList, true));
     }
     items
 }
@@ -120,18 +126,12 @@ pub fn level_items(s: &Session) -> Vec<Item> {
     [Item::Head("In Tables of Contents"), pick(None, "Not Shown"), Item::Line].into_iter().chain(levels).collect()
 }
 
-/// What can be done with the note, the table of contents and the link at the caret.
+/// What can be done with the note, the marks, the list and the link at the caret.
 pub fn reference_menu(s: &Session) -> Vec<Item> {
     let t = theme();
     let mut items = citation_menu(s);
     items.extend(note_menu(s));
-    if s.contents_here().is_some() {
-        items.extend([
-            Item::act("arrows-clockwise", t.green, "Update Table", Act::UpdateContents, true),
-            Item::act("sliders-horizontal", t.blue, "Change This Table…", Act::ChangeContents, true),
-            Item::Line,
-        ]);
-    }
+    items.extend(mark_menu(s));
     match s.link_here() {
         Some(_) => items.extend([
             Item::act("arrow-square-out", t.violet, "Open Link", Act::OpenLink, true),
@@ -163,16 +163,25 @@ fn samples(c: &Contents) -> Vec<Listed> {
     all.take(5).collect()
 }
 
-/// Something that fills the space before the pages.
-fn filling(leader: Option<char>) -> SharedString {
-    let sign = match leader {
-        Some('.') => ". ",
-        Some('·') => "· ",
-        Some('-') => "- ",
-        Some(_) => "_",
-        None => "",
-    };
-    sign.repeat(160).into()
+/// A line of a dialog to choose what fills the space before the pages of a list.
+pub fn leaders<T: 'static>(
+    now: Option<char>,
+    take: fn(&mut T, Option<char>, &mut Context<T>),
+    w: &mut Window,
+    cx: &mut Context<T>,
+) -> Div {
+    let at = LEADERS.iter().position(|l| l.1 == now);
+    // Those that Write makes. The last is there for a list that has it already.
+    let count = if at == Some(4) { 5 } else { 4 };
+    let all = LEADERS[..count].iter().map(|(name, sign)| {
+        radio(name, now == *sign)
+            .h(px(26.0))
+            .px(px(11.0))
+            .on_click(cx.listener(move |f, _, _, cx| take(f, *sign, cx)))
+            .child(*name)
+    });
+    let all = segments("leaders", at, all.collect(), w, cx).role(Role::RadioGroup);
+    line("Fill the space with", all.aria_label("Fill the space before pages with"))
 }
 
 /// The first lines of a table as they will be on the page, with letters of a size. It is as wide as it may be.

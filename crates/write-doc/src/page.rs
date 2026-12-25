@@ -6,6 +6,7 @@ use crate::{
     field::field_items,
     format::{Edges, Formats, VAlign, on, twips},
     lines::Line,
+    listing::is_filled,
     model::{Block, GroupKind, NodeId, ObjKind, Props},
     order,
     xml::{El, Node, parse_fragment},
@@ -97,6 +98,14 @@ impl Widths {
         }
         let count = e.attr("w:num").and_then(|v| v.parse().ok()).unwrap_or(1);
         Widths::Even(count.clamp(1, MOST_COLUMNS), n(e, "w:space").unwrap_or(36.0))
+    }
+
+    /// How many there are.
+    pub fn count(&self) -> usize {
+        match self {
+            Widths::Even(n, _) => *n,
+            Widths::Each(all) => all.len(),
+        }
     }
 
     /// The width of each column and the space after it, where there is so much room for all of them.
@@ -601,8 +610,8 @@ impl Editor<'_> {
         self.fit_contents(section, widths)
     }
 
-    /// Keeps the page numbers of the tables of contents in a section at the right side of its text, which was so
-    /// wide before and is so wide now.
+    /// Keeps the page numbers of the lists in a section, such as a table of contents, at the right side of its text,
+    /// which was so wide before and is so wide now.
     fn fit_contents(&mut self, section: NodeId, (was, now): (f32, f32)) -> Result<()> {
         let (was, by) = ((was * 20.0).round() as i32, ((now - was) * 20.0).round() as i32);
         if by == 0 {
@@ -611,14 +620,19 @@ impl Editor<'_> {
         let snap = self.snapshot().clone();
         let body = snap.body();
         let paras = body.paras();
-        for f in body.fields().iter().filter(|f| f.name() == "TOC") {
-            if self.section_end(f.range.start.para)? != section {
-                continue;
-            }
+        for f in body.fields().iter().filter(|f| is_filled(&f.name())) {
             let from = paras.iter().skip_while(|p| p.id != f.range.start.para);
             let mut done = false;
+            // An index with columns has a section of its own in it.
+            let mut within = None;
             for p in from.take_while(|p| !std::mem::replace(&mut done, p.id == f.range.end.para)) {
-                let Some(mut tabs) = self.para(p.id)?.props.el("tabs") else { continue };
+                let ends = match within {
+                    Some(end) => end,
+                    None => self.section_end(p.id)?,
+                };
+                let props = self.para(p.id)?.props.clone();
+                within = (!props.has("sectPr")).then_some(ends);
+                let Some(mut tabs) = props.el("tabs").filter(|_| ends == section) else { continue };
                 let place = |e: &El| e.attr("w:pos").and_then(|v| v.parse::<i32>().ok());
                 let at_side = |e: &El| place(e).filter(|at| at.abs_diff(was) <= 20);
                 let last = tabs.els_mut().filter(|e| e.attr("w:val") == Some("right")).last();

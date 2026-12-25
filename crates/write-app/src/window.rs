@@ -2,9 +2,11 @@
 use crate::{
     act::{Act, After, Do, Named},
     amount::Measure,
+    authorities_form::AuthoritiesForm,
     bookmark_form::BookmarkForm,
     border_form::BorderForm,
     caption_form::CaptionForm,
+    case_form::CaseForm,
     choices::{self, Chosen, choose, settings},
     cite_form::CiteForm,
     cite_style_form::CiteStyleForm,
@@ -13,11 +15,13 @@ use crate::{
     desk::{Desk, Event, Stay},
     dialog::{Closed, Dialog, StartForm},
     edit_source_form::EditSourceForm,
+    entry_form::EntryForm,
     export::{ExportForm, Exported, Exporting},
     files::{Keeping, Request, ago, lost, paper, state_folder},
     finder::Finder,
     font_form::FontForm,
     home::{Home, style_name},
+    index_form::IndexForm,
     keytips::{Controls, Does, KeyTips, Part, listing, part, tab_key},
     kit::{
         FONT, Hushed, Strip, bare, icon, island, place_of_focus, press, segments, strong, tile, tiny, tipped,
@@ -26,6 +30,7 @@ use crate::{
     level_form::LevelForm,
     link_form::LinkForm,
     mark_form::MarkForm,
+    marking::Told,
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
     note_form::NoteForm,
@@ -117,6 +122,7 @@ pub struct Shell {
     pub(crate) opening: Option<SharedString>,
     pub(crate) work: Option<Task<()>>,
     pub(crate) problem: Option<SharedString>,
+    pub(crate) told: Option<Told>,
     pub(crate) question: Option<Question>,
     pub(crate) menu: Option<Menu>,
     pub(crate) tips: Option<KeyTips>,
@@ -207,6 +213,7 @@ impl Shell {
             opening: None,
             work: None,
             problem: None,
+            told: None,
             question: None,
             menu: None,
             tips: None,
@@ -455,6 +462,10 @@ impl Shell {
             Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
             Act::MoreContents | Act::Figures | Act::ChangeContents => self.ask(act, w, cx),
             Act::Link | Act::Bookmark | Act::CrossReference => self.ask(act, w, cx),
+            Act::MarkEntry(at) | Act::MarkCitation(at) if at.is_some() || self.may_mark(cx) => self.ask(act, w, cx),
+            Act::Mark(entry, everywhere) => self.mark(entry, everywhere.as_deref(), w, cx),
+            Act::MarkFromFile => self.mark_from_file(w, cx),
+            Act::Index | Act::Authorities => self.ask(act, w, cx),
             Act::OwnMark if self.session(cx, |s| s.can_note()) == Some(true) => self.ask(act, w, cx),
             Act::NoteOptions | Act::Sources(..) | Act::EditSource(..) | Act::CiteStyle => self.ask(act, w, cx),
             Act::Zotero(errand) => self.ask_zotero(*errand, w, cx),
@@ -564,6 +575,24 @@ impl Shell {
                 };
                 let form = cx.new(|cx| ContentsForm::new(desk.clone(), *act == Act::Figures, w, cx));
                 Dialog::of(title, form, 0, desk, w, cx)
+            }
+            Act::MarkEntry(at) => {
+                let form = cx.new(|cx| EntryForm::new(desk.clone(), *at, w, cx));
+                Dialog::of(if at.is_some() { "Edit Mark" } else { "Mark Entry" }, form, 0, desk, w, cx)
+            }
+            Act::MarkCitation(at) => {
+                let form = cx.new(|cx| CaseForm::new(desk.clone(), *at, w, cx));
+                Dialog::of(if at.is_some() { "Edit Mark" } else { "Mark Citation" }, form, 0, desk, w, cx)
+            }
+            Act::Index => {
+                let title = if session.borrow().index().is_some() { "Change Index" } else { "Insert Index" };
+                let form = cx.new(|cx| IndexForm::new(desk.clone(), cx));
+                Dialog::of(title, form, 0, desk, w, cx)
+            }
+            Act::Authorities => {
+                let there = session.borrow().authorities().is_some();
+                let form = cx.new(|cx| AuthoritiesForm::new(desk.clone(), w, cx));
+                Dialog::of(if there { "Change Table" } else { "Table of Authorities" }, form, 0, desk, w, cx)
             }
             Act::Link => {
                 let form = cx.new(|cx| LinkForm::new(desk.clone(), w, cx));
@@ -1035,7 +1064,9 @@ impl Shell {
             .text_size(px(12.0))
             .text_color(theme().quiet)
             .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
-        Some(row.child(status.h(px(34.0)).flex().items_center().occlude()).child(on(zoom)))
+        let status = [Some(status), self.told()].into_iter().flatten();
+        let status = status.map(|i| i.h(px(34.0)).flex().items_center().occlude());
+        Some(row.child(div().min_w_0().flex().gap(px(8.0)).children(status)).child(on(zoom)))
     }
 
     /// Which of the colours for sections the window has now.

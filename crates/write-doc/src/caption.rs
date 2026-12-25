@@ -2,7 +2,7 @@
 use crate::{
     Chapter, Editor, Moved, Pos, Result, Snapshot,
     code::Code,
-    field::{Field, field_items},
+    field::{Field, code_items, field_items},
     format::Formats,
     model::{NodeId, ObjKind, Para, Props},
     page::CHAPTER_SIGNS,
@@ -291,12 +291,12 @@ impl Editor<'_> {
         if p.fields().iter().any(|other| inner.contains(&other.range.start)) || inner.is_empty() {
             return Ok(());
         }
-        let text = field_items(code, "", &first.props, &first.props).swap_remove(1);
+        let new = code_items(&format!(" {code} "), &first.props);
         for at in inner.clone().rev() {
             self.take_object(pos(at))?;
         }
-        self.insert_items(pos(inner.start), &[text])?;
-        moved.push(Moved::Text { at: pos(inner.start), old: inner.len(), new: 1 });
+        self.insert_items(pos(inner.start), &new)?;
+        moved.push(Moved::Text { at: pos(inner.start), old: inner.len(), new: new.len() });
         Ok(())
     }
 }

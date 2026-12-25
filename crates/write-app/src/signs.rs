@@ -73,6 +73,7 @@ pub fn show(v: &View, para: &ParaBox, n: usize, (x, y): (f32, f32), ground: Opti
                 named(v, name, (a, edge - room), up(0.27), (s.size, ink), w, cx);
                 from = Some(edge - room);
             }
+            Sign::Mark => flag(v, (a, up(0.0)), s.size, back, ink, w),
             Sign::Paragraph => {
                 let at = from.take().unwrap_or(a);
                 let wide = s.size * if back { -0.75 } else { 0.75 };
@@ -114,6 +115,17 @@ fn arrow(v: &View, from: (f32, f32), to: (f32, f32), letters: f32, ink: Hsla, w:
     let far = head.abs();
     let steps = [Step::Move(to.0 - head, to.1 - far), Step::Line(to.0, to.1), Step::Line(to.0 - head, to.1 + far)];
     draw(v, &steps, letters, ink, w);
+}
+
+/// A small flag that stands between two letters and flies above them.
+fn flag(v: &View, (x, foot): (f32, f32), letters: f32, back: bool, ink: Hsla, w: &mut Window) {
+    let (top, high) = (foot - 1.12 * letters, 0.3 * letters);
+    let far = x + letters * if back { -0.42 } else { 0.42 };
+    draw(v, &[Step::Move(x, foot), Step::Line(x, top)], letters, ink, w);
+    let cloth = [Step::Move(x, top), Step::Line(far, top + high / 2.0), Step::Line(x, top + high), Step::Close];
+    if let Some(p) = trace(&cloth, PathBuilder::fill(), |x, y| v.at(x, y)) {
+        w.paint_path(p, ink);
+    }
 }
 
 /// Text in the font of the window.

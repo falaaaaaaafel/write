@@ -73,7 +73,7 @@ pub const WITHOUT_STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr>\
 
 /// The styles of an empty document, one by one, and those that it gets once something needs them.
 pub fn styles() -> Vec<El> {
-    let all = format!("<x>{}{}</x>", sheet(), for_tables() + &for_notes());
+    let all = format!("<x>{}{}</x>", sheet(), for_tables() + &for_indexes() + &for_notes());
     let all = parse_fragment(&all).expect("the built-in styles are valid");
     all.els().cloned().collect()
 }
@@ -94,6 +94,32 @@ fn for_tables() -> String {
     let lists =
         style("TableofFigures", "table of figures", "", 99, 0) + &style("Bibliography", "Bibliography", "", 37, 0);
     (1..=9).map(level).collect::<String>() + &lists + title
+}
+
+/// The styles for the lines of indexes and tables of authorities.
+fn for_indexes() -> String {
+    let row = |id: &str, name: &str, more: &str, level: u32| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+             {more}<w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
+             <w:ind w:left=\"{}\" w:hanging=\"220\"/></w:pPr></w:style>",
+            220 * level
+        )
+    };
+    let title = |id: &str, name: &str, next: &str, space: &str, size: &str| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"{next}\"/>\
+             <w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/>{space}<w:rPr>\
+             <w:rFonts w:asciiTheme=\"majorHAnsi\" w:eastAsiaTheme=\"majorEastAsia\" w:hAnsiTheme=\"majorHAnsi\" w:cstheme=\"majorBidi\"/>\
+             <w:b/><w:bCs/>{size}</w:rPr></w:style>"
+        )
+    };
+    let level = |n: u32| row(&format!("Index{n}"), &format!("index {n}"), "<w:autoRedefine/>", n);
+    let space = "<w:pPr><w:spacing w:before=\"120\"/></w:pPr>";
+    (1..=9).map(level).collect::<String>()
+        + &title("IndexHeading", "index heading", "Index1", "", "")
+        + &row("TableofAuthorities", "table of authorities", "", 1)
+        + &title("TOAHeading", "toa heading", "Normal", space, "<w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/>")
 }
 
 /// The styles for footnotes and endnotes, and for the marks that lead to them.

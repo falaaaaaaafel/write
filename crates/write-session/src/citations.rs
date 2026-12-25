@@ -2,9 +2,7 @@
 use crate::{Error, Session};
 use serde_json::{Map, Value};
 use write_cite::{Cite, Item, Run, Shelf, Style, Way, doi_in, read_file};
-use write_doc::{
-    CiteStyle, InText, Listed, Moved, NoteKind, Selection, Source, StyleSample, field::Field, model::Props,
-};
+use write_doc::{CiteStyle, InText, Listed, NoteKind, Selection, Source, StyleSample, field::Field, model::Props};
 
 /// What came of the sources in a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -241,7 +239,10 @@ impl Session {
 
     /// Whether sources can be cited at the caret.
     pub fn can_cite(&self) -> bool {
-        self.table_here(|a| a.cites) && self.check_told(&[self.note_place()]).is_ok()
+        let at = self.note_place();
+        let within = |f: Field<write_doc::Pos>| f.range.start.at < at.at && at.at < f.range.end.at;
+        let free = self.table_here(|a| a.cites) && self.check_told(&[at]).is_ok();
+        free && !self.snapshot().citation_at(at).is_some_and(within)
     }
 
     /// Cites sources behind what is selected. The text goes on after that.
@@ -316,10 +317,7 @@ impl Session {
         self.as_one(|s| {
             s.with_cite_style()?;
             let from = s.room()?;
-            s.around_text(|e, _, moved| {
-                e.insert_source_list(from, title, moved)?;
-                Ok(Some(Selection::caret(Moved::through(moved, from))))
-            })
+            s.around_text(|e, _, moved| e.insert_source_list(from, title, moved).map(|to| Some(Selection::caret(to))))
         })
     }
 

@@ -442,3 +442,36 @@ fn a_floating_picture_beside_a_list_takes_no_citation() {
     assert!(!s.can_cite() && !s.can_note());
     assert!(matches!(s.cite(&[Cite::of(&raven)]), Err(Error::NoCitation)));
 }
+
+/// A citation as Zotero writes it, with something else in its text.
+fn cited(shown: &str) -> String {
+    let code = r#" ADDIN ZOTERO_ITEM CSL_CITATION {"citationItems":[{"id":1,"itemData":{"id":1,"type":"book","title":"Tales"}}]} "#;
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = format!("<w:r><w:instrText xml:space=\"preserve\">{code}</w:instrText></w:r>");
+    mark("begin") + &code + &mark("separate") + shown + &mark("end")
+}
+
+#[test]
+fn a_citation_in_the_text_of_another_goes_with_that() {
+    let r = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+    let mut s =
+        open(&format!("<w:p>{}{}{}</w:p>", r("See"), cited(&(r("(one") + &cited(&r("two")) + &r(")"))), r(".")));
+    assert_eq!(s.snapshot().citations().len(), 1);
+    s.set_cite_style(&style("chicago-notes-bibliography", None)).unwrap();
+    assert_eq!((text(&s).as_str(), s.snapshot().citations().len()), ("See.", 1));
+}
+
+#[test]
+fn nothing_is_cited_within_a_citation() {
+    let mut s = open(&(p("Birds") + &format!("<w:p>{}</w:p>", cited("<w:r><w:t>(Tales)</w:t></w:r>"))));
+    let tales = key(&s, "Tales");
+    // The style that it waits for comes with the first one that is put here.
+    s.go(Motion::End, false);
+    s.go(Motion::Left, false);
+    s.go(Motion::Left, false);
+    assert!(s.is_at_citation() && !s.can_cite());
+    assert!(matches!(s.cite(&[Cite::of(&tales)]), Err(Error::NoCitation)));
+    go(&mut s, 0, 5);
+    s.cite(&[Cite::of(&tales)]).unwrap();
+    assert_eq!(s.snapshot().citations().len(), 2);
+}

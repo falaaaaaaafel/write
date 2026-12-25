@@ -5,9 +5,11 @@
 use crate::{
     Editor, Result,
     edit::{Pos, Selection},
+    format::on,
     model::NodeId,
     order,
-    page::{Start, Which, part, set_start},
+    page::{Start, Which, Widths, part, set_start},
+    store::{Item, items_of},
     xml::{El, Node},
 };
 
@@ -63,6 +65,24 @@ pub(crate) fn begin_like(s: &mut El, first: &El) {
             drop_all(s, |e| e.name == "w:pgNumType" && e.attrs.is_empty());
         }
     }
+}
+
+/// Whether the pages of two sections look the same and are counted on, with the second one having no headers of its
+/// own. How the first one begins is no part of that.
+pub(crate) fn same_pages(first: &El, second: &El) -> bool {
+    const PARTS: [&str; 9] =
+        ["pgSz", "pgMar", "pgBorders", "lnNumType", "cols", "vAlign", "textDirection", "bidi", "docGrid"];
+    let of = |e: &El, name: &str| e.get(&format!("w:{name}")).map(El::to_string);
+    let mut numbers = first.get("w:pgNumType").cloned().unwrap_or_else(|| El::new("w:pgNumType"));
+    numbers.unset("w:start");
+    let counted_on = second.get("w:pgNumType").map_or(numbers.attrs.is_empty(), |e| *e == numbers);
+    // A first page of its own is one of the first section alone, unless the second one has that too.
+    let titled = |e: &El| on(e.get("w:titlePg")) == Some(true);
+    let alike = titled(first) || !titled(second);
+    counted_on
+        && alike
+        && !second.els().any(is_reference)
+        && PARTS.iter().all(|name| of(first, name) == of(second, name))
 }
 
 impl Editor<'_> {
@@ -196,13 +216,13 @@ impl Editor<'_> {
         if !self.in_text(to.para)? {
             return self.delete_chosen(Selection { anchor: from, head: to });
         }
-        let at = Pos { at: self.delete_in(from.para, from.at..usize::MAX)?, ..from };
         let blocks = self.snapshot().body().blocks.clone();
-        self.sweep(&blocks, from.para, to.para)?;
-        self.delete_in(to.para, 0..to.at)?;
+        let (at, after) = self.empty_between(&blocks, from, to)?;
+        let at = self.gather(at, to.para, after)?;
         if before.is_some() {
+            let left = items_of(&self.para(from.para)?, 0).into_iter().filter(Item::of_field).collect::<Vec<_>>();
             self.remove(from.para)?;
-            return Ok(to);
+            return self.insert_items(to, &left);
         }
         Ok(at)
     }
@@ -211,11 +231,7 @@ impl Editor<'_> {
     /// stay as they are. Returns where the text goes, and the headers that show there.
     pub(crate) fn part_for_sections(&mut self, at: Pos, first: &El) -> Result<(Pos, Vec<El>)> {
         let headers = self.headers_at(at.para)?;
-        let begins = match self.neighbour(at.para, false)? {
-            Some(before) => self.ends_section(before)?,
-            None => true,
-        };
-        if at.at == 0 && begins {
+        if at.at == 0 && self.begins_section(at.para)? {
             return Ok((at, headers));
         }
         // Columns on a page go on there.
@@ -298,6 +314,13 @@ impl Editor<'_> {
         self.end_in(block).map(|end| end.is_some())
     }
 
+    pub(crate) fn begins_section(&mut self, block: NodeId) -> Result<bool> {
+        match self.neighbour(block, false)? {
+            Some(before) => self.ends_section(before),
+            None => Ok(true),
+        }
+    }
+
     /// The ends of all sections, in the body that holds this node.
     pub(crate) fn sections(&mut self, near: NodeId) -> Result<Vec<NodeId>> {
         let block = self.top(near)?;
@@ -322,6 +345,12 @@ impl Editor<'_> {
             }
         }
         self.last_block(block)
+    }
+
+    /// How many columns the text around a block of the body has.
+    pub(crate) fn columns_at(&mut self, block: NodeId) -> Result<usize> {
+        let end = self.section_end(block)?;
+        Ok(Widths::of(&self.setup_of(end)?).count())
     }
 
     /// Gives a section a header or footer of its own that begins as a copy of another part, or empty.

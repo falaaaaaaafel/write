@@ -589,6 +589,8 @@ pub enum Sign {
     LineBreak,
     PageBreak,
     ColumnBreak,
+    /// A place that something about the text is told at, as for the index. It has no room of its own.
+    Mark,
     /// The end of the paragraph.
     Paragraph,
 }
@@ -658,7 +660,16 @@ impl ParaBox {
         }
     }
 
-    /// What is on a line without being seen, in reading order.
+    /// Where the text is marked for an index or for a table, or names another document for those.
+    fn marks(&self) -> Vec<u32> {
+        if !self.para.has_fields() {
+            return vec![];
+        }
+        let fields = self.para.fields().into_iter().filter(|f| matches!(f.name().as_str(), "XE" | "TA" | "TC" | "RD"));
+        fields.map(|f| f.range.start as u32).collect()
+    }
+
+    /// What is on a line without being seen, in reading order, with the marks and the end of the paragraph last.
     pub fn signs(&self, line: usize) -> Vec<SignAt> {
         let (l, s) = (&self.lines[line], &*self.shaped);
         let mut out = Vec::new();
@@ -682,6 +693,12 @@ impl ParaBox {
                 };
                 out.push(SignAt { sign, from, to, size: s.looks[usize::from(c.look)].size });
             });
+        }
+        for at in self.marks().into_iter().filter(|at| self.line_of(*at, false) == line) {
+            let x = self.caret_x(line, at);
+            if !out.iter().any(|s| s.sign == Sign::Mark && s.from == x) {
+                out.push(SignAt { sign: Sign::Mark, from: x, to: x, size: s.mark.size });
+            }
         }
         if line + 1 == self.lines.len() {
             let at = self.caret_x(line, s.len);

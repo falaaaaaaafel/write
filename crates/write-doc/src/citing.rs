@@ -2,7 +2,7 @@
 use crate::{
     Document, Editor, Error, NoteRef, Pos, Result, Snapshot, StyleDraft,
     cites::{CiteStyle, Cited, InText, cite_boxes, json_in, of_zotero},
-    field::{Field, field_items},
+    field::{Field, code_items},
     format::Formats,
     fresh::Moved,
     model::{Block, IdMap, NodeId, Para, Props},
@@ -579,8 +579,7 @@ impl Editor<'_> {
             match code {
                 Some(code) => {
                     let look = p.run_at(f.range.start).map(|r| r.props.clone()).unwrap_or_default();
-                    let text = field_items(code, "", &look, &look).swap_remove(1);
-                    p.spliced(f.range.start + 1..f.result.start - 1, [text])
+                    p.spliced(f.range.start + 1..f.result.start - 1, code_items(&format!(" {code} "), &look))
                 }
                 None => p,
             }
@@ -758,7 +757,7 @@ impl Editor<'_> {
             let style = formats.info(&formats.style_of(&p.props));
             style.is_some_and(|s| s.name.eq_ignore_ascii_case(LIST_STYLE))
         };
-        let rows = Rows { old: ids, new: lines.iter().map(row).collect(), kept: &kept };
+        let rows = Rows { old: ids, new: lines.iter().map(row).collect(), kept: &kept, under: None };
         self.write_rows(field, &rows, &is_row, out)
     }
 

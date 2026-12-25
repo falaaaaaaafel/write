@@ -194,8 +194,8 @@ impl Editor<'_> {
     }
 
     /// Puts a list of all that is cited at a place in the text, between paragraphs, below a title if it gets one. Its
-    /// entries come when the fields are brought up to date.
-    pub fn insert_source_list(&mut self, at: Pos, title: Option<&str>, moved: &mut Vec<Moved>) -> Result<()> {
+    /// entries come when the fields are brought up to date. Returns where the text goes on.
+    pub fn insert_source_list(&mut self, at: Pos, title: Option<&str>, moved: &mut Vec<Moved>) -> Result<Pos> {
         let code = json!({ "uncited": [], "omitted": [], "custom": [] });
         self.put_source_list(at, title, &format!("{BEGIN}{LIST} {code} CSL_BIBLIOGRAPHY"), moved)
     }
@@ -206,7 +206,7 @@ impl Editor<'_> {
         title: Option<&str>,
         code: &str,
         moved: &mut Vec<Moved>,
-    ) -> Result<()> {
+    ) -> Result<Pos> {
         let room = self.make_room(at, false, moved)?;
         let mut xml = String::new();
         if let Some(title) = title {

@@ -1,14 +1,20 @@
 //! Fields that show a paragraph for each thing that they list, such as tables of contents and lists of sources.
 use crate::{
-    Editor, Error, Pos, Result,
+    Editor, Error, Pos, Result, Snapshot,
     boxes::read_para,
-    field::{Field, Mark, mark},
+    field::{Field, Mark, code_items, mark},
     fresh::Moved,
     model::{Block, NodeId, ObjKind, Para, Props},
+    order,
+    refs::Refs,
     store::items_of,
+    toc::HYPHEN,
     xml::El,
 };
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 /// What such a field shows now, and what it is to show.
 pub(crate) struct Rows<'a> {
@@ -17,6 +23,89 @@ pub(crate) struct Rows<'a> {
     pub new: Vec<String>,
     /// For each new row the old one that says it already.
     pub kept: &'a [Option<usize>],
+    /// The paragraph below which they come. Without it they begin in that of the field.
+    pub under: Option<NodeId>,
+}
+
+/// The blocks that the rows of a field stand in, if these may be written anew.
+pub(crate) fn open_rows<'a>(refs: &Refs, snap: &'a Snapshot, n: usize) -> Option<&'a [Block]> {
+    let field = &refs.fields()[n];
+    let (head, tail) = (field.range.start.para, field.range.end.para);
+    let place = |pos| refs.place(pos);
+    let nested = refs.fields().iter().enumerate().any(|(i, f)| {
+        i != n && place(f.range.start) < place(field.range.start) && place(field.range.end) <= place(f.range.end)
+    });
+    // What a tracked change took out stays as it was.
+    let struck = snap.para(head).is_some_and(|p| p.struck(field.range.start.at));
+    // Such a field names another document that the rows are about too.
+    let others = refs.codes.iter().any(|c| c.name == "RD");
+    if field.locked || struck || nested || others || field.result.start.para != head || snap.body().para(head).is_none()
+    {
+        return None;
+    }
+    around(&snap.body().blocks, head, tail)
+}
+
+/// Which rows can stay for which of the new ones: as many as go in the same order. They have to be alike, and
+/// `says` tells whether they really say the same. With `first`, the first row holds the beginning of the field, so
+/// that it can only be the first of the new ones.
+pub(crate) fn keep<K: Eq + Hash>(
+    rows: &[K],
+    new: &[K],
+    first: bool,
+    says: impl Fn(usize, usize) -> bool,
+) -> Vec<Option<usize>> {
+    let mut out = vec![None; new.len()];
+    if first && !new.is_empty() && rows[0] == new[0] && says(0, 0) {
+        out[0] = Some(0);
+    }
+    let from = usize::from(first);
+    let mut known: HashMap<&K, Vec<usize>> = HashMap::new();
+    for (i, k) in rows.iter().enumerate().skip(from) {
+        known.entry(k).or_default().push(i);
+    }
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (j, k) in new.iter().enumerate().skip(from) {
+        let Some(all) = known.get_mut(k) else { continue };
+        if let Some(at) = all.iter().position(|i| says(*i, j)) {
+            pairs.push((j, all.remove(at)));
+        }
+    }
+    for n in rising(&pairs) {
+        out[pairs[n].0] = Some(pairs[n].1);
+    }
+    out
+}
+
+/// What is not written as a letter.
+const SIGNS: [char; 3] = ['\t', '\n', HYPHEN];
+
+pub(crate) fn run(props: Vec<El>, content: El) -> El {
+    let mut look = El::new("w:rPr");
+    props.into_iter().for_each(|p| order::place(&mut look, p, order::RPR));
+    El::new("w:r").child(look).child(content)
+}
+
+pub(crate) fn text(t: &str) -> El {
+    El::new("w:t").with("xml:space", "preserve").text_child(t)
+}
+
+/// Adds the runs for some text that looks like something itself. `plain` is what all letters of the row have.
+pub(crate) fn line(said: &str, look: &Props, plain: impl Fn() -> Vec<El>, out: &mut Vec<El>) {
+    let own: Vec<El> = look.iter().filter_map(|(k, _)| look.el(k)).collect();
+    let all = || plain().into_iter().chain(own.clone()).collect();
+    for part in said.split_inclusive(SIGNS) {
+        let words = part.trim_end_matches(SIGNS);
+        if !words.is_empty() {
+            out.push(run(all(), text(words)));
+        }
+        match part.chars().next_back() {
+            Some('\t') => out.push(run(vec![El::new("w:noProof")], El::new("w:tab"))),
+            Some('\n') => out.push(run(vec![El::new("w:noProof")], El::new("w:br"))),
+            Some(HYPHEN) => out.push(run(all(), El::new("w:noBreakHyphen"))),
+            _ => {}
+        }
+    }
 }
 
 /// The blocks around both paragraphs, if these stand side by side.
@@ -59,6 +148,11 @@ pub(crate) fn rising(pairs: &[(usize, usize)]) -> Vec<usize> {
     out
 }
 
+/// How Word shows that there are no rows.
+pub(crate) fn warning() -> Props {
+    ["b", "bCs", "noProof"].map(|k| (k.to_string(), format!("<w:{k}/>"))).into_iter().collect()
+}
+
 impl Editor<'_> {
     /// Writes the rows of a field that are new. `is_row` tells whether a paragraph looks like one.
     pub(crate) fn write_rows(
@@ -68,7 +162,7 @@ impl Editor<'_> {
         is_row: &dyn Fn(&Para) -> bool,
         out: &mut Vec<Moved>,
     ) -> Result<()> {
-        let Rows { old, new, kept } = rows;
+        let Rows { old, new, kept, under } = rows;
         let (begin, mut end) = self.unfold(field, out)?;
         let head = begin.para;
         // What comes after the field is no part of the last row.
@@ -91,7 +185,12 @@ impl Editor<'_> {
             self.remove(old[*n])?;
         }
         // The first row is where the field begins, except when that has a paragraph for itself.
-        let slot = old.first().is_none_or(|p| *p == head);
+        let slot = under.is_none() && old.first().is_none_or(|p| *p == head);
+        if under.is_some() {
+            let was = self.para(head)?.len();
+            self.delete_in(head, begin.at..usize::MAX)?;
+            out.push(Moved::Text { at: begin, old: was - self.para(head)?.len(), new: 0 });
+        }
         if slot && kept[0].is_none() {
             let row = read_para(&new[0]).ok_or_else(|| Error::Edit("a row of the list is not valid".into()))?;
             let was = self.para(head)?;
@@ -101,7 +200,7 @@ impl Editor<'_> {
             self.set_props(head, &row.props.with("sectPr", was.props.get("sectPr")))?;
             out.push(Moved::Text { at: begin, old: was.len() - left, new: row.len() });
         }
-        let (mut before, mut waiting) = (head, String::new());
+        let (mut before, mut waiting) = (under.unwrap_or(head), String::new());
         let mut now = if slot { vec![head] } else { Vec::new() };
         for (n, row) in new.iter().enumerate().skip(usize::from(slot)) {
             match kept[n] {
@@ -167,21 +266,21 @@ impl Editor<'_> {
             return Ok((begin, end));
         };
         let sign = |kind: &str| mark(kind).to_string();
-        let code = El::new("w:instrText").with("xml:space", "preserve").text_child(&f.code).to_string();
         let empty = obj.kind != ObjKind::Open;
         if !empty {
             self.take_object(close)?;
             self.insert_object(close, ObjKind::InRun, &sign("end"))?;
         }
         self.take_object(at)?;
-        let mut begin = at;
-        for xml in [sign("begin"), code, sign("separate")] {
-            begin = self.insert_object(begin, ObjKind::InRun, &xml)?;
-        }
+        let code = code_items(&f.code, &Props::default());
+        let begin = self.insert_object(at, ObjKind::InRun, &sign("begin"))?;
+        let begin = self.insert_items(begin, &code)?;
+        let begin = self.insert_object(begin, ObjKind::InRun, &sign("separate"))?;
         if empty {
             self.insert_object(begin, ObjKind::InRun, &sign("end"))?;
         }
-        out.push(Moved::Text { at, old: 1, new: 3 + usize::from(empty) });
-        Ok((begin, if empty { begin } else { Pos { at: close.at + 2, ..close } }))
+        let new = begin.at - at.at;
+        out.push(Moved::Text { at, old: 1, new: new + usize::from(empty) });
+        Ok((begin, if empty { begin } else { Pos { at: close.at + new - 1, ..close } }))
     }
 }

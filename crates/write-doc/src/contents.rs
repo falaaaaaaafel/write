@@ -8,9 +8,10 @@ use crate::{
     marks::{Free, marks_of},
     model::{Block, IdMap, NodeId, Para, Props},
     numbering::Suffix,
-    order, page,
+    page,
     refs::Refs,
-    rows::{Rows, around, holds_section, rising},
+    rows,
+    rows::{Rows, around, holds_section, keep, open_rows, run, text},
     toc::{Entry, HYPHEN, Plan},
     xml::{El, Node},
 };
@@ -19,9 +20,6 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-
-/// What is not written as a letter.
-const SIGNS: [char; 3] = ['\t', '\n', HYPHEN];
 
 /// A table that is not as it should be.
 pub(crate) struct Table {
@@ -53,19 +51,26 @@ fn squeeze(t: &str) -> String {
 impl Snapshot {
     /// Why the lines of a table are never written anew, if that is so.
     pub fn table_stays(&self, f: &Field<Pos>) -> Option<Stays> {
-        let blocks = around(&self.body().blocks, f.range.start.para, f.range.end.para);
+        let (own, blocks) = (f.name(), around(&self.body().blocks, f.range.start.para, f.range.end.para));
+        let parted = match own.as_str() {
+            "INDEX" | "TOA" => self.parts_rows(f),
+            _ => blocks.is_some_and(holds_section),
+        };
         match f.locked {
             true => Some(Stays::Locked),
-            false => blocks.is_some_and(holds_section).then_some(Stays::HoldsSection),
+            false if parted => Some(Stays::HoldsSection),
+            false => self.names_other_files().then_some(Stays::OtherFiles),
         }
     }
 }
 
-/// Why a table stays as it is.
+/// Why a table or an index stays as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stays {
     Locked,
     HoldsSection,
+    /// It is about other documents too.
+    OtherFiles,
 }
 
 impl Line {
@@ -93,19 +98,7 @@ impl Table {
         let field = refs.fields()[n].clone();
         let plan = Plan::read(&refs.codes[n])?;
         let (head, tail) = (field.range.start.para, field.range.end.para);
-        let place = |pos| refs.place(pos);
-        let nested = refs.fields().iter().enumerate().any(|(i, f)| {
-            i != n && place(f.range.start) < place(field.range.start) && place(field.range.end) <= place(f.range.end)
-        });
-        // What a tracked change took out stays as it was.
-        let struck = snap.para(head).is_some_and(|p| p.struck(field.range.start.at));
-        if field.locked || struck || nested || field.result.start.para != head || snap.body().para(head).is_none() {
-            return None;
-        }
-        let blocks = around(&snap.body().blocks, head, tail)?;
-        if holds_section(blocks) {
-            return None;
-        }
+        let blocks = open_rows(refs, snap, n).filter(|b| !holds_section(b))?;
         let entries = refs.table(n)?;
         let mut lines = Vec::new();
         for b in blocks {
@@ -116,7 +109,13 @@ impl Table {
         }
         let kept = match whole {
             true => vec![None; entries.len()],
-            false => keep(&lines, &entries, head, &plan),
+            false => {
+                // The first line holds the beginning of the field, so it can only be the first entry.
+                let first = lines.first().is_some_and(|l| l.para == head);
+                let old: Vec<_> = lines.iter().map(|l| l.to).collect();
+                let new: Vec<_> = entries.iter().map(|e| e.page.as_ref().map(|_| e.about.start.para)).collect();
+                keep(&old, &new, first, |i, j| lines[i].says(&entries[j], &plan))
+            }
         };
         let is_fresh = match entries.is_empty() {
             // What it says then is up to the program that said it.
@@ -136,35 +135,6 @@ impl Table {
         let kept: HashSet<usize> = self.kept.iter().flatten().copied().collect();
         self.lines.iter().enumerate().filter(move |(i, _)| !kept.contains(i)).map(|(_, l)| l.para)
     }
-}
-
-/// Which lines can stay for which entries: as many as go in the same order.
-fn keep(lines: &[Line], entries: &[Entry], head: NodeId, plan: &Plan) -> Vec<Option<usize>> {
-    let mut out = vec![None; entries.len()];
-    let (mut from, mut first) = (0, 0);
-    // The first line holds the beginning of the field, so it can only be the first entry.
-    if lines.first().is_some_and(|l| l.para == head) {
-        if entries.first().is_some_and(|e| lines[0].says(e, plan)) {
-            out[0] = Some(0);
-        }
-        (from, first) = (1, 1);
-    }
-    let mut known: HashMap<Option<NodeId>, Vec<usize>> = HashMap::new();
-    for (i, l) in lines.iter().enumerate().skip(first) {
-        known.entry(l.to).or_default().push(i);
-    }
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for (j, e) in entries.iter().enumerate().skip(from) {
-        let to = e.page.as_ref().map(|_| e.about.start.para);
-        let Some(all) = known.get_mut(&to) else { continue };
-        if let Some(at) = all.iter().position(|i| lines[*i].says(e, plan)) {
-            pairs.push((j, all.remove(at)));
-        }
-    }
-    for n in rising(&pairs) {
-        out[pairs[n].0] = Some(pairs[n].1);
-    }
-    out
 }
 
 /// What the lines of a table have in common.
@@ -198,7 +168,7 @@ fn for_pages(tabs: impl IntoIterator<Item = Tab>) -> Option<Tab> {
 }
 
 /// What fills the space before the pages by what the lines say themselves, and not only their styles.
-fn own_leader(snap: &Snapshot, mut lines: impl Iterator<Item = NodeId>) -> Option<Option<char>> {
+pub(crate) fn own_leader(snap: &Snapshot, mut lines: impl Iterator<Item = NodeId>) -> Option<Option<char>> {
     let own = |id| for_pages(snap.para(id)?.props.el("tabs")?.els().filter_map(tab));
     lines.find_map(own).map(|t| t.leader)
 }
@@ -219,16 +189,6 @@ fn wide(text: &str) -> f32 {
         _ => 1.0,
     };
     text.chars().map(of).sum()
-}
-
-fn run(props: Vec<El>, content: El) -> El {
-    let mut look = El::new("w:rPr");
-    props.into_iter().for_each(|p| order::place(&mut look, p, order::RPR));
-    El::new("w:r").child(look).child(content)
-}
-
-fn text(t: &str) -> El {
-    El::new("w:t").with("xml:space", "preserve").text_child(t)
 }
 
 impl Look<'_> {
@@ -267,22 +227,8 @@ impl Look<'_> {
                 }
             }
         }
-        for (said, props) in &e.title {
-            let own: Vec<El> = props.iter().filter_map(|(k, _)| props.el(k)).collect();
-            for part in said.split_inclusive(SIGNS) {
-                let words = part.trim_end_matches(SIGNS);
-                if !words.is_empty() {
-                    line.push(run(linked().into_iter().chain(own.clone()).collect(), text(words)));
-                }
-                match part.chars().next_back() {
-                    Some('\t') => line.push(run(plain(), El::new("w:tab"))),
-                    Some('\n') => line.push(run(plain(), El::new("w:br"))),
-                    Some(HYPHEN) => {
-                        line.push(run(linked().into_iter().chain(own.clone()).collect(), El::new("w:noBreakHyphen")));
-                    }
-                    _ => {}
-                }
-            }
+        for (said, props) in e.title.parts() {
+            rows::line(said, props, linked, &mut line);
         }
         if let Some(ahead) = &e.page {
             match &self.plan.between {
@@ -344,9 +290,7 @@ impl Editor<'_> {
     ) -> Result<()> {
         let old: Vec<NodeId> = t.lines.iter().map(|l| l.para).collect();
         if t.entries.is_empty() {
-            let bold: Props =
-                ["b", "bCs", "noProof"].map(|k| (k.to_string(), format!("<w:{k}/>"))).into_iter().collect();
-            return self.write_no_rows(&t.field, &old, &nothing(t.plan.of_figures), &bold, out);
+            return self.write_no_rows(&t.field, &old, &nothing(t.plan.of_figures), &rows::warning(), out);
         }
         let look = self.look(formats, t, t.field.range.start.para)?;
         let entry = |(e, (name, page)): (&Entry, (&String, &String))| look.line(e, name, page);
@@ -355,7 +299,7 @@ impl Editor<'_> {
             let style = formats.info(&formats.style_of(&p.props)).map(|s| s.name.to_lowercase());
             style.is_some_and(|s| s.starts_with("toc ") || s == "table of figures")
         };
-        self.write_rows(&t.field, &Rows { old, new, kept: &t.kept }, &is_row, out)
+        self.write_rows(&t.field, &Rows { old, new, kept: &t.kept, under: None }, &is_row, out)
     }
 
     /// The styles and measures of a table, which the document gets when it does not have them yet.

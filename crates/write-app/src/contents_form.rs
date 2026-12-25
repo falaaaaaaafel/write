@@ -7,7 +7,7 @@ use crate::{
     home::style_name,
     kit::{card, line, pair, radio, segments, switch_line},
     labels::labels,
-    references::table_face,
+    references::{leaders, table_face},
     rows::{Chose, Row, Rows},
     size::px,
     theme::theme,
@@ -19,8 +19,6 @@ use gpui::{
 use write_doc::{Contents, format::StyleKind};
 use write_session::{Listed, Session};
 
-const LEADERS: [(&str, Option<char>); 5] =
-    [("Nothing", None), ("Dots", Some('.')), ("Dashes", Some('-')), ("Line", Some('_')), ("Middle Dots", Some('·'))];
 /// The levels that a style can have in a table.
 const LEVELS: [&str; 10] = ["None", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 /// How many lines are shown beforehand.
@@ -201,18 +199,7 @@ impl ContentsForm {
         };
         let pages = on != Some(false);
         let aligned = plan.between.is_none();
-        let at = LEADERS.iter().position(|l| l.1 == self.now.leader);
-        // Those that Write makes. The last is there for a table that has it already.
-        let count = if at == Some(4) { 5 } else { 4 };
-        let leaders = LEADERS[..count].iter().map(|(name, sign)| {
-            radio(name, self.now.leader == *sign)
-                .h(px(26.0))
-                .px(px(11.0))
-                .on_click(cx.listener(move |f, _, _, cx| f.turn(|c| c.leader = *sign, cx)))
-                .child(*name)
-        });
-        let leaders = segments("leaders", at, leaders.collect(), w, cx).role(Role::RadioGroup);
-        let leaders = leaders.aria_label("Fill the space before pages with");
+        let leaders = leaders(self.now.leader, |f, sign, cx| f.turn(|c| c.leader = sign, cx), w, cx);
         let show = self.switch("Show page numbers", "", on, |c, on| c.plan.pageless = (!on).then_some(1..=9), cx);
         let right = self.switch(
             "Page numbers at the right",
@@ -253,7 +240,7 @@ impl ContentsForm {
             false => show.into_any_element(),
         }];
         if pages && aligned {
-            how.push(line("Fill the space with", leaders).into_any_element());
+            how.push(leaders.into_any_element());
         }
         how.push(links.into_any_element());
         div()

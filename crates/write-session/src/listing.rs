@@ -1,7 +1,7 @@
-//! Tables of contents and lists of figures: making them, changing them, and what is in them.
+//! Tables of contents and other lists that Write fills: making them, changing them, and what is in them.
 use crate::{Error, Session};
 use std::sync::Arc;
-use write_doc::{Contents, Moved, Pos, Selection, Snapshot, field::Field, refs::Refs};
+use write_doc::{Contents, Editor, Moved, Pos, Selection, Snapshot, field::Field, refs::Refs};
 
 /// A line of a table as it reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,12 +13,21 @@ pub struct Listed {
     pub page: Option<String>,
 }
 
-/// What was found out about the tables at a selection. A window asks for it each time it is drawn.
+/// A list that Write fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// A table of contents, or a list of figures.
+    Contents,
+    Index,
+    Authorities,
+}
+
+/// What was found out about the lists at a selection. A window asks for it each time it is drawn.
 pub(crate) struct TableHere {
     snap: Arc<Snapshot>,
     selection: Selection,
-    /// Where the table with the caret begins.
-    begins: Option<Pos>,
+    /// The list with the caret, and where it begins.
+    inside: Option<(Listing, Pos)>,
     /// Whether one can be put there.
     takes: bool,
     /// Whether a citation can.
@@ -34,20 +43,30 @@ impl Session {
         if let Some(a) = known.as_ref().filter(|a| a.selection == selection && Arc::ptr_eq(&a.snap, snap)) {
             return tell(a);
         }
-        let begins = snap.table_at(selection.head).map(|f| f.range.start);
-        let takes = begins.is_none() && snap.takes_contents(selection);
+        let kind = |f: &Field<Pos>| match f.name().as_str() {
+            "INDEX" => Listing::Index,
+            "TOA" => Listing::Authorities,
+            _ => Listing::Contents,
+        };
+        let inside = snap.written_at(selection.head).map(|f| (kind(&f), f.range.start));
+        let takes = inside.is_none() && snap.takes_contents(selection);
         let (cites, lists_sources) = (snap.takes_citations(self.note_place()), snap.has_source_list());
-        tell(known.insert(TableHere { snap: snap.clone(), selection, begins, takes, cites, lists_sources }))
+        tell(known.insert(TableHere { snap: snap.clone(), selection, inside, takes, cites, lists_sources }))
+    }
+
+    /// The list that the caret is in.
+    pub fn list_here(&self) -> Option<Listing> {
+        self.table_here(|a| a.inside).map(|i| i.0)
     }
 
     /// Where the table of contents or the list of figures begins that the caret is in.
     pub fn contents_here(&self) -> Option<Pos> {
-        self.table_here(|a| a.begins)
+        self.table_here(|a| a.inside).filter(|i| i.0 == Listing::Contents).map(|i| i.1)
     }
 
-    /// The table that the caret is in, for writing it anew.
-    pub(crate) fn table_to_write(&self) -> Result<Option<Field<Pos>>, Error> {
-        let f = self.snapshot().table_at(self.selection.head);
+    /// The list that the caret is in, for writing it anew.
+    pub(crate) fn list_to_write(&self) -> Result<Option<Field<Pos>>, Error> {
+        let f = self.snapshot().written_at(self.selection.head);
         match f.as_ref().and_then(|f| self.snapshot().table_stays(f)) {
             Some(why) => Err(Error::Stays(why)),
             None => Ok(f),
@@ -91,33 +110,55 @@ impl Session {
         self.check_told(&[from]).map(|()| from)
     }
 
-    /// Puts a table between the paragraphs where the caret is. One with a title is known to Word as one of its own.
-    pub fn insert_contents(&mut self, c: &Contents, titled: bool) -> Result<(), Error> {
+    /// Puts something between the paragraphs where the caret is, that Write fills with lines. `put` returns where the
+    /// text goes on.
+    pub(crate) fn insert_list(
+        &mut self,
+        put: impl FnOnce(&mut Editor, Pos, &mut Vec<Moved>) -> write_doc::Result<Pos>,
+    ) -> Result<(), Error> {
         if !self.takes_contents() {
             return Ok(());
         }
+        if self.snapshot().names_other_files() {
+            return Err(Error::OtherFiles);
+        }
         let from = self.room()?;
-        self.around_text(|e, _, moved| {
-            e.insert_contents(from, c, titled, moved)?;
-            Ok(Some(Selection::caret(Moved::through(moved, from))))
-        })
+        self.around_text(|e, _, moved| put(e, from, moved).map(|to| Some(Selection::caret(to))))
     }
 
-    /// Asks for something else from the table that the caret is in, and writes all its lines anew.
-    pub fn change_contents(&mut self, c: &Contents) -> Result<(), Error> {
-        let Some(f) = self.table_to_write()? else { return Ok(()) };
-        self.beside_text(|e, _, moved| e.change_contents(&f, c, moved).map(|()| None))?;
-        self.freshen_with(Some(f.range.start))?;
-        // The line with the caret can be gone.
-        if self.contents_here().is_none() && self.snapshot().table_at(f.range.start).is_some() {
-            self.select(f.range.start, f.range.start);
+    /// Changes what the caret is in, and writes all its lines anew. `change` returns where it begins then.
+    pub(crate) fn change_list(
+        &mut self,
+        change: impl FnOnce(&mut Editor, &Field<Pos>, &mut Vec<Moved>) -> write_doc::Result<Pos>,
+    ) -> Result<(), Error> {
+        let Some(f) = self.list_to_write()? else { return Ok(()) };
+        let mut begins = f.range.start;
+        self.beside_text(|e, _, moved| {
+            begins = change(e, &f, moved)?;
+            Ok(None)
+        })?;
+        self.freshen_with(Some(begins))?;
+        // The line with the caret can be gone, and the caret in another list by now.
+        let list = |at: Pos| self.snapshot().written_at(at).map(|f| f.range.start);
+        if list(begins).is_some() && list(self.selection.head) != list(begins) {
+            self.select(begins, begins);
         }
         Ok(())
     }
 
-    /// Takes the table away that the caret is in, with its title.
-    pub fn remove_contents(&mut self) -> Result<(), Error> {
-        let Some(f) = self.snapshot().table_at(self.selection.head) else { return Ok(()) };
+    /// Puts a table between the paragraphs where the caret is. One with a title is known to Word as one of its own.
+    pub fn insert_contents(&mut self, c: &Contents, titled: bool) -> Result<(), Error> {
+        self.insert_list(|e, at, moved| e.insert_contents(at, c, titled, moved))
+    }
+
+    /// Asks for something else from the table that the caret is in, and writes all its lines anew.
+    pub fn change_contents(&mut self, c: &Contents) -> Result<(), Error> {
+        self.change_list(|e, f, moved| e.change_contents(f, c, moved).map(|()| f.range.start))
+    }
+
+    /// Takes the list away that the caret is in, with its title.
+    pub fn remove_list(&mut self) -> Result<(), Error> {
+        let Some(f) = self.snapshot().written_at(self.selection.head) else { return Ok(()) };
         self.around_text(|e, _, _| e.remove_contents(&f).map(|at| Some(Selection::caret(at))))
     }
 
