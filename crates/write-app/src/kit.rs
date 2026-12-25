@@ -94,7 +94,7 @@ impl Render for Tip {
                 .font_family(FONT)
                 .text_size(px(12.))
                 .text_color(t.text)
-                .child(self.text.clone())
+                .child(div().max_w(px(360.)).child(self.text.clone()))
                 .children(self.key.clone().map(|k| div().text_color(t.faint).child(k))),
         )
     }
@@ -219,6 +219,16 @@ pub fn small(image: &'static str, tone: Hsla, name: &'static str, act: Act, on: 
         .when(on, |d| d.hover(|s| s.bg(theme().hover)).active(|s| s.bg(theme().press)))
         .child(icon(image, 18., tone))
         .child(name)
+}
+
+/// The same for one that opens a list.
+pub fn small_opener(image: &'static str, tone: Hsla, of: Drop, on: bool, spots: &Spots, open: bool) -> Div {
+    let t = theme();
+    let button = small(image, tone, of.name(), Act::Drop(of), on)
+        .aria_expanded(open)
+        .child(icon("caret-down", 9., t.quiet))
+        .when(open, |d| d.bg(t.chosen));
+    spotted(button, of, spots)
 }
 
 /// Makes a round button a little smaller while it is held down, around the same middle.

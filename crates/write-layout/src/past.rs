@@ -2,14 +2,14 @@
 //! the pages after it from the first one that begins the same way as before.
 use crate::{
     chapters::Chapters,
-    engine::{Scene, notes_in},
-    flow::{Draft, Item, State},
+    engine::Scene,
+    flow::{Draft, Item, State, Stretch},
     page::Page,
     running::Told,
     section::Section,
-    shape::NoteRef,
 };
 use std::{collections::HashSet, sync::Arc};
+use write_doc::{NoteKind, NoteRef};
 
 /// How a page began.
 #[derive(Clone)]
@@ -41,6 +41,7 @@ pub(crate) struct Made {
 pub(crate) struct Past {
     pub scene: Arc<Scene>,
     pub items: Vec<Item>,
+    pub stretches: Arc<Vec<Stretch>>,
     pub sections: Arc<Vec<Section>>,
     pub chapters: Arc<Chapters>,
     pub starts: Vec<Start>,
@@ -65,18 +66,26 @@ pub(crate) struct Common {
 impl Past {
     /// Compares with a new version. `None` when something changed that all pages depend on. The
     /// definitions are the same for all that was laid out, or else there is no past.
-    pub fn common(&self, scene: &Scene, items: &[Item], sections: &[Section], chapters: &Chapters) -> Option<Common> {
+    pub fn common(
+        &self,
+        scene: &Scene,
+        items: &[Item],
+        stretches: &[Stretch],
+        sections: &[Section],
+        chapters: &Chapters,
+    ) -> Option<Common> {
         let (was, is) = (&self.scene, scene);
         let counted = self.counts_pages && (self.pages != self.done.len() as i32 || !self.chapters.same(chapters));
-        if counted || self.sections.len() != sections.len() {
+        if counted || self.sections.len() != sections.len() || self.stretches.len() != stretches.len() {
             return None;
         }
-        let part = |p: &Option<(Arc<_>, Arc<str>)>| p.as_ref().map(|(g, _)| Arc::as_ptr(g));
-        if !was.separators.iter().map(part).eq(is.separators.iter().map(part)) {
+        let aside = |s: &Scene| s.aside.iter().map(|(k, (g, _))| (*k, Arc::as_ptr(g))).collect::<HashSet<_>>();
+        if aside(was) != aside(is) {
             return None;
         }
-        for (a, b) in self.sections.iter().zip(sections) {
-            if !a.alike(b) {
+        for (n, (a, b)) in self.sections.iter().zip(sections).enumerate() {
+            let foot = |s: &Scene| s.rules.options(n, NoteKind::Foot).clone();
+            if !a.alike(b) || foot(was) != foot(is) {
                 return None;
             }
         }
@@ -95,7 +104,7 @@ impl Past {
             if same && (labels || !notes.is_empty()) {
                 b.block.each_para(&mut |p| {
                     same &= !labels || was.labels.get(&p.id) == is.labels.get(&p.id);
-                    same &= notes.is_empty() || !notes_in(p).any(|(n, _)| notes.contains(&n));
+                    same &= notes.is_empty() || !NoteRef::all_in(p).any(|(_, n, _)| notes.contains(&n));
                 });
             }
             same
@@ -105,13 +114,13 @@ impl Past {
         let tail = self.items.iter().rev().zip(items.iter().rev()).take(most).take_while(|(a, b)| same(a, b)).count();
         let common = Common { head, tail: items.len() - tail, shift: items.len() as isize - self.items.len() as isize };
 
-        // Sections have to begin and end at the same places.
-        let fits = |(a, b): (&Section, &Section)| {
-            let end = |s: &Section| s.items.end;
+        // Stretches have to begin and end at the same places.
+        let fits = |(a, b): (&Stretch, &Stretch)| {
+            let end = |s: &Stretch| s.items.end;
             (end(a) == end(b) && end(b) <= head)
                 || (end(b) >= common.tail && end(b) as isize == end(a) as isize + common.shift)
         };
-        self.sections.iter().zip(sections).all(fits).then_some(common)
+        self.stretches.iter().zip(stretches).all(fits).then_some(common)
     }
 
     /// The headers and footers that have changed.

@@ -1,6 +1,6 @@
 //! Page setup: the paper, its margins, and the headers and footers that stand in them.
 use crate::{
-    Editor, Error, Result, Snapshot, StyleDraft,
+    Editor, Error, NoteKind, NoteOptions, Result, Snapshot, StyleDraft,
     change::twentieths,
     edit::Pos,
     field::field_items,
@@ -215,6 +215,8 @@ pub enum PageChange {
     Align(VAlign),
     /// Lines around the pages, or none.
     Borders(Option<Borders>),
+    /// How the notes of one kind are numbered, and where they go. Where endnotes go holds for the whole document.
+    Notes(NoteKind, NoteOptions),
     /// Other headers and footers on even pages. This one holds for the whole document.
     EvenDiffers(bool),
     /// Left and right change places on even pages, for two-sided printing, in the whole document.
@@ -466,6 +468,7 @@ impl PageChange {
                 put_val(s, "w:vAlign", name);
             }
             PageChange::Borders(f) => set_borders(s, f.as_ref()),
+            PageChange::Notes(kind, o) => o.write(s, *kind),
             PageChange::EvenDiffers(_) | PageChange::Mirrored(_) | PageChange::GutterAtTop(_) => {}
         }
         fit_columns(s, now.room().0, above);
@@ -564,6 +567,7 @@ impl Editor<'_> {
                 PageChange::EvenDiffers(on) => self.set_switch("evenAndOddHeaders", *on)?,
                 PageChange::Mirrored(on) => self.set_switch("mirrorMargins", *on)?,
                 PageChange::GutterAtTop(on) => self.set_switch("gutterAtTop", *on)?,
+                PageChange::Notes(NoteKind::End, o) => self.place_endnotes(o.place)?,
                 _ => {}
             }
         }

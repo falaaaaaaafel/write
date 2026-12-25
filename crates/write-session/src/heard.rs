@@ -7,7 +7,10 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
 };
-use write_doc::model::{IdMap, NodeId, OBJECT};
+use write_doc::{
+    NoteKind, NoteRef,
+    model::{IdMap, NodeId, OBJECT},
+};
 use write_layout::{
     Area, Part, What,
     object::Rect,
@@ -20,6 +23,8 @@ pub struct Told {
     pub para: NodeId,
     /// The cells that it is in, the innermost last.
     pub cells: Vec<InCell>,
+    /// The footnote or endnote that it is a part of.
+    pub note: Option<NoteRef>,
     /// 0 for a top level heading.
     pub heading: Option<usize>,
     pub lines: Vec<Line>,
@@ -80,14 +85,18 @@ impl Session {
         let mut out: Vec<Told> = Vec::new();
         let (mut nth, mut seen) = (IdMap::<usize>::default(), HashSet::new());
         let margin = self.margin().map(|m| (m.page, [if m.footer { Area::Footer } else { Area::Header }]));
-        let areas: &[Area] = margin.as_ref().map_or(&[Area::Body, Area::Note, Area::Shape], |m| &m.1);
+        // Footnotes come after the text of their page, and not after all of it.
+        let order: [&[Area]; 2] = margin.as_ref().map_or([&[Area::Body, Area::Note], &[Area::Shape]], |m| [&m.1, &[]]);
+        let areas = &order.concat()[..];
         let only = margin.as_ref().map(|m| m.0);
         let pages = pages.filter(|p| only.is_none_or(|o| o == *p));
         let mut cells = self.cells_told(pages.clone(), areas);
-        for area in areas {
-            for page in pages.clone() {
+        let mut notes = self.notes_told();
+        for areas in order {
+            let places = pages.clone().flat_map(|p| areas.iter().map(move |a| (p, *a)));
+            for (page, area) in places {
                 let Some(p) = self.layout().pages.get(page) else { continue };
-                for item in p.items.iter().filter(|i| i.area == *area) {
+                for item in p.items.iter().filter(|i| i.area == area) {
                     let What::Text { para, lines, x, y } = &item.what else { continue };
                     // The first row of a table may be there again on the next page.
                     let id = para.para.id;
@@ -97,7 +106,8 @@ impl Session {
                     }
                     let n = *nth.entry(id).or_insert_with(|| {
                         let (cells, heading) = (cells.remove(&id).unwrap_or_default(), para.format.outline);
-                        out.push(Told { para: id, cells, heading, lines: vec![], drawings: vec![] });
+                        let note = notes.remove(&id);
+                        out.push(Told { para: id, cells, note, heading, lines: vec![], drawings: vec![] });
                         out.len() - 1
                     });
                     let around = Around::new(para.para.clone(), para.clone());
@@ -118,7 +128,18 @@ impl Session {
                 }
             }
         }
-        in_order(out, 0)
+        in_order(whole_notes(out), 0)
+    }
+
+    /// The note that each paragraph is in that is in one.
+    fn notes_told(&self) -> IdMap<NoteRef> {
+        let mut out = IdMap::default();
+        for (note, group) in self.snapshot().all_notes() {
+            for b in &group.kids {
+                b.each_para(&mut |p| drop(out.insert(p.id, note.clone())));
+            }
+        }
+        out
     }
 
     /// The cells around each paragraph that is in some, for the cells on these pages.
@@ -152,6 +173,24 @@ impl Session {
         let Some(shown) = self.layout().shown(id) else { return String::new() };
         shown.shaped.drawings().find(|d| d.0 == at).map_or_else(String::new, |d| d.1.alt.clone())
     }
+}
+
+/// All of a note comes together, even where it goes on over the page.
+fn whole_notes(told: Vec<Told>) -> Vec<Told> {
+    let (mut parts, mut begun): (Vec<Vec<Told>>, _) = (Vec::new(), HashMap::<NoteRef, usize>::new());
+    for t in told {
+        match &t.note {
+            None => parts.push(vec![t]),
+            Some(note) => {
+                let n = *begun.entry(note.clone()).or_insert(parts.len());
+                if n == parts.len() {
+                    parts.push(vec![]);
+                }
+                parts[n].push(t);
+            }
+        }
+    }
+    parts.into_iter().flatten().collect()
 }
 
 /// What is in a table comes together, one cell after the other, even where they go on over the page.
@@ -189,6 +228,20 @@ fn lines_told(a: &Around, lines: &[usize], page: usize, (x, y): (f32, f32)) -> V
     let (b, s) = (&a.shown, &a.shown.shaped);
     let chars: Vec<char> = a.para.text.chars().collect();
     let words: HashSet<usize> = a.pieces(Unit::Word).into_iter().filter(|w| !w.1).map(|w| w.0.start).collect();
+    // Where the mark of each note begins to show. Its number alone would be a part of the word before it.
+    let marks: Vec<(usize, NoteKind)> = match s.notes.is_empty() {
+        true => vec![],
+        false => a
+            .para
+            .note_marks()
+            .into_iter()
+            .filter_map(|m| {
+                let kind = s.notes.iter().find(|n| n.0 as usize == m.start)?.1.kind;
+                let shown = |at: &usize| s.clusters.iter().any(|c| c.len > 0 && c.at as usize == *at);
+                Some((m.clone().find(shown)?, kind))
+            })
+            .collect(),
+    };
     let mut out = Vec::new();
     for &n in lines {
         let l = &b.lines[n];
@@ -230,6 +283,10 @@ fn lines_told(a: &Around, lines: &[usize], page: usize, (x, y): (f32, f32)) -> V
                         Ok(i) => s.stands[i].1.clone(),
                         Err(_) => chars.get(char_at).filter(|c| **c != OBJECT).map(char::to_string).unwrap_or_default(),
                     },
+                };
+                let text = match marks.iter().find(|m| m.0 == char_at) {
+                    Some((_, kind)) => format!(" {} {text}", kind.name()),
+                    None => text,
                 };
                 let at = a.stops.snap(char_at);
                 let (x, width) = places.get(&char_at).copied().unwrap_or_default();

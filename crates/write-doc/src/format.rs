@@ -473,7 +473,12 @@ pub fn twips(s: &str) -> Option<f32> {
 }
 
 pub(crate) fn on(e: Option<&El>) -> Option<bool> {
-    e.map(|e| !matches!(e.val(), Some("0" | "false" | "off" | "none")))
+    e.map(|e| e.val().is_none_or(told))
+}
+
+/// Whether a value of a setting that is on or off says that it is on.
+pub(crate) fn told(value: &str) -> bool {
+    !matches!(value, "0" | "false" | "off" | "none")
 }
 
 fn tw(e: &El, attr: &str) -> Option<f32> {

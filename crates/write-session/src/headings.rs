@@ -160,9 +160,9 @@ impl Session {
 
     /// Selects a heading with all that is below it.
     pub fn select_chapter(&mut self, n: usize) -> Result<(), Error> {
+        self.leave_margin()?;
         let all = self.headings();
         let Some(h) = all.get(n) else { return Ok(()) };
-        self.leave_margin()?;
         let blocks = &self.snapshot().body().blocks;
         let last = self.last_place(&blocks[h.blocks.clone()]);
         let to = match blocks.get(h.blocks.end) {
@@ -239,12 +239,12 @@ impl Session {
 
     /// Deletes a heading with all that is below it.
     pub fn delete_chapter(&mut self, n: usize) -> Result<(), Error> {
+        self.leave_margin()?;
         let all = self.headings();
         let Some(h) = all.get(n).filter(|h| h.moves()) else { return Ok(()) };
         if self.goes_on_inside(h) {
             return Err(Error::HalfField);
         }
-        self.leave_margin()?;
         let snap = self.snapshot().clone();
         let blocks = &snap.body().blocks;
         let part = h.blocks.clone();
@@ -345,9 +345,9 @@ impl Session {
 
     /// Adds an empty heading beside a chapter and puts the caret there.
     pub fn add_heading(&mut self, n: usize, beside: Beside) -> Result<(), Error> {
+        self.leave_margin()?;
         let all = self.headings();
         let Some(h) = all.get(n).filter(|h| h.moves()) else { return Ok(()) };
-        self.leave_margin()?;
         let formats = self.layout().formats.clone();
         let snap = self.snapshot().clone();
         let blocks = &snap.body().blocks;

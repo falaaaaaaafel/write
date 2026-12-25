@@ -10,7 +10,7 @@ use gpui::{
 };
 use std::{cell::RefCell, hash::Hash, ops::Range, rc::Rc, sync::Arc};
 use write_doc::{
-    Pos, Selection,
+    NoteKind, Pos, Selection,
     model::{IdMap, NodeId},
 };
 use write_layout::{Page, What};
@@ -199,7 +199,20 @@ impl Desk {
         let (told, chosen) = (session.told(pages), session.marked().cells);
         self.telling.borrow_mut().runs.clear();
         let (origin, pixels) = (self.origin(), w.scale_factor());
-        self.nested(told, 0, Point::default(), &chosen, &|t, base| self.paragraph(t, base, origin, pixels))
+        let one = |t: Told, base: Point<Pixels>| self.paragraph(t, base, origin, pixels);
+        let mut out = Vec::new();
+        for part in together(told, |t| t.note.clone()) {
+            let Some(note) = part[0].note.clone() else {
+                out.extend(self.nested(part, 0, Point::default(), &chosen, &one));
+                continue;
+            };
+            let (area, name) = (self.area(&part), if note.kind == NoteKind::Foot { "Footnote" } else { "Endnote" });
+            let whole = placed(div().id(ElementId::NamedInteger("note".into(), hash(&note))), area);
+            // Readers know no endnotes: what the library has for those is an item of a list for them.
+            let whole = whole.role(Role::DocFootnote).aria_label(name);
+            out.push(whole.children(self.nested(part, 0, area.origin, &chosen, &one)).into_any_element());
+        }
+        out
     }
 
     /// Where all of this is on the desk.

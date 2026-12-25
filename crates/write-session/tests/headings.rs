@@ -464,3 +464,35 @@ fn rows_that_share_a_cell_stay_together() {
     assert!(s.move_paras(true).is_err());
     assert_eq!(text(&s), before);
 }
+
+/// Leaving a header that stayed empty takes it back, and with it the lines that the table of contents got since then. A
+/// chapter has another place in the text after that.
+#[test]
+fn chapters_are_found_after_an_empty_header() {
+    let code = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let toc = format!(
+        "<w:p>{}<w:r><w:instrText>TOC \\o \"1-3\"</w:instrText></w:r>{}<w:r><w:t>old</w:t></w:r></w:p><w:p>{}</w:p>",
+        code("begin"),
+        code("separate"),
+        code("end")
+    );
+    let begin = || {
+        let mut s = open(&[toc.clone(), h(1, "A"), p("a"), h(1, "B"), p("b"), h(1, "C"), p("c")].concat());
+        s.enter_margin(0, false).unwrap();
+        s.freshen().unwrap();
+        assert!(text(&s).starts_with("A\t1 B\t1 C\t1"), "{}", text(&s));
+        s
+    };
+    let after = |f: &dyn Fn(&mut Session)| {
+        let mut s = begin();
+        f(&mut s);
+        text(&s)
+    };
+    assert_eq!(after(&|s| s.delete_chapter(1).unwrap()), "old|  1:A a 1:C c");
+    assert_eq!(after(&|s| s.add_heading(2, Beside::Before).unwrap()), "old  1:A a 1:B b 1:| 1:C c");
+    assert_eq!(after(&|s| s.add_heading(2, Beside::After).unwrap()), "old  1:A a 1:B b 1:C c 1:|");
+    assert_eq!(after(&|s| s.move_chapter(2, Some(0)).unwrap()), "A\t1 B\t1 C\t1  1:C c 1:A a 1:B b");
+    let mut s = begin();
+    s.select_chapter(1).unwrap();
+    assert_eq!(chosen(&s).trim(), "B\nb");
+}

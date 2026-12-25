@@ -307,3 +307,18 @@ fn a_table_cannot_begin_in_another() {
         assert!(!s.takes_contents());
     }
 }
+
+/// Other tables may list the first line of this one, when it is a heading. They give it a name then.
+#[test]
+fn the_caret_stays_in_a_table_that_is_asked_for_something_else() {
+    let mut s = open(&(head(1, "One") + &head(1, "Two")));
+    s.go(Motion::End, false);
+    s.insert_contents(&Contents::headings(3), false).unwrap();
+    s.go(Motion::Start, false);
+    s.insert_contents(&Contents::headings(2), false).unwrap();
+    s.go(Motion::Start, false);
+    s.use_named("heading 1").unwrap();
+    assert!(s.contents().is_some());
+    s.change_contents(&Contents::headings(1)).unwrap();
+    assert_eq!(s.contents().map(|c| c.plan), Some(Contents::headings(1).plan));
+}

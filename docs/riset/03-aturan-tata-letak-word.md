@@ -21,7 +21,7 @@ Tanggal riset: 23 Desember 2026. Dokumen ini punya dua bagian: **Bagian A** beri
 | **U** | Saya ukur sendiri di sini |
 | **?** | Tidak diketahui atau sumber saling bertentangan |
 
-Ada 249 aturan ber-ID di Bagian A. Yang statusnya "D" saja (85 aturan) paling perlu diuji ulang sebelum dianggap pasti.
+Ada 257 aturan ber-ID di Bagian A. Yang statusnya "D" saja (76 aturan) paling perlu diuji ulang sebelum dianggap pasti.
 
 Bila S dan M berbeda, **ikuti M**: tujuannya cocok dengan Word, bukan dengan standar.
 
@@ -187,7 +187,7 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | PG-07 | `keepLines` pada paragraf lebih tinggi dari kolom, bagian multi-kolom | Word menaruhnya hanya di kolom pertama tiap halaman; LibreOffice membaginya ke semua kolom. | DL K1–K5, SP12 | D |
 | PG-08 | `pageBreakBefore` bersama `keepNext` di paragraf sebelumnya | `pageBreakBefore` menang. | P1 §17.3.1.23 | S |
 | PG-09 | Baris terakhir halaman, spasi pengali 1,15 atau 2,0 | Yang harus muat hanya tinggi teksnya; ruang tambahan pengali boleh melewati margin bawah. Contoh: 26 baris × 544,09 tw di halaman 13.958 tw tetap 26 baris. | DX; DL MH1c | D |
-| PG-10 | PG-09, tetapi di atas area catatan kaki, dalam baris tabel yang terbelah, atau spasi `atLeast`/`exact` | Kelonggaran itu tidak berlaku. | DX; DL SR1–SR3 | D |
+| PG-10 | PG-09, tetapi di atas area catatan kaki, dalam baris tabel yang terbelah, atau spasi `atLeast`/`exact` | Kelonggaran itu tidak berlaku. Di atas catatan kaki, spasi sesudah paragraf (`after`) pun harus muat, padahal di dasar halaman tanpa catatan spasi itu boleh hilang. Untuk paragraf yang memuat rujukannya sendiri aturan ini disimpulkan, belum terukur. | PDF Word (PB7e, untuk catatan kaki; `uk_commercial_lease_template` dan `case82`, untuk `after`); DX; DL SR1–SR3 | U, D |
 | PG-11 | `widowControl` atau `keepLines` di sel tabel | **Bertentangan.** Microsoft: Word mengabaikannya di tabel. DL (Word 16 Mac): keduanya dihormati di baris yang terbelah. DX: `keepLines` dihormati di mode 15, tidak di mode 14. Uji per mode. | OI §2.1.45, §2.1.65; DL Q3; DX | ? |
 | PG-12 | `vAlign=both` pada bagian | Hanya merentangkan halaman yang penuh. | DX | D |
 | PG-13 | `vAlign=center` | `after` paragraf terakhir ikut dihitung dalam blok yang ditengahkan. | DX | D |
@@ -198,17 +198,28 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 
 | ID | Masukan | Hasil yang diharapkan | Sumber | Status |
 |---|---|---|---|---|
-| FN-01 | Rujukan di baris terakhir halaman | Catatan mulai di halaman yang memuat baris rujukan, dan ruangnya mengurangi ruang isi halaman itu, di semua kolomnya. Di baris tabel yang terbelah, catatan ikut potongan yang memuat rujukannya. | DX; DL | D |
-| FN-02 | Catatan 8 baris, sisa ruang 4 baris | Terbelah, minimal 2 baris di tiap sisi. Sisanya di dasar halaman berikut di bawah `continuationSeparator`. | DX; DL U2a–U2h, P7b | D |
-| FN-03 | Bagian awal catatan (minimal 2 baris) tidak muat bersama rujukannya | Baris rujukan pindah halaman bersama catatannya. | DL U2 | D |
-| FN-04 | Pemisah standar | Paragraf dari `footnotes.xml` id −1/0; garis 144 pt (2 inci), tinggi satu baris teks dokumen. | DX; DL CE1–CE5 | D |
-| FN-05 | Catatan dengan `keepLines` lebih tinggi dari satu halaman | Rujukan tetap di tempatnya; catatan mulai di halaman berikut. | DL SP5 | D |
-| FN-06 | Catatan di bagian multi-kolom | Catatan mengalir dari kolom pertama dan diratakan antarkolom, tidak menempel di kolom rujukannya. | DL N1–N12; DX | D |
-| FN-07 | Sisa catatan melewati akhir bagian | Mendapat halaman sendiri sebelum bagian berikut mulai. | DL SP2, FN4–FN5; DX | D |
-| FN-08 | Pemisah bagian `continuous` pada halaman yang memuat rujukan catatan kaki | Standar: bagian baru mulai di halaman berikut, kecuali `footnoteLayoutLikeWW8`. **Uji ulang di Word sekarang**; DL mengamati ada kasus tetap satu halaman. | P1 §17.18.77; P4 §14.7.3.20; DL FN4–FN5 | S, ? |
-| FN-09 | `footnotePr/pos` di `settings.xml` dan di `sectPr` berbeda | Word memakai yang di **`sectPr`** dan mengabaikan setelan tingkat dokumen; standar menyatakan sebaliknya. `sectEnd` untuk catatan kaki diperlakukan sebagai `beneathText`. | OI §2.1.307, §2.1.534 | M |
+| FN-01 | Rujukan di baris terakhir halaman | Catatan mulai di halaman yang memuat baris rujukan, dan ruangnya mengurangi ruang isi halaman itu, sama banyak di semua kolomnya. Di baris tabel yang terbelah, catatan ikut potongan yang memuat rujukannya. | PDF Word (`word-watertight-notes`, FN3); DX | U |
+| FN-02 | Catatan yang tidak muat seluruhnya | Terbelah: sebanyak mungkin baris catatan di halaman rujukan, dengan `widowControl` dan `keepLines` seperti di isi. Sisanya di dasar halaman berikut, di bawah garis lanjutan. Selama masih ada sisa yang tidak muat, halaman-halaman itu **hanya** berisi catatan; isi berlanjut di halaman tempat catatan itu habis. | PDF Word (`word-notes-across-pages`, NP1, FN5) | U |
+| FN-03 | Paragraf dengan rujukan di dekat dasar halaman | Baris bertambah selama semua catatannya muat utuh. Bila tidak, dipakai jumlah baris terkecil yang sah yang memuat rujukan berikut, asal catatannya bisa mulai di sini; sesudah catatan yang terbelah tidak ada baris lain kecuali yang diminta PG-01. Bila catatan tidak bisa mulai, baris rujukan pindah bersama catatannya, dan halaman ini diisi tanpa menyisihkan ruang untuknya. | PDF Word (NT6b, NT21, U2a–h) | U |
+| FN-04 | Pemisah catatan | Paragraf pemisah di `footnotes.xml`/`endnotes.xml` hanya dipakai bila **disebut di `settings.xml`** (`footnotePr/footnote`, `endnotePr/endnote`). Bila tidak disebut, Word memakai miliknya sendiri: satu baris font bawaan dokumen tanpa jarak, dengan garis 144 pt. Garis lanjutan catatan akhir bawaan selebar kolom. | PDF Word (CE1–CE5, NE7) | U |
+| FN-05 | Catatan dengan `keepLines` yang tidak muat | Rujukan pindah ke halaman baru bersama catatannya. Bila di halaman kosong pun tidak muat, rujukan tetap di sana, halaman itu diisi teks sampai penuh, dan catatan mulai di halaman berikut. Catatan lain yang dirujuk sesudahnya ikut antre di belakangnya. | PDF Word (NP2, FN6–FN8, NT8b, NT9a–d) | U |
+| FN-06 | Catatan di bagian multi-kolom | Memakai kolom dari bagian **catatan pertama di halaman itu**, mulai sejajar, dan diratakan ke tinggi terkecil yang muat. `w15:footnoteColumns` di `sectPr` menggantikan jumlah kolomnya, dengan jarak 36 pt. Garis pemisah hanya di atas kolom pertama. Catatan yang seluruhnya pindah ke halaman tanpa isi berdiri dalam satu kolom; sisa catatan yang terbelah tetap memakai kolom semula. | PDF Word (`word-footnotes-in-columns`, N5–N11, NP2, NT3b, NT4b) | U |
+| FN-07 | Sisa catatan melewati akhir bagian, atau paragraf berikutnya `pageBreakBefore` | Sisa catatan mendapat halaman sendiri dulu, juga di depan bagian `continuous`. Halaman itu sudah milik bagian **berikutnya**: kepala dan kaki halamannya, dan nomor awalnya (`pgNumType start`) diulang di tiap halaman itu. Pemisah halaman di dalam teks dianggap sudah selesai bila halaman berakhir karena catatan. | PDF Word (NT2a–c, NT9a–b, NT10b, NT21) | U |
+| FN-08 | Pemisah bagian `continuous` pada halaman yang memuat catatan kaki | Bagian baru tetap di halaman yang sama bila semua catatannya muat. Standar menyatakan sebaliknya; Word sekarang tidak mengikutinya. | PDF Word (FN4); P1 §17.18.77 | U |
+| FN-09 | `footnotePr/pos` | Hanya yang di **`sectPr`** yang berlaku; setelan tingkat dokumen diabaikan. `beneathText`: catatan langsung di bawah teks, dan bila bersambung, di bawah teks halaman berikut. `sectEnd` untuk catatan kaki diperlakukan sebagai `beneathText`. | PDF Word (NT20a–d); OI §2.1.307, §2.1.534 | U, M |
 | FN-10 | Format nomor tidak ditulis | Catatan kaki desimal, catatan akhir `lowerRoman`. | OI §2.1.304 | M |
-| FN-11 | `numRestart=eachPage` | Nomor dimulai lagi per halaman. Hasilnya bergantung pada paginasi, jadi perlu tata letak berulang sampai stabil. | DL NT14a | D |
+| FN-11 | `numRestart` | `eachSect` dan `eachPage` memulai lagi dari `numStart`. `eachPage` bergantung pada paginasi, jadi tata letak diulang sampai nomornya tetap. Tanpa itu, nomor adalah urutan di seluruh dokumen ditambah `numStart` − 1 milik bagiannya. Catatan bertanda sendiri (`customMarkFollows`) tidak dihitung. | PDF Word (NT14–NT20) | U |
+| FN-12 | Format, awal, dan pengulangan nomor di `settings.xml` | Diabaikan; Word hanya membaca yang di `sectPr`. | PDF Word (docxide `case74`, `case75`) | U |
+| FN-13 | Rujukan di sel gabungan vertikal | Catatannya di halaman tempat baris rujukan itu berada; bila tidak ada ruang di samping baris itu, baris itu pindah bersama catatannya. | PDF Word (NT12) | U |
+| FN-14 | Catatan yang berakhir dengan tabel | Ada satu paragraf kosong di bawah tabel, walau berkasnya tidak memuatnya. | PDF Word (NP1, FN11–FN12) | U |
+| FN-15 | `beforeAutospacing`/`afterAutospacing` pada paragraf pertama dan terakhir catatan | Tetap 14 pt di kedua ujung, tidak seperti di sel tabel. | PDF Word (NT13c) | U |
+| FN-16 | Catatan kaki di bagian dengan LH-12 | Barisnya ikut kisi bagian itu; garis pemisahnya tidak. | PDF Word (`word-grid`, `word-grid3`) | U |
+| FN-17 | Rujukan di tabel atau bingkai yang dililit teks | Catatannya di dasar halaman tempat tabel atau bingkai itu berada. | PDF Word (`word-stops-floats`: FT3, FR5a) | U |
+| EN-01 | Letak catatan akhir | Hanya `endnotePr/pos` di **`settings.xml`** yang berlaku; yang di `sectPr` diabaikan. `sectEnd`: di akhir bagiannya, dan `noEndnote` meneruskannya ke bagian berikut. | PDF Word (NE2, NE6) | U |
+| EN-02 | Catatan akhir di bagian multi-kolom | Seperti bagian `continuous` tersendiri dengan kolom yang sama: teks di atasnya diratakan, lalu catatannya diratakan sendiri, juga di halaman terakhir dokumen. | PDF Word (NE1, NE4a–c) | U |
+| EN-03 | Garis di atas catatan akhir di dasar halaman | Pindah bersama baris pertama catatannya. | PDF Word (SC5) | U |
+| EN-04 | Catatan akhir yang bersambung ke halaman berikut | Garis lanjutan di puncak kolom pertama tiap halaman. Halaman diisi seolah garis itu tidak ada, jadi baris terakhirnya bisa turun melewati margin bawah. | PDF Word (CE2–CE5, EN1–EN3) | U |
+| EN-05 | EN-02 pada halaman tempat catatan akhir mulai | Garis pemisah hanya di kolom pertama, tetapi kolom lain mulai sejajar dengan catatan pertama. | PDF Word (NE1, NE4b–c) | U |
 
 ## A.7 Bagian, kolom, kepala dan kaki halaman
 
@@ -431,15 +442,14 @@ Ada kabar baik dari DL: dari 64 setelan `w:compat` lama, pada mode 15 hanya **du
 
 ## A.16 Aturan yang bertentangan antarsumber
 
-Lima hal ini jangan dikunci sebagai uji sebelum ada bukti dari Word:
+Empat hal ini jangan dikunci sebagai uji sebelum ada bukti dari Word:
 
 1. **LH-05**: metrik hhea atau win untuk font yang keduanya berbeda.
 2. **PG-11**: kontrol janda-yatim dan `keepLines` di dalam tabel.
 3. **HY-02**: zona pemenggalan.
-4. **FN-08**: pemisah `continuous` di halaman bercatatan kaki.
-5. **FL-03**: catatan Microsoft lawan berkas nyata. Untuk yang ini berkas nyata cukup kuat, jadi ikuti berkas.
+4. **FL-03**: catatan Microsoft lawan berkas nyata. Untuk yang ini berkas nyata cukup kuat, jadi ikuti berkas.
 
-TL-11 lawan ST-18 sudah terjawab dari PDF Word: padding sel di `TableNormal` milik berkas dipakai.
+TL-11 lawan ST-18 sudah terjawab dari PDF Word: padding sel di `TableNormal` milik berkas dipakai. FN-08 juga: bagian `continuous` tetap di halaman yang sama bila semua catatan muat.
 
 ## A.17 Perubahan Word yang akan datang
 
@@ -464,7 +474,7 @@ Urutan ini penilaian saya, berdasarkan data B.4 dan seberapa sering fiturnya mun
 5. **Tinggi baris dan pembulatannya** (LH-06 sampai LH-10).
 6. **Jarak paragraf di puncak halaman dan antarbagian** (SP-02, SP-06 sampai SP-09).
 7. **Rantai `keepNext`, kontrol janda-yatim, dan ruang pengali yang boleh menggantung** (PG-01 sampai PG-09, PG-14, PG-15).
-8. **Penempatan dan pembelahan catatan kaki** (FN-01 sampai FN-08). Penting untuk penulis dokumen panjang.
+8. **Penempatan dan pembelahan catatan kaki** (FN-01 sampai FN-17). Penting untuk penulis dokumen panjang.
 9. **Objek dan tabel mengambang** (FL-03 sampai FL-13).
 10. **Penyimpangan pemisah baris dari UAX 14, tab lewat margin, dan pemenggalan** (LB-01 sampai LB-05, TB-04, HY-02).
 

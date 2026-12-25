@@ -1,16 +1,17 @@
 //! Cross-references: text that tells where something else is or what it says, and keeps up with that.
 use crate::{
-    Editor, Moved, Pos, Result, Snapshot,
+    Editor, Moved, NoteKind, NoteRef, Pos, Result, Snapshot,
     caption::{counts, text_after},
     code::Code,
     field::field_items,
     format::Formats,
     marks::{Free, marks_of},
-    model::{Para, Props},
-    refs::Way,
+    model::{Group, Para, Props},
+    noting,
+    refs::{Pages, Way},
     toc::apart,
 };
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// The kinds of things that a reference can lead to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum TargetKind {
     Bookmark,
     /// The captions with a label.
     Caption(String),
+    Note(NoteKind),
 }
 
 /// What a reference says.
@@ -36,6 +38,10 @@ pub enum Show {
     Number(Way),
     /// Whether it is above or below.
     Beside,
+    /// The number of a note or its own mark, as text or raised like that.
+    Mark {
+        raised: bool,
+    },
 }
 
 impl TargetKind {
@@ -49,6 +55,7 @@ impl TargetKind {
             TargetKind::Numbered => &[NEAR, OWN, WHOLE, Text, Page, Beside],
             TargetKind::Heading | TargetKind::Bookmark => &[Text, Page, NEAR, OWN, WHOLE, Beside],
             TargetKind::Caption(_) => &[Text, LabelAndNumber, CaptionText, Page, Beside],
+            TargetKind::Note(_) => &[Mark { raised: false }, Mark { raised: true }, Page, Beside],
         }
     }
 }
@@ -125,7 +132,7 @@ fn caption(p: &Para, label: &str) -> Option<Target> {
 
 impl Snapshot {
     /// What there is of a kind in the text, as it comes. Bookmarks can also be in headers and notes.
-    pub fn targets(&self, formats: &Formats, kind: &TargetKind) -> Vec<Target> {
+    pub fn targets(&self, formats: &Formats, kind: &TargetKind, pages: Pages) -> Vec<Target> {
         let paras = self.body().paras();
         match kind {
             TargetKind::Bookmark => {
@@ -143,6 +150,10 @@ impl Snapshot {
             }
             TargetKind::Caption(label) => {
                 paras.into_iter().filter(|p| p.has_fields()).filter_map(|p| caption(p, label)).collect()
+            }
+            TargetKind::Note(of) => {
+                let (numbers, notes) = (self.note_numbers(pages), self.all_notes());
+                paras.into_iter().flat_map(|p| notes_told(p, *of, &numbers, &notes)).collect()
             }
             TargetKind::Numbered | TargetKind::Heading => {
                 let labels = formats.labels(self.body());
@@ -180,16 +191,55 @@ impl Snapshot {
     fn reference_mark(&self, range: &Range<Pos>) -> Option<String> {
         let p = self.stories.iter().find_map(|s| s.para(range.start.para))?;
         let same = |r: &Range<Pos>| {
-            let seen = |r: &Range<Pos>| p.seen_in(r.start.at..r.end.at);
-            (r.start.para, r.end.para) == (p.id, p.id) && !seen(r).is_empty() && seen(r) == seen(range)
+            let seen = |r: &Range<Pos>| {
+                let r = r.start.at..r.end.at;
+                let marks = p.note_marks().into_iter().filter(|m| r.start <= m.start && m.end <= r.end);
+                (p.seen_in(r.clone()), marks.map(|m| m.start).collect::<Vec<_>>())
+            };
+            let nothing = |r: &Range<Pos>| seen(r).0.is_empty() && seen(r).1.is_empty();
+            (r.start.para, r.end.para) == (p.id, p.id) && !nothing(r) && seen(r) == seen(range)
         };
         self.bookmarks().into_iter().find(|b| b.name.starts_with("_Ref") && same(&b.range)).map(|b| b.name)
     }
 }
 
+/// The notes of a kind that a paragraph refers to, by their marks and what they say.
+fn notes_told(
+    p: &Para,
+    of: NoteKind,
+    numbers: &HashMap<NoteRef, String>,
+    notes: &HashMap<NoteRef, &Arc<Group>>,
+) -> Vec<Target> {
+    let marks = p.note_marks();
+    let told = |(at, note, own): (usize, NoteRef, bool)| {
+        let mark = marks.iter().find(|m| m.start == at)?.clone();
+        let shown = match own {
+            true => p.plain_in(mark.clone()),
+            false => numbers.get(&note).cloned().unwrap_or_default(),
+        };
+        let says = noting::says(notes.get(&note)?);
+        // An own mark is a part of what the note says.
+        let text = if own && says.starts_with(&shown) { says } else { format!("{shown} {says}").trim().into() };
+        let pos = |at| Pos { para: p.id, at };
+        Some(Target {
+            kind: TargetKind::Note(of),
+            text,
+            level: 0,
+            range: pos(mark.start)..pos(mark.end),
+            name: None,
+            number: None,
+        })
+    };
+    NoteRef::all_in(p).filter(|n| n.1.kind == of).filter_map(told).collect()
+}
+
 impl Reference {
     fn code(&self, name: &str) -> Code {
-        let mut code = Code::read(if self.show == Show::Page { "PAGEREF" } else { "REF" });
+        let mut code = Code::read(match self.show {
+            Show::Page => "PAGEREF",
+            Show::Mark { .. } => "NOTEREF",
+            _ => "REF",
+        });
         code.args.push(name.into());
         if let Show::Number(way) = self.show {
             let switch = match way {
@@ -202,6 +252,9 @@ impl Reference {
         }
         if self.show == Show::Beside || self.beside && matches!(self.show, Show::Page | Show::Number(_)) {
             code.set('p', Some(""));
+        }
+        if self.show == (Show::Mark { raised: true }) {
+            code.set('f', Some(""));
         }
         code.set('h', self.link.then_some(""));
         code
@@ -227,7 +280,7 @@ impl Editor<'_> {
         let at = Moved::through(&moved[before..], at);
         // This stands there until the fields are brought up to date, and after that only where Write cannot tell.
         let text = match how.show {
-            Show::Page => "1".into(),
+            Show::Page | Show::Mark { .. } => "1".into(),
             Show::Number(_) => "0".into(),
             Show::Beside => "above".into(),
             _ => self.snapshot().text_between(&part),

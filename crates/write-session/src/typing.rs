@@ -351,6 +351,10 @@ impl Session {
             if let Some(section) = self.break_beside(motion) {
                 return self.join_sections(section, Keep::Second);
             }
+            // It stays when there is nothing left of it, or a key that is held down would go on in the text.
+            if let Some(note) = self.empty_note() {
+                return Err(Error::EmptyNote(note.kind));
+            }
             let Some(p) = self.neighbour(here.para, !back) else { return Ok(()) };
             if !self.beside(here.para, p.id) {
                 // Beside a table there is nothing to join. The caret only goes there.
@@ -371,6 +375,12 @@ impl Session {
                 return Err(Error::Told);
             }
             self.stand(f.range.start, f.range.end, false);
+            return Ok(());
+        }
+        // A whole note goes with its mark. One sees first that it is the mark that goes.
+        if let Some((from, to)) = self.mark_beside(here, to).filter(|_| matches!(motion, Motion::Left | Motion::Right))
+        {
+            self.stand(from, to, false);
             return Ok(());
         }
         // Letters deleted one by one come back together.

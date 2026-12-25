@@ -1,17 +1,19 @@
 //! Copying a piece of a document, and pasting it there or in another document.
 use crate::{
-    Document, Editor, Pos, Result, Selection, Snapshot,
+    Document, Editor, NoteKind, NoteRef, Pos, Result, Selection, Snapshot,
     edit::deletable,
     format::Merge,
     lists::free_number,
     model::*,
+    noting::{NoteLooks, restyled},
     package::Package,
     store::{self, Item},
     table::{CellRange, Grid, Reach, grid_xml, span, widths_of},
-    xml::{El, Node, Parsed, declared, namespace, parse_fragment},
+    xml::{El, Node, Parsed, namespace, parse_fragment},
 };
 use std::{
     collections::{HashMap, HashSet},
+    mem::replace,
     ops::Range,
     sync::Arc,
 };
@@ -31,6 +33,19 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// What a copy keeps of a document, without any of its text yet.
+    pub(crate) fn nothing(d: &Document, near: NodeId) -> Clip {
+        Clip {
+            blocks: Vec::new(),
+            open: false,
+            text: String::new(),
+            from: d.snapshot().clone(),
+            package: d.package().clone(),
+            part: d.part_of(near).unwrap_or_default(),
+            names: d.names_near(near),
+        }
+    }
+
     /// The same as plain text: paragraphs on lines of their own, cells separated by tabs.
     pub fn text(&self) -> &str {
         &self.text
@@ -54,11 +69,9 @@ impl Document {
             Reach::Text(from, to) => (from, to),
             Reach::Cells(range) => {
                 let table = Block::Group(some_cells(snap.table(range.table)?, &range));
-                let names = self.head_of(near).map(declared).unwrap_or_default();
-                let (blocks, package) = (vec![table], self.package.clone());
                 let mut text = String::new();
-                plain(&blocks, &mut text);
-                return Some(Clip { blocks, open: false, text, from: snap.clone(), package, part, names });
+                plain(std::slice::from_ref(&table), &mut text);
+                return Some(Clip { blocks: vec![table], text, ..Clip::nothing(self, near) });
             }
         };
         let mut blocks = cut(&snap.story(&part)?.blocks, Some(from), Some(to));
@@ -76,8 +89,7 @@ impl Document {
         if open {
             text.pop();
         }
-        let names = self.head_of(near).map(declared).unwrap_or_default();
-        Some(Clip { blocks, open, text, from: snap.clone(), package: self.package.clone(), part, names })
+        Some(Clip { blocks, open, text, ..Clip::nothing(self, near) })
     }
 }
 
@@ -217,7 +229,7 @@ impl Editor<'_> {
             Some(s) => self.part_for_sections(at, s)?,
             None => (at, vec![]),
         };
-        let mut graft = Graft::new(self, at.para, clip);
+        let mut graft = Graft::new(self, at.para, clip)?;
         let fit = |b: &Block| match b {
             Block::Para(p) if !in_text && p.props.has("sectPr") => {
                 let p = Para { props: p.props.with("sectPr", None), ..(**p).clone() };
@@ -273,7 +285,7 @@ impl Editor<'_> {
     /// Puts copied blocks in the place of what is in some cells.
     pub(crate) fn paste_in_cells(&mut self, cells: &[(NodeId, Vec<Block>)], clip: &Clip) -> Result<()> {
         let Some(near) = cells.first().map(|c| c.0) else { return Ok(()) };
-        let mut graft = Graft::new(self, near, clip);
+        let mut graft = Graft::new(self, near, clip)?;
         let fit = |(cell, blocks): &(NodeId, Vec<Block>)| {
             let mut xml = blocks.iter().map(|b| graft.fitted(b)).collect::<Result<String>>()?;
             if !matches!(blocks.last(), Some(Block::Para(_))) {
@@ -290,6 +302,13 @@ impl Editor<'_> {
         }
         Ok(())
     }
+}
+
+/// All the text in a group.
+fn text_in(g: &Arc<Group>) -> String {
+    let mut out = String::new();
+    plain(&g.kids, &mut out);
+    out
 }
 
 fn node_xml(n: &Node) -> String {
@@ -315,9 +334,11 @@ const MARKS: [&str; 4] = ["w:bookmarkStart", "w:commentReference", "w:footnoteRe
 const MAX_CHAIN: usize = 64;
 
 /// Makes a copied piece fit the document it goes to.
-struct Graft<'a, 'b> {
+pub(crate) struct Graft<'a, 'b> {
     to: &'a mut Editor<'b>,
     clip: &'a Clip,
+    /// The part that is copied from now, and something in the one that it goes to.
+    part: String,
     near: NodeId,
     here: Arc<Snapshot>,
     /// New names for what goes by another name here. `None` means that it has no place here.
@@ -332,10 +353,14 @@ struct Graft<'a, 'b> {
     next_mark: u64,
     /// Bookmark names, comments and notes that the document uses already.
     taken: HashSet<(&'static str, String)>,
+    /// The notes of where it comes from, with their parts, once one of them is asked for.
+    notes: Option<HashMap<NoteRef, (Arc<Group>, String)>>,
+    /// The numbers of the next notes here, once there was one.
+    next_note: HashMap<NoteKind, i64>,
 }
 
 impl<'a, 'b> Graft<'a, 'b> {
-    fn new(to: &'a mut Editor<'b>, near: NodeId, clip: &'a Clip) -> Self {
+    pub(crate) fn new(to: &'a mut Editor<'b>, near: NodeId, clip: &'a Clip) -> Result<Self> {
         let here = to.snapshot().clone();
         let (mut taken, mut next_mark) = (HashSet::new(), 0);
         let marks = |p: &Para| -> Vec<(&'static str, String, String)> {
@@ -356,11 +381,14 @@ impl<'a, 'b> Graft<'a, 'b> {
                 next_mark = next_mark.max(id.parse().unwrap_or(0) + 1);
             }
             // What this step took away before is free.
-            taken.extend(to.para(p.id).map(|p| marks(&p)).unwrap_or_default().into_iter().map(|m| (m.0, m.1)));
+            if to.is_there(p.id) {
+                taken.extend(marks(&to.para(p.id)?).into_iter().map(|m| (m.0, m.1)));
+            }
         }
-        Graft {
+        Ok(Graft {
             to,
             clip,
+            part: clip.part.clone(),
             near,
             here,
             styles: HashMap::new(),
@@ -371,7 +399,9 @@ impl<'a, 'b> Graft<'a, 'b> {
             marks: HashMap::new(),
             next_mark,
             taken,
-        }
+            notes: None,
+            next_note: HashMap::new(),
+        })
     }
 
     /// A block as XML that fits here.
@@ -425,22 +455,14 @@ impl<'a, 'b> Graft<'a, 'b> {
                 let Some(Some(new)) = self.marks.get(e.attr("w:id").unwrap_or_default()) else { return Ok(false) };
                 e.set("w:id", new);
             }
-            // A note or comment exists once. It can be moved, but not be in two places.
-            name @ ("w:commentReference"
-            | "w:commentRangeStart"
-            | "w:commentRangeEnd"
-            | "w:footnoteReference"
-            | "w:endnoteReference") => {
-                let (kind, part) = match name {
-                    "w:footnoteReference" => ("w:footnoteReference", "footnotes"),
-                    "w:endnoteReference" => ("w:endnoteReference", "endnotes"),
-                    _ => ("w:commentReference", "comments"),
-                };
+            // A comment exists once. It can be moved, but not be in two places.
+            "w:commentReference" | "w:commentRangeStart" | "w:commentRangeEnd" => {
                 let id = e.attr("w:id").unwrap_or_default();
-                if self.taken.contains(&(kind, id.to_string())) || !self.same_note(part, id) {
+                if self.taken.contains(&("w:commentReference", id.to_string())) || !self.same_comment(id) {
                     return Ok(false);
                 }
             }
+            "w:footnoteReference" | "w:endnoteReference" => return self.refer(e),
             _ => {}
         }
         // Names that this program has no fixed meaning for bring their declaration along.
@@ -469,20 +491,67 @@ impl<'a, 'b> Graft<'a, 'b> {
         Ok(true)
     }
 
-    /// Whether both documents hold the same note under this number.
-    fn same_note(&self, part: &str, id: &str) -> bool {
+    /// Whether both documents hold the same comment under this number.
+    fn same_comment(&self, id: &str) -> bool {
         let find = |s: &Snapshot| -> Option<String> {
-            let story = s.stories.iter().find(|s| s.part.rsplit('/').next().is_some_and(|n| n.starts_with(part)))?;
-            story.blocks.iter().find_map(|b| match b {
-                Block::Group(g) if g.attr("w:id").as_deref() == Some(id) => {
-                    let mut text = String::new();
-                    plain(&g.kids, &mut text);
-                    Some(text)
-                }
+            let story = s.stories.iter().find(|s| s.part.rsplit('/').next().is_some_and(|n| n.starts_with("comments")));
+            story?.blocks.iter().find_map(|b| match b {
+                Block::Group(g) if g.attr("w:id").as_deref() == Some(id) => Some(text_in(g)),
                 _ => None,
             })
         };
         find(&self.here).is_some_and(|t| Some(t) == find(&self.clip.from))
+    }
+
+    /// Whether a reference to a note can come along. A note that moves stays the same one, and what is in two
+    /// places from now on refers to two notes.
+    fn refer(&mut self, e: &mut El) -> Result<bool> {
+        let Some((note, _)) = NoteRef::read(e).filter(|_| self.to.is_body(self.near)) else { return Ok(false) };
+        let key = if note.kind == NoteKind::Foot { "w:footnoteReference" } else { "w:endnoteReference" };
+        let free = self.taken.insert((key, note.id.clone()));
+        let (ours, theirs) = (self.here.note(&note), self.clip.from.note(&note));
+        if free && ours.is_some() && ours.map(text_in) == theirs.map(text_in) {
+            return Ok(true);
+        }
+        let Some((id, _)) = self.note(&note, None)? else { return Ok(false) };
+        e.set("w:id", id);
+        Ok(true)
+    }
+
+    /// Brings a note over as a new one, and returns its number. With looks it becomes one of the other kind, and is not
+    /// a copy but the note itself. `None` when there is no such note.
+    pub(crate) fn note(&mut self, note: &NoteRef, turns: Option<&NoteLooks>) -> Result<Option<(String, NodeId)>> {
+        let from = &self.clip.from;
+        let notes = self.notes.get_or_insert_with(|| {
+            let part = |g: &Group| from.stories.iter().find(|s| s.blocks.iter().any(|b| b.id() == g.id));
+            let with_part =
+                |(n, g): (NoteRef, &Arc<Group>)| (n, (g.clone(), part(g).map(|s| s.part.clone()).unwrap_or_default()));
+            from.all_notes().into_iter().map(with_part).collect()
+        });
+        let Some((g, part)) = notes.get(note).cloned() else { return Ok(None) };
+        let kind = if turns.is_some() { note.kind.other() } else { note.kind };
+        let id = match self.next_note.get(&kind) {
+            Some(id) => *id,
+            None => self.to.free_note(kind)?,
+        };
+        self.next_note.insert(kind, id.saturating_add(1));
+        let new = self.to.add_note(kind, id, "<w:p/>")?;
+        let kids = if turns.is_some() { g.kids.clone() } else { copies(&g.kids) };
+        // What its links lead to is told by the part that it is in.
+        let around = (std::mem::take(&mut self.links), replace(&mut self.near, new), replace(&mut self.part, part));
+        let content = kids.iter().map(|b| self.fitted(b)).collect::<Result<String>>();
+        (self.links, self.near, self.part) = around;
+        let mut content = content?;
+        if let Some(looks) = turns {
+            let mut all = parse_fragment(&format!("<x>{content}</x>"))?;
+            restyled(&mut all, note.kind, looks);
+            content = all.kids.iter().map(node_xml).collect();
+        }
+        if let (Some(empty), false) = (self.to.kids_of(new)?.first(), content.is_empty()) {
+            self.to.insert_xml(*empty, false, &content)?;
+            self.to.remove(*empty)?;
+        }
+        Ok(Some((id.to_string(), new)))
     }
 
     /// The style to use here for one of there, brought over if there is none.
@@ -587,8 +656,9 @@ impl<'a, 'b> Graft<'a, 'b> {
         if let Some(l) = self.links.get(id) {
             return Ok(l.clone());
         }
-        let new = match self.clip.from.rel(&self.clip.part, id).cloned() {
-            Some(rel) if rel.external && self.here.rel(&self.clip.part, id) == Some(&rel) => Some(id.to_string()),
+        let into = self.to.part_of(self.near).unwrap_or_default();
+        let new = match self.clip.from.rel(&self.part, id).cloned() {
+            Some(rel) if rel.external && self.here.rel(&into, id) == Some(&rel) => Some(id.to_string()),
             // An address is followed when the user presses it. Other programs may ask for anything else on
             // their own, which would tell a stranger who opens this document.
             Some(rel) if rel.external && rel.kind == "hyperlink" => {
@@ -597,7 +667,7 @@ impl<'a, 'b> Graft<'a, 'b> {
             Some(rel) if rel.external => None,
             // Headers belong to the pages of a document and not to a piece of its text.
             Some(rel) if matches!(rel.kind.as_str(), "header" | "footer") => {
-                let same = self.here.rel(&self.clip.part, id) == Some(&rel)
+                let same = self.here.rel(&into, id) == Some(&rel)
                     && self.here.story(&rel.target).map(|s| &s.blocks)
                         == self.clip.from.story(&rel.target).map(|s| &s.blocks);
                 same.then(|| id.to_string())

@@ -352,7 +352,7 @@ fn line(faces: &[Arc<Face>], para: &ParaBox, n: usize, (x, y): (f32, f32), groun
             }
             if let Kind::Object(o) = c.kind {
                 if let Object::Rule(_) = shaped.objects[usize::from(o)] {
-                    across.push((a, if z > a { z } else { para.width }, base - look.up * 0.3));
+                    across.push((a, if z > a { z } else { para.width }, base - look.size * 0.25));
                 }
                 return;
             }

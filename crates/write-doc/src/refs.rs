@@ -1,7 +1,7 @@
 //! Fields whose result comes from somewhere else in the document: the numbers of captions, and what is said
 //! about headings, captions and other places.
 use crate::{
-    Pos, Snapshot,
+    NoteRef, Pos, Snapshot,
     caption::key,
     code::Code,
     field::{Bookmark, Field, bookmarks},
@@ -12,7 +12,7 @@ use crate::{
     xml::El,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -65,6 +65,8 @@ pub struct Refs<'a> {
     kinds: HashMap<String, Vec<(Place, i32)>>,
     /// The texts that are known already. `None` for one that is being looked up.
     known: RefCell<HashMap<usize, Option<String>>>,
+    /// The numbers of the notes, once one of them is asked for.
+    numbers: OnceCell<HashMap<NoteRef, String>>,
     /// The styles that go by a name.
     named: RefCell<HashMap<String, Rc<HashSet<String>>>>,
     /// How many letters references can still tell, and how many of them are being looked up.
@@ -134,6 +136,7 @@ impl<'a> Refs<'a> {
             counts: HashMap::new(),
             kinds: HashMap::new(),
             known: RefCell::default(),
+            numbers: OnceCell::new(),
             named: RefCell::default(),
             left: Cell::new(ALL),
             depth: Cell::new(0),
@@ -239,6 +242,7 @@ impl<'a> Refs<'a> {
                 })
             }
             "PAGEREF" => self.page(n),
+            "NOTEREF" => self.note(n),
             _ => None,
         };
         self.known.borrow_mut().insert(n, text.clone());
@@ -329,9 +333,37 @@ impl<'a> Refs<'a> {
         Some(code.cased(if same { beside(there < from).into() } else { format!("on page {number}") }))
     }
 
+    /// The mark of the first note that a bookmark is around, with its place.
+    fn marked_note(&self, code: &Code) -> Option<(Pos, String)> {
+        let to = self.marked(code.arg()?)?;
+        let p = self.para(to.start.para)?;
+        let end = if to.end.para == p.id { to.end.at } else { p.len() };
+        let (at, note, own) = NoteRef::all_in(p).find(|n| (to.start.at..end).contains(&n.0))?;
+        let mark = match own {
+            true => {
+                let mark = p.note_marks().into_iter().find(|m| m.start == at)?;
+                p.seen_in(mark).into_iter().map(|c| c.1).collect()
+            }
+            false => self.numbers.get_or_init(|| self.snap.note_numbers(self.pages)).get(&note)?.clone(),
+        };
+        Some((Pos { para: p.id, at }, mark))
+    }
+
+    /// What a reference to a note says. What Word does with `\p` here is not known, so such a one stays as it is.
+    fn note(&self, n: usize) -> Option<String> {
+        let code = &self.codes[n];
+        let mark = self.marked_note(code).filter(|_| !code.has('p'))?.1;
+        (!mark.is_empty()).then(|| code.cased(mark))
+    }
+
     /// How the letters of a reference differ from others where it takes them from, unless it has a look of its own.
     pub(crate) fn looks(&self, n: usize) -> Option<Vec<Props>> {
         let code = &self.codes[n];
+        if code.name == "NOTEREF" {
+            let (at, mark) = self.marked_note(code).filter(|_| code.has('f'))?;
+            let look = self.para(at.para)?.run_at(at.at)?.props.get("rStyle")?.to_string();
+            return Some(vec![Props::default().with("rStyle", Some(&look)); mark.chars().count()]);
+        }
         let own = ["mergeformat", "charformat"];
         let plain = way(code).is_none() && !code.has('p') && !code.all('*').any(|f| own.contains(&&*f.to_lowercase()));
         let to = self.marked(code.arg()?).filter(|_| code.name == "REF" && plain)?;

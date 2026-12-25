@@ -9,6 +9,7 @@ use crate::{
     desk::Desk,
     field::{Field, Typed},
     kit::{bare, big, group, group_with, icon, mark, press, shelf, small, split, unfolder},
+    notes::{convert_items, next_items},
     paint::stroke,
     picture_tab::picture_items,
     popup::{Item, Menu, Pick, Picture},
@@ -675,6 +676,8 @@ impl Shell {
             Drop::Appearance => appearance_items(cx),
             Drop::Contents => contents_items(s),
             Drop::ContentsLevel => level_items(s),
+            Drop::NextNote => next_items(s),
+            Drop::ConvertNotes => convert_items(s),
             Drop::Position | Drop::Wrap => picture_items(of, s),
             Drop::Table
             | Drop::SelectCells

@@ -55,10 +55,12 @@ impl Snapshot {
         let titled = boxed(&body.blocks, pos.para).map(|g| g.paras().iter().map(|p| p.id).collect::<Vec<_>>());
         let around = |f: &Field<Pos>| {
             let (Some(a), Some(z)) = (order(f.range.start.para), order(f.range.end.para)) else { return false };
-            let after = here == a && pos.at < f.range.start.at || here == z && pos.at > f.range.end.at;
+            // The name that something else has given to its first line can stand before it.
+            let before = here == a && !paras[a].seen_in(pos.at..f.range.start.at.max(pos.at)).is_empty();
+            let beside = before || here == z && pos.at > f.range.end.at;
             let empty = a != z && here == z && paras[z].plain_in(0..f.range.end.at).is_empty();
             let titled = titled.as_ref().is_some_and(|t| t.contains(&f.range.start.para));
-            (a..=z).contains(&here) && !after && !empty || titled && here < a
+            (a..=z).contains(&here) && !beside && !empty || titled && here < a
         };
         body.fields().into_iter().find(|f| f.name() == "TOC" && around(f))
     }

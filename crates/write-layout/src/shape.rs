@@ -13,7 +13,7 @@ use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use unicode_script::{Script, UnicodeScript};
 use write_doc::{
-    Snapshot,
+    NoteRef, Snapshot,
     code::Code,
     field::{self, Field, LinkTo},
     format::{Baseline, CellText, CharFormat, Formats, ParaFormat, Rgb, TabAlign, leader},
@@ -86,13 +86,6 @@ pub enum Object {
     Rule(Option<f32>),
     /// A tab to a place of the margins instead of a tab stop: 0 start, 1 centre, 2 end. A sign can fill the space.
     Align(u8, Option<char>),
-}
-
-/// A reference to a footnote or endnote.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NoteRef {
-    pub endnote: bool,
-    pub id: String,
 }
 
 #[derive(Debug)]
@@ -449,7 +442,7 @@ fn in_run(d: &mut Display, name: &str, obj: &Obj, at: u32, format: &Arc<CharForm
         }
         "w:footnoteReference" | "w:endnoteReference" => {
             let Some(e) = el() else { return };
-            let note = NoteRef { endnote: name == "w:endnoteReference", id: e.attr("w:id").unwrap_or("").into() };
+            let Some((note, _)) = NoteRef::read(&e) else { return };
             if let Some(mark) = a.marks.get(&note) {
                 d.text(mark, at, format);
             }

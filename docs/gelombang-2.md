@@ -51,7 +51,7 @@ dan tangkapan layar.
 2. **Section dan kolom.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 3. **Bab.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 4. **Field dan rujukan.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
-5. **Catatan kaki dan catatan akhir.**
+5. **Catatan kaki dan catatan akhir.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 6. **Sitasi dan daftar pustaka.**
 7. **Indeks dan rujukan hukum.**
 8. **Ejaan.**

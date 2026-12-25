@@ -39,6 +39,11 @@ fn report(bytes: &[u8], fonts: &std::path::Path) -> Option<String> {
                         face = Some(look.face);
                         if c < para.shaped.label {
                             s.push('\u{2022}');
+                        } else if let Ok(i) = para.shaped.stands.binary_search_by_key(&k.at, |t| t.0) {
+                            // Letters of something worked out all have the same place in the text.
+                            let same = |c: &&write_layout::shape::Cluster| c.at == k.at;
+                            let nth = para.shaped.clusters[para.shaped.label..c].iter().rev().take_while(same).count();
+                            s.extend(para.shaped.stands[i].1.chars().nth(nth));
                         } else {
                             s.extend(&text[k.at as usize..k.at as usize + usize::from(k.len)]);
                         }

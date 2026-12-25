@@ -15,7 +15,7 @@ use gpui::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
     Subscription, Window, div, prelude::*,
 };
-use write_doc::{Reference, Show, Target, TargetKind, Way};
+use write_doc::{NoteKind, Reference, Show, Target, TargetKind, Way};
 
 pub struct ReferenceForm {
     desk: Entity<Desk>,
@@ -48,12 +48,15 @@ fn show_name(kind: &TargetKind, show: Show) -> &'static str {
         (Show::Text, TargetKind::Heading) => "Heading text",
         (Show::Text, TargetKind::Bookmark) => "Bookmarked text",
         (Show::Text, TargetKind::Numbered) => "Paragraph text",
+        (Show::Text, TargetKind::Note(_)) => "Text",
         (Show::LabelAndNumber, _) => "Label and number",
         (Show::CaptionText, _) => "Caption text",
         (Show::Page, _) => "Page number",
         (Show::Number(Way::Near), _) => "Number",
         (Show::Number(Way::Own), _) => "Number (no context)",
         (Show::Number(Way::Whole), _) => "Number (full context)",
+        (Show::Mark { raised: false }, _) => "Note number",
+        (Show::Mark { raised: true }, _) => "Note number, raised",
         (Show::Beside, _) => "Above or below",
     }
 }
@@ -65,6 +68,7 @@ fn picture(kind: &TargetKind) -> (&'static str, gpui::Hsla) {
         TargetKind::Heading => ("text-h", t.green),
         TargetKind::Bookmark => ("bookmark-simple", t.violet),
         TargetKind::Caption(_) => ("subtitles", t.amber),
+        TargetKind::Note(_) => ("text-superscript", t.rose),
     }
 }
 
@@ -74,6 +78,8 @@ impl ReferenceForm {
             ("Heading".into(), TargetKind::Heading),
             ("Numbered item".into(), TargetKind::Numbered),
             ("Bookmark".into(), TargetKind::Bookmark),
+            ("Footnote".into(), TargetKind::Note(NoteKind::Foot)),
+            ("Endnote".into(), TargetKind::Note(NoteKind::End)),
         ];
         kinds.extend(
             labels(&desk.read(cx).session().borrow(), cx)
@@ -168,6 +174,8 @@ impl ReferenceForm {
             TargetKind::Bookmark => {
                 "There are no bookmarks yet. Insert, Bookmark gives a name to what is selected.".into()
             }
+            TargetKind::Note(NoteKind::Foot) => "There are no footnotes yet.".into(),
+            TargetKind::Note(NoteKind::End) => "There are no endnotes yet.".into(),
             TargetKind::Caption(l) => format!("There are no captions with the label {l} yet.").into(),
         };
         // What was chosen stays so while it is there.

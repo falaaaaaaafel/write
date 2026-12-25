@@ -377,3 +377,27 @@ fn controls_and_lists_say_what_they_hold(cx: &mut TestAppContext) {
     let h = heard(&mut app);
     said_by(&h, "MenuItemRadio", "3 columns, 1 row");
 }
+
+#[gpui::test]
+fn notes_are_told_as_notes(cx: &mut TestAppContext) {
+    let mut app = start(None, cx);
+    app.typed("Tides");
+    app.keys("ctrl-alt-1 ctrl-alt-f");
+    app.typed("what");
+    app.keys("enter");
+    app.typed("it is");
+    app.tap("References tab");
+    app.tap("Back to Text");
+    app.keys("ctrl-alt-d");
+    app.typed("why");
+    let h = heard(&mut app);
+    let label = |n: &Value| n["aria"]["label"].as_str().unwrap_or_default().to_string();
+    let one = |n: &Value| (n["aria"]["role"].as_str().unwrap().to_string(), label(n), outline(&h, &h.inside(n)));
+    let all: Vec<_> = h.inside(h.pages()).iter().map(one).collect();
+    let want = [
+        ("Heading", "Tides footnote 1 endnote i", "Tides footnote 1 endnote i"),
+        ("DocFootnote", "Endnote", "i why"),
+        ("DocFootnote", "Footnote", "1 what, it is"),
+    ];
+    assert_eq!(all, want.map(|(role, name, text)| (role.into(), name.into(), text.into())));
+}

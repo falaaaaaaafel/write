@@ -4,19 +4,21 @@ use crate::{
     line::{ParaBox, Rules, break_lines},
     object::{Art, Drawing, Full},
     past::Past,
-    shape::{Around, Kind, NoteRef, Object, PageValues, Shaped, shape},
+    shape::{Around, Kind, Object, PageValues, Shaped, shape},
     table::TableBox,
 };
 use rustc_hash::FxHashMap;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 use write_doc::{
-    Sheet, Snapshot,
+    NoteKind, NoteRef, Notes, Sheet, Snapshot, above_notes,
     format::{CellText, Changed, Formats, ParaFormat, Rgb},
     model::{Block, Group, GroupKind, IdMap, NodeId, Para, Story},
-    numbering::{Label, number},
+    numbering::Label,
+    read_aside,
+    xml::El,
 };
 
 /// Everything about a document that layout looks up, for one moment.
@@ -27,11 +29,43 @@ pub struct Scene {
     /// The number each note reference shows, and the note itself with the part it is in.
     pub marks: HashMap<NoteRef, String>,
     pub notes: HashMap<NoteRef, (Arc<Group>, Arc<str>)>,
-    /// References to endnotes in the order they appear.
-    pub endnotes: Vec<NoteRef>,
-    /// The paragraphs that draw the line above footnotes, endnotes, and continued notes.
-    pub separators: [Option<(Arc<Group>, Arc<str>)>; 3],
+    /// What the text and its sections say about them.
+    pub rules: Arc<Notes>,
+    /// What stands above and below notes, for those that the file has its own for.
+    pub aside: HashMap<(NoteKind, Aside), (Arc<Group>, Arc<str>)>,
 }
+
+/// What stands around notes on a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Aside {
+    /// The line above them.
+    Line,
+    /// The line above those that go on from the page before.
+    Again,
+    /// What stands below those that go on on the next page.
+    Notice,
+}
+
+/// FN-04: the lines that Word draws when the file has none of its own. They are in the font of the document, but have
+/// none of its spacing.
+static LINES: LazyLock<[Vec<Block>; 2]> = LazyLock::new(|| {
+    [(1, "separator"), (2, "continuationSeparator")].map(|(nth, what)| {
+        let props = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>
+            <w:ind w:left="0" w:right="0" w:firstLine="0"/><w:jc w:val="left"/></w:pPr>"#;
+        read_aside(&format!("<w:p>{props}<w:r><w:{what}/></w:r></w:p>"), ASIDE_AT + nth).expect("it is well-formed")
+    })
+});
+
+/// FN-14: a table at the end of a note has an empty paragraph after it, even if the file has none.
+static EMPTY: LazyLock<Vec<Block>> = LazyLock::new(|| read_aside("<w:p/>", ASIDE_AT).expect("it is well-formed"));
+
+/// What has to be added at the end of a note.
+pub(crate) fn ended(kids: &[Block]) -> &'static [Block] {
+    if matches!(kids.last(), Some(Block::Group(g)) if g.kind == GroupKind::Table) { &EMPTY } else { &[] }
+}
+
+/// Where the names of the built-in paragraphs begin, past those of the text in shapes.
+const ASIDE_AT: u32 = u32::MAX - 2;
 
 /// Where a paragraph stands, as far as its look depends on that.
 #[derive(Clone, Copy)]
@@ -83,6 +117,8 @@ pub struct Engine {
     pub(crate) paged: bool,
     /// How many tables the one that is being laid out is in.
     pub(crate) depth: usize,
+    /// The page that each footnote was on last, where its number depends on that.
+    note_pages: HashMap<NoteRef, usize>,
     /// What the last layout was made from.
     pub(crate) past: Option<Past>,
     /// Whether hidden letters show, and whether there were any so far.
@@ -92,77 +128,56 @@ pub struct Engine {
     pub shaped: usize,
 }
 
-/// The notes a paragraph refers to, and whether they are numbered. A mark of the writer's own
-/// follows as text and takes no number.
-pub(crate) fn notes_in(p: &Para) -> impl Iterator<Item = (NoteRef, bool)> {
-    p.runs.iter().filter_map(|r| {
-        let o = r.obj.as_ref()?;
-        let endnote = match o.name() {
-            "w:footnoteReference" => false,
-            "w:endnoteReference" => true,
-            _ => return None,
-        };
-        let el = o.el()?;
-        let own = el.attr("w:customMarkFollows").is_some_and(|v| !matches!(v, "0" | "false"));
-        Some((NoteRef { endnote, id: el.attr("w:id").unwrap_or("").into() }, !own))
-    })
-}
-
-/// Numbers all notes in the order in which the text refers to them.
-fn number_notes(snap: &Snapshot) -> (HashMap<NoteRef, String>, Vec<NoteRef>) {
-    let (mut marks, mut ends) = (HashMap::new(), Vec::new());
-    let style = |kind: &str, base: &str| {
-        let e = snap.settings.get(kind);
-        let get = |n: &str| e.as_ref().and_then(|e| e.get(n)?.val().map(str::to_string));
-        (get("w:numFmt").unwrap_or_else(|| base.into()), get("w:numStart").and_then(|n| n.parse().ok()).unwrap_or(1))
-    };
-    let (foot, end) = (style("footnotePr", "decimal"), style("endnotePr", "lowerRoman"));
-    let (mut f, mut e) = (foot.1, end.1);
-    for p in snap.body().paras() {
-        for (note, numbered) in notes_in(p) {
-            if note.endnote {
-                ends.push(note.clone());
-            }
-            if !numbered {
-                continue;
-            }
-            let (n, format) = if note.endnote { (&mut e, &end.0) } else { (&mut f, &foot.0) };
-            marks.insert(note, number(*n, format));
-            *n += 1;
-        }
-    }
-    (marks, ends)
-}
-
 impl Scene {
-    pub fn new(snap: &Arc<Snapshot>, formats: Arc<Formats>) -> Scene {
+    /// `pages` tells the page that each footnote was on last, for numbers that begin anew on every page.
+    pub fn new(snap: &Arc<Snapshot>, formats: Arc<Formats>, pages: &HashMap<NoteRef, usize>) -> Scene {
         let mut labels = IdMap::default();
         for s in &snap.stories {
             labels.extend(formats.labels(s));
         }
-        let (marks, endnotes) = number_notes(snap);
-        let mut notes = HashMap::new();
-        let mut separators = [None, None, None];
+        let rules = snap.notes();
+        let marks = rules.numbers(&|n| pages.get(n).copied());
+        let (mut notes, mut aside) = (HashMap::new(), HashMap::new());
+        // Those that the settings do not name are not used.
+        let used = |kind: NoteKind| {
+            let e = snap.settings.get(&format!("{}Pr", kind.name()));
+            let ids = |e: &El| e.els().filter_map(|x| Some(x.attr("w:id")?.to_string())).collect();
+            e.as_ref().map_or_else(HashSet::new, ids)
+        };
+        let used: [HashSet<String>; 2] = NoteKind::ALL.map(used);
         for s in &snap.stories {
             let part: Arc<str> = s.part.as_str().into();
             for b in &s.blocks {
                 let Block::Group(g) = b else { continue };
-                if g.kind != GroupKind::Note || !g.shell.ends_with("note") {
+                if let Some(note) = NoteRef::of_group(g) {
+                    notes.entry(note).or_insert_with(|| (g.clone(), part.clone()));
                     continue;
                 }
-                let endnote = g.shell == "w:endnote";
-                match g.attr("w:type").as_deref() {
-                    Some("separator") => separators[usize::from(endnote)] = Some((g.clone(), part.clone())),
-                    Some("continuationSeparator") if !endnote => separators[2] = Some((g.clone(), part.clone())),
-                    Some("continuationSeparator" | "continuationNotice") => {}
-                    _ => {
-                        let id = g.attr("w:id").unwrap_or_default();
-                        notes.insert(NoteRef { endnote, id }, (g.clone(), part.clone()));
-                    }
+                let Some(kind) = NoteKind::of(&g.shell).filter(|_| g.kind == GroupKind::Note) else { continue };
+                let id = g.attr("w:id").unwrap_or_default();
+                let what = match above_notes(g).as_deref() {
+                    Some("separator") => Aside::Line,
+                    Some("continuationSeparator") => Aside::Again,
+                    Some("continuationNotice") => Aside::Notice,
+                    _ => continue,
+                };
+                if used[usize::from(kind == NoteKind::End)].contains(&id) {
+                    aside.insert((kind, what), (g.clone(), part.clone()));
                 }
             }
         }
-        Scene { snap: snap.clone(), formats, labels, marks, notes, endnotes, separators }
+        Scene { snap: snap.clone(), formats, labels, marks, notes, rules: Arc::new(rules), aside }
+    }
+
+    /// What stands above or below notes, with the part that it is in.
+    pub fn around_notes(&self, kind: NoteKind, what: Aside) -> (&[Block], &str) {
+        match (self.aside.get(&(kind, what)), kind, what) {
+            (Some((g, part)), ..) => (&g.kids, part),
+            (None, _, Aside::Notice) => (&[], ""),
+            // Footnotes that go on have the same line as others.
+            (None, NoteKind::End, Aside::Again) => (&LINES[1], ""),
+            _ => (&LINES[0], ""),
+        }
     }
 }
 
@@ -177,6 +192,7 @@ impl Engine {
             paged: false,
             depth: 0,
             past: None,
+            note_pages: HashMap::new(),
             reveals: false,
             hides: false,
             keep: 0,
@@ -233,7 +249,7 @@ impl Engine {
             }
         };
         self.sheets = Some(sheets);
-        let scene = Arc::new(Scene::new(snap, formats));
+        let scene = Arc::new(Scene::new(snap, formats, &self.note_pages));
         self.scene = Some(scene.clone());
         scene
     }
@@ -255,6 +271,15 @@ impl Engine {
                 !all.is_empty()
             });
         }
+    }
+
+    /// Sees on which pages the footnotes are now. Returns whether they have other numbers for that, so that the document
+    /// has to be laid out again.
+    pub(crate) fn renumber(&mut self) -> bool {
+        let Some(past) = self.past.as_ref().filter(|p| p.scene.rules.by_page()) else { return false };
+        let pages = past.done.iter().enumerate();
+        self.note_pages = pages.flat_map(|(n, d)| d.draft.refs.iter().map(move |r| (r.clone(), n))).collect();
+        past.scene.rules.numbers(&|n| self.note_pages.get(n).copied()) != past.scene.marks
     }
 
     /// Keeps a finished layout for the next one, and forgets paragraphs that have been deleted.
@@ -452,8 +477,8 @@ impl Engine {
                 labels: all,
                 marks: scene.marks.clone(),
                 notes: scene.notes.clone(),
-                endnotes: scene.endnotes.clone(),
-                separators: scene.separators.clone(),
+                rules: scene.rules.clone(),
+                aside: scene.aside.clone(),
             }));
         }
     }

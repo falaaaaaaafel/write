@@ -13,6 +13,7 @@ mod heard;
 mod links;
 mod listing;
 mod look;
+mod notes;
 mod pages;
 mod pdf;
 mod picture_file;

@@ -20,7 +20,7 @@ fn main() {
             } else {
                 continue;
             };
-            if !["SEQ", "REF", "STYLEREF"].contains(&code.name.as_str()) {
+            if !["SEQ", "REF", "STYLEREF", "NOTEREF"].contains(&code.name.as_str()) {
                 continue;
             }
             let ours = refs.text(n);

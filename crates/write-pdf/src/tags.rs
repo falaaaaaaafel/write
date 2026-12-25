@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 use write_doc::{
-    Pos,
+    NoteKind, NoteRef, Pos,
     format::Merge,
     model::{Block, Group, GroupKind, IdMap, NodeId, Para},
     table::Grid,
@@ -27,7 +27,6 @@ use write_doc::{
 use write_layout::{
     line::ParaBox,
     object::{Drawing, Rect},
-    shape::NoteRef,
 };
 
 /// What a piece of a page belongs to.
@@ -150,16 +149,7 @@ struct Tree<'a, 'p> {
 
 /// The structure of all pages.
 pub fn tree<'a>(source: &'a Source<'a>, places: &mut Places<'a>, marks: Marks) -> TagTree {
-    let mut notes = HashMap::new();
-    for b in source.snapshot.stories.iter().flat_map(|s| &s.blocks) {
-        if let Block::Group(g) = b
-            && g.kind == GroupKind::Note
-        {
-            let id = g.attr("w:id").unwrap_or_default();
-            notes.insert(NoteRef { endnote: g.shell == "w:endnote", id }, g);
-        }
-    }
-    let mut t = Tree { source, places, marks, notes, ends: vec![] };
+    let mut t = Tree { source, places, marks, notes: source.snapshot.all_notes(), ends: vec![] };
     let mut all = t.blocks(&source.snapshot.body().blocks);
     all.append(&mut t.ends);
     all.extend(t.rest());
@@ -224,9 +214,9 @@ impl<'a> Tree<'a, '_> {
             let group = self.notes.remove(note);
             let inside = group.map_or(vec![], |g| self.blocks(&g.kids));
             let inside = (!inside.is_empty()).then(|| TagGroup::with_children(Tag::Note, inside).into());
-            match note.endnote {
-                true => self.ends.extend(inside),
-                false => lists.follow(inside, out),
+            match note.kind {
+                NoteKind::End => self.ends.extend(inside),
+                NoteKind::Foot => lists.follow(inside, out),
             }
         }
     }

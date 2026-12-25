@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use write_doc::{Document, Draft, Editor, Moved, Paper, Pos, Selection, Snapshot, model::*};
+use write_doc::{Document, Draft, Editor, Moved, NoteKind, Paper, Pos, Selection, Snapshot, model::*};
 use write_layout::{Engine, Layout, fonts::Fonts};
 
 /// Why a document could not be opened or saved, in words for the user.
@@ -52,6 +52,11 @@ pub enum Error {
         "Write keeps this text up to date, so it can't be edited here. Put the caret outside it, or select all of it."
     )]
     Told,
+    #[error(
+        "This note is empty. To take it away, right-click it or its mark and choose “Delete {}”.",
+        match .0 { NoteKind::Foot => "Footnote", NoteKind::End => "Endnote" }
+    )]
+    EmptyNote(NoteKind),
     #[error("{}", stays(.0))]
     Stays(write_doc::Stays),
     #[error("The number of level {0} is too long. It can have up to 31 characters, with up to 9 numbers in it.")]

@@ -214,15 +214,17 @@ fn what_belongs_to_moved_text_goes_along() {
             let (there, was) = (place(&s, at.0, at.1), chosen(&s));
             s.move_selection(there, copy).unwrap();
             assert_eq!(chosen(&s), was, "{to:?} {at:?} {copy}");
-            let count = |s: &Session, n: usize| {
+            // Text that is copied gets notes of its own, but the rest is there only once.
+            let count = |s: &Session, n: usize, notes: usize| {
                 for k in kept {
+                    let n = if k.contains("noteReference") { notes } else { n };
                     assert_eq!(saved(s).matches(k).count(), n, "{k} {to:?} {at:?} {copy}: {}", saved(s));
                 }
             };
-            count(&s, 1);
+            count(&s, 1, 1 + usize::from(copy));
             // They are where the text is now, and stay where they were when that was only copied.
             s.cut().unwrap();
-            count(&s, usize::from(copy));
+            count(&s, usize::from(copy), usize::from(copy));
         }
     }
 }

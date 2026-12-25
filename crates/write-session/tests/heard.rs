@@ -171,7 +171,7 @@ fn footnotes_come_after_the_text() {
         <w:footnote w:id=\"2\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> Low tide</w:t></w:r></w:p></w:footnote>";
     let mut s = open_with(&body, &[("footnotes", note)]);
     let all: Vec<String> = told(&s).iter().map(|t| words(t).concat().concat()).collect();
-    assert_eq!(all, ["Ebb1\n", "Flow\n", "1 Low tide\n"]);
+    assert_eq!(all, ["Ebb footnote 1\n", "Flow\n", "1 Low tide\n"]);
     let last = told(&s)[2].lines[0].rect;
     s.press(0, last.x + 5.0, last.y - 2.0, Unit::Char, false).unwrap();
     assert_eq!(s.selection().head.para, told(&s)[2].para);
@@ -279,4 +279,43 @@ fn cells_on_two_pages_are_told_in_one() {
     let all: Vec<String> = cells(&s).into_iter().map(|c| c.0).collect();
     let want = ["a", "b"].iter().flat_map(|name| (0..60).map(move |n| format!("{name}{n}\n")));
     assert_eq!(all, want.chain(["After\n".to_string()]).collect::<Vec<_>>());
+}
+
+#[test]
+fn notes_are_told_after_their_page() {
+    let mark = |kind: &str, id: i32| format!("<w:r><w:{kind}Reference w:id=\"{id}\"/></w:r>");
+    let with = |text: &str, mark: String| p(text).replace("</w:p>", &(mark + "</w:p>"));
+    let note = |kind: &str, id: i32, text: &str| {
+        format!(
+            "<w:{kind} w:id=\"{id}\"><w:p><w:r><w:{kind}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> {text}</w:t></w:r></w:p>{}</w:{kind}>",
+            p("more")
+        )
+    };
+    let own = "<w:r><w:footnoteReference w:customMarkFollows=\"1\" w:id=\"3\"/><w:t>*</w:t></w:r>".to_string();
+    let body = [
+        with("one", mark("footnote", 2)),
+        with("two", mark("endnote", 2)),
+        p("next").replace("<w:p>", "<w:p><w:pPr><w:pageBreakBefore/></w:pPr>"),
+        with("last", own),
+    ]
+    .concat();
+    let feet = note("footnote", 2, "first") + &note("footnote", 3, "third").replace("<w:footnoteRef/>", "<w:t>*</w:t>");
+    let s = open_with(&body, &[("footnotes", &feet), ("endnotes", &note("endnote", 2, "second"))]);
+    let all: Vec<String> = told(&s)
+        .iter()
+        .map(|t| format!("{:?} {}", t.note.as_ref().map(|n| n.kind), words(t).concat().concat().trim_end()))
+        .collect();
+    let want = [
+        "None one footnote 1",
+        "None two endnote i",
+        "Some(Foot) 1 first",
+        "Some(Foot) more",
+        "None next",
+        "None last footnote *",
+        "Some(End) i second",
+        "Some(End) more",
+        "Some(Foot) * third",
+        "Some(Foot) more",
+    ];
+    assert_eq!(all, want);
 }

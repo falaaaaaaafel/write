@@ -18,7 +18,7 @@ use write_doc::{
 use write_session::Session;
 
 /// How numbers look, in the order of [`NUMBERINGS`].
-const LOOKS: [&str; 5] = ["1, 2, 3, …", "a, b, c, …", "A, B, C, …", "i, ii, iii, …", "I, II, III, …"];
+pub const LOOKS: [&str; 5] = ["1, 2, 3, …", "a, b, c, …", "A, B, C, …", "i, ii, iii, …", "I, II, III, …"];
 /// What can stand after the number of a chapter, in the order of [`CHAPTER_SIGNS`].
 const SIGNS: [&str; 5] = ["Hyphen (-)", "Period (.)", "Colon (:)", "Em dash (—)", "En dash (–)"];
 
@@ -146,5 +146,5 @@ pub fn hinted(image: &'static str, tone: Hsla, hint: SharedString) -> impl IntoE
         .gap(px(8.0))
         .text_color(theme().quiet)
         .child(icon(image, 16.0, tone))
-        .child(hint)
+        .child(div().flex_1().min_w_0().child(hint))
 }

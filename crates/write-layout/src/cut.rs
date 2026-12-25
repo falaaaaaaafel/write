@@ -3,11 +3,10 @@
 //!
 //! A cell that covers several rows is not cut with them: [`crate::flow`] keeps how far each one got.
 use crate::{
-    shape::NoteRef,
     stack::{LOST, Part, Stack},
     table::{CellBox, RowBox},
 };
-use write_doc::format::Merge;
+use write_doc::{NoteRef, format::Merge};
 
 /// How far a page gets into a stack. By default, not at all.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,6 +62,18 @@ impl Stack {
         if from.atom >= to { 0.0 } else { self.bottom(to) - self.origin(from) }
     }
 
+    /// Height of what is between two cuts. Of a row that is cut, only what is in it counts.
+    pub fn height_to(&self, from: &Cut, to: &Cut) -> f32 {
+        let Some(row) = self.row(to.atom).filter(|_| !to.inside.is_empty()) else {
+            return self.height_between(from, to.atom);
+        };
+        let begun = from.atom == to.atom && !from.inside.is_empty();
+        if begun {
+            return row.height_to(&from.inside, &to.inside);
+        }
+        self.atoms[to.atom].top - self.origin(from) + row.height_to(&row.start(), &to.inside)
+    }
+
     /// How far one gets in `room` points. When something `must` go there, that is never nothing.
     pub fn cut(&self, from: &Cut, room: f32, modern: bool, must: bool) -> Cut {
         let origin = self.origin(from);
@@ -92,11 +103,24 @@ impl Stack {
         end = self.back_to_free(from.atom, end);
         if end == from.atom && must && end < self.atoms.len() {
             end = most.max(end + 1);
+            // PG-01: even then, the last line of a paragraph does not go on alone.
+            if end > from.atom + 2 && self.leaves_one(end) {
+                end -= 1;
+            }
         }
         if end == from.atom { from.clone() } else { Cut::at(end) }
     }
 
-    fn notes(&self, from: &Cut, to: &Cut, out: &mut Vec<NoteRef>) {
+    /// Whether a cut leaves the last line of a paragraph alone that wants another one with it.
+    fn leaves_one(&self, atom: usize) -> bool {
+        let part = self.atoms.get(atom).map(|a| a.part);
+        let Some(Part::Para(p)) = part.map(|n| &self.parts[n]) else { return false };
+        let more = self.atoms.get(atom + 1).map(|a| a.part) == part;
+        !more && self.atoms[atom - 1].part == self.atoms[atom].part && p.para.format.widow_control
+    }
+
+    /// The notes that what is between two cuts refers to.
+    pub fn notes(&self, from: &Cut, to: &Cut, out: &mut Vec<NoteRef>) {
         for n in from.atom..to.end().min(self.atoms.len()) {
             let begun = n == from.atom && !from.inside.is_empty();
             match self.row(n) {
@@ -142,6 +166,12 @@ impl RowBox {
         self.line + cells.map(|(c, f)| c.with_pads(c.stack.rest(f))).fold(0.0, f32::max)
     }
 
+    /// Height of what of it is between two cuts.
+    fn height_to(&self, from: &[Cut], to: &[Cut]) -> f32 {
+        let cells = self.cells.iter().zip(from.iter().zip(to)).filter(|(c, _)| c.alone());
+        self.line + cells.map(|(c, (f, t))| c.with_pads(c.stack.height_to(f, t))).fold(0.0, f32::max)
+    }
+
     /// How much of each cell goes into `room` points. `None` when all or nothing of it does.
     pub fn cut(&self, from: &[Cut], room: f32, modern: bool, must: bool) -> Option<Vec<Cut>> {
         // TL-17: when it is higher than a page, it is split although it asks not to be.
@@ -165,10 +195,21 @@ impl RowBox {
         (moved && rest).then_some(to)
     }
 
-    /// The notes that a piece of it refers to.
+    /// The notes that a piece of it refers to, but not those in cells that cover other rows too.
+    pub fn own_notes(&self, from: &[Cut], to: &[Cut]) -> Vec<NoteRef> {
+        self.notes_of(from, to, CellBox::alone)
+    }
+
+    /// The notes of a row in a cell. A cell that covers other rows too is one piece there, and all of it belongs to its
+    /// first row.
     pub fn notes(&self, from: &[Cut], to: &[Cut]) -> Vec<NoteRef> {
+        self.notes_of(from, to, |c| c.merge != Merge::Continue)
+    }
+
+    fn notes_of(&self, from: &[Cut], to: &[Cut], fits: impl Fn(&CellBox) -> bool) -> Vec<NoteRef> {
         let mut out = Vec::new();
-        self.cells.iter().zip(from.iter().zip(to)).for_each(|(c, (f, t))| c.stack.notes(f, t, &mut out));
+        let cells = self.cells.iter().zip(from.iter().zip(to)).filter(|(c, _)| fits(c));
+        cells.for_each(|(c, (f, t))| c.stack.notes(f, t, &mut out));
         out
     }
 }

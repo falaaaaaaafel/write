@@ -30,6 +30,18 @@ pub struct Sheet {
     pub from_text: bool,
     /// A page number: at the bottom or the top, and on which side.
     pub number: Option<(bool, Align)>,
+    pub notes: Option<NoteSheet>,
+}
+
+/// Notes on such a page.
+#[derive(Clone, Copy, Debug)]
+pub struct NoteSheet {
+    /// How many columns they are in.
+    pub columns: usize,
+    /// How much of the width the line above them takes.
+    pub line: f32,
+    /// They are at the bottom of the page and not right below the text.
+    pub low: bool,
 }
 
 impl Sheet {
@@ -45,6 +57,7 @@ impl Sheet {
             lines: Edges::default(),
             from_text: false,
             number: None,
+            notes: None,
         }
     }
 
@@ -109,6 +122,9 @@ impl Sheet {
             }
             x += column + space;
         }
+        if let Some(n) = self.notes {
+            n.draw(body, w);
+        }
         self.draw_lines(sheet, body, k, w);
         if let Some((bottom, align)) = self.number {
             let long = body.size.width * 0.16;
@@ -138,7 +154,11 @@ impl Sheet {
             *y += if i == 3 { pitch * 1.5 } else { pitch };
             Some((at, i))
         });
-        let room = if self.spot.is_some() { high * 0.45 } else { high - pitch * 0.4 };
+        let room = match self.notes {
+            Some(n) => high * (n.top() - 0.04),
+            None if self.spot.is_some() => high * 0.45,
+            None => high - pitch * 0.4,
+        };
         let lines: Vec<_> = lines.take_while(|(y, _)| y + bar <= room).collect();
         let taken = lines.last().map_or(0.0, |(y, _)| y + bar);
         let from = match self.spot {
@@ -194,6 +214,40 @@ impl Sheet {
     pub fn picture(&self, wide: f32, high: f32) -> AnyElement {
         let sheet = self.clone();
         canvas(|_, _, _| (), move |b, (), w, _| sheet.draw(b, w)).w(px(wide)).h(px(high)).flex_none().into_any_element()
+    }
+}
+
+impl NoteSheet {
+    /// Where they begin, as a part of the height that there is for text.
+    fn top(&self) -> f32 {
+        if self.low { 0.78 } else { 0.5 }
+    }
+
+    /// Two notes in each column: a mark, and bars for the text.
+    fn draw(&self, body: Bounds<Pixels>, w: &mut Window) {
+        let t = on_page();
+        let high = usual(body.size.height);
+        let (bar, pitch) = ((high / 90.0).clamp(1.0, 2.5), high * 0.055);
+        let top = body.top() + px(high * self.top());
+        if self.line > 0.0 {
+            let line = Bounds::new(point(body.left(), top), size(body.size.width * self.line, hair(w)));
+            w.paint_quad(fill(line, t.text));
+        }
+        let gap = if self.columns > 1 { body.size.width * 0.06 } else { px(0.0) };
+        let wide = (body.size.width + gap) / self.columns as f32 - gap;
+        for c in 0..self.columns {
+            let left = body.left() + (wide + gap) * c as f32;
+            for (i, long) in [0.86, 0.6, 0.8].into_iter().enumerate() {
+                let y = top + px(pitch * (i as f32 + 0.7));
+                if i != 1 {
+                    let mark = Bounds::new(point(left, y - px(bar * 0.5)), size(px(bar * 1.6), px(bar * 1.6)));
+                    w.paint_quad(fill(mark, t.rose).corner_radii(px(bar)));
+                }
+                let from = left + px(bar * 3.2);
+                let text = Bounds::new(point(from, y), size((wide - px(bar * 3.2)) * long, px(bar)));
+                w.paint_quad(fill(text, t.accent.opacity(0.45)).corner_radii(px(bar / 2.0)));
+            }
+        }
     }
 }
 

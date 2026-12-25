@@ -64,7 +64,7 @@ impl Says {
         out
     }
 
-    /// What a part of the paragraph says to the eye, without the number in front of it and the marks of notes.
+    /// What a part of the paragraph says to the eye, without the numbers in front of it and of notes.
     pub fn shown(&self, s: &Shaped, range: Range<u32>) -> String {
         let all = &s.clusters[s.label..];
         let all = &all[all.partition_point(|c| c.at < range.start)..];

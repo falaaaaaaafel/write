@@ -8,7 +8,8 @@ use crate::{
     grips::{self, Grab, Outcome},
     kit::{Blink, chip, icon, press, scroll_bar},
     lines::{self, Pull},
-    links::LinkSpot,
+    links::{Lead, LeadSpot},
+    notes,
     pages::margin_name,
     paint::{Painter, View, stroke},
     pictures::Pictures,
@@ -162,8 +163,9 @@ pub struct Desk {
     /// How far from the left the caret stays while it goes by whole screens.
     column: Option<f32>,
     cursor: CursorStyle,
-    /// The link under the mouse, and whether the key is down with which a click goes where it leads.
-    pub(crate) link: Option<LinkSpot>,
+    /// The link or the mark of a note under the mouse, and whether the key is down with which a click goes where a link
+    /// leads.
+    pub(crate) lead: Option<LeadSpot>,
     following: bool,
     /// What is looked for, and how much of the desk is covered at the top while it is.
     query: Option<Query>,
@@ -249,7 +251,7 @@ impl Desk {
             settle_after: SETTLE_AFTER,
             column: None,
             cursor: CursorStyle::IBeam,
-            link: None,
+            lead: None,
             following: false,
             query: None,
             cover: 0.0,
@@ -769,6 +771,19 @@ impl Desk {
                 let here = self.session.borrow().link_here();
                 here.iter().for_each(|l| self.open_link(&l.to, cx));
             }
+            Act::Note(kind) => drop(self.edit(cx, |s| s.insert_note(*kind, None))),
+            Act::NextNote(kind, after) => drop(self.show(true, cx, |s| s.next_note(*kind, *after))),
+            Act::CrossNote => drop(self.show(true, cx, Session::cross_note)),
+            Act::ConvertNotes(kind) => drop(self.edit(cx, |s| notes::convert(s, *kind))),
+            Act::ConvertNote | Act::DeleteNote => {
+                let here = self.session.borrow().note_here();
+                if let Some(note) = here {
+                    self.edit(cx, |s| match act {
+                        Act::DeleteNote => s.delete_note(&note),
+                        _ => s.convert_notes(&[note]),
+                    });
+                }
+            }
             Act::RemoveLink => drop(self.edit(cx, Session::remove_link)),
             Act::RestartNumbers => drop(self.edit(cx, |s| s.restart_numbers(1))),
             Act::ContinueNumbers => drop(self.edit(cx, Session::continue_numbers)),
@@ -1064,6 +1079,7 @@ impl Desk {
         match e.button {
             MouseButton::Left if !e.modifiers.shift && self.take_hold(e, (page, x, y), cx) => {}
             MouseButton::Left if e.modifiers.control && !e.modifiers.shift && self.follow_link(e.position, cx) => {}
+            MouseButton::Left if !e.modifiers.shift && self.cross_at(e, cx) => {}
             MouseButton::Left if self.take_table(e, (page, x, y), cx) => {}
             MouseButton::Left if self.may_carry((page, x, y)) && e.click_count == 1 && !e.modifiers.shift => {
                 self.carry = Some(Carry { from: e.position, now: e.position, going: false, copy: e.modifiers.control });
@@ -1141,9 +1157,9 @@ impl Desk {
             }
         } else {
             let (cursor, spot) = if over { self.look_at(e.position) } else { (self.cursor, None) };
-            let link = if over { self.link_at(e.position) } else { None };
-            if (self.cursor, self.spot, &self.link) != (cursor, spot, &link) {
-                (self.cursor, self.spot, self.link) = (cursor, spot, link);
+            let lead = if over { self.lead_at(e.position) } else { None };
+            if (self.cursor, self.spot, &self.lead) != (cursor, spot, &lead) {
+                (self.cursor, self.spot, self.lead) = (cursor, spot, lead);
                 cx.notify();
             }
             self.following = e.modifiers.control;
@@ -1479,7 +1495,7 @@ impl Desk {
     /// Listens to the mouse, also outside the desk while its button is held down.
     fn listen(b: Bounds<Pixels>, hitbox: &Hitbox, me: &gpui::Entity<Desk>, window: &mut Window, cx: &App) {
         let d = me.read(cx);
-        let leads = d.following && d.link.is_some();
+        let leads = d.following && matches!(d.lead, Some((_, _, Lead::Link(_))));
         window.set_cursor_style(if leads { CursorStyle::PointingHand } else { d.cursor }, hitbox);
         let (desk, hit) = (me.clone(), hitbox.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
@@ -1574,7 +1590,7 @@ impl Render for Desk {
             .children(self.signs())
             .children(self.chips())
             .children(self.size_chip(cx))
-            .children(self.link_tip())
+            .children(self.lead_tip())
             .child(bar)
     }
 }

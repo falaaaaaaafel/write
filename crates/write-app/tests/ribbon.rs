@@ -537,6 +537,10 @@ const REFERENCES: &[Case] = &[
     ("Add Text > Level 2", "<pStyle val=\"Heading2\"/>"),
     ("Add Text > Level 3", "<pStyle val=\"Heading3\"/>"),
     ("Add Text > Level 1; Add Text > Not Shown", "!<pStyle"),
+    ("Insert Footnote", "<footnoteReference id=\"1\"/>"),
+    ("Insert Endnote", "<endnoteReference id=\"1\"/>"),
+    ("Own Mark…", "?Dagger"),
+    ("Note Options…", "?Line above"),
     ("Insert Caption…", "?Label"),
     ("Table of Figures…", "?Captions with the label"),
     ("Cross-reference…", "?Refer to"),
@@ -579,6 +583,45 @@ fn references(cx: &mut TestAppContext) {
     h.app.keys("escape");
     h.press("Table of Contents > Remove This Table");
     assert_eq!(h.app.text(), "Tide and ebb");
+    // So is the rest about notes.
+    let inside = |h: &mut Hands| h.app.session(|s| s.snapshot().note_with(s.selection().head.para).is_some());
+    for (key, text) in [("ctrl-alt-f", "one"), ("ctrl-alt-f", "two"), ("ctrl-alt-d", "three")] {
+        h.app.keys(key);
+        h.app.typed(text);
+        assert!(inside(&mut h));
+        h.press("Back to Text");
+        assert!(!inside(&mut h));
+        h.app.keys("ctrl-right");
+    }
+    let here = |h: &mut Hands| h.app.session(|s| s.note_here().map(|n| s.snapshot().note_says(&n).unwrap()));
+    let steps = [
+        // The caret is at the mark of the first one.
+        ("Next Footnote > Next Footnote", "two"),
+        ("Next Footnote > Previous Footnote", "one"),
+        ("Next Footnote > Next Endnote", "three"),
+        ("Next Footnote > Previous Endnote", "three"),
+    ];
+    h.app.keys("ctrl-home");
+    for (step, want) in steps {
+        h.press(step);
+        assert_eq!(here(&mut h).as_deref(), Some(want), "{step}");
+    }
+    h.press("Show Note");
+    assert!(inside(&mut h));
+    h.press("Back to Text");
+    let count = |h: &mut Hands| {
+        let xml = h.part("document.xml");
+        ["<footnoteReference ", "<endnoteReference "].map(|n| xml.matches(n).count())
+    };
+    let kinds = [
+        ("Convert Notes > Swap Footnotes and Endnotes", [1, 2]),
+        ("Convert Notes > All Footnotes to Endnotes", [0, 3]),
+        ("Convert Notes > All Endnotes to Footnotes", [3, 0]),
+    ];
+    for (step, want) in kinds {
+        h.press(step);
+        assert_eq!(count(&mut h), want, "{step}");
+    }
     h.nothing_is_left();
 }
 

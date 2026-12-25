@@ -3,7 +3,7 @@ use crate::spread::Zoom;
 use gpui::{Action, App, KeyBinding, SharedString};
 use std::path::{Path, PathBuf};
 use write_doc::{
-    CharChange, Edge, Keep, Line, PageChange, ParaChange, Start, Wrapping,
+    CharChange, Edge, Keep, Line, NoteKind, PageChange, ParaChange, Start, Wrapping,
     format::{Align, LineHeight, LineStyle, VAlign},
     lists::ListKind,
     table::TableChange,
@@ -112,6 +112,8 @@ pub enum Drop {
     Appearance,
     Contents,
     ContentsLevel,
+    NextNote,
+    ConvertNotes,
 }
 
 impl Drop {
@@ -150,6 +152,8 @@ impl Drop {
             Drop::Appearance => "Appearance",
             Drop::Contents => "Table of Contents",
             Drop::ContentsLevel => "Add Text",
+            Drop::NextNote => "Next Footnote",
+            Drop::ConvertNotes => "Convert Notes",
         }
     }
 }
@@ -368,6 +372,19 @@ pub enum Act {
     UpdateFields,
     /// Brings the whole document up to date, as it asks for.
     UpdateAll,
+    /// Makes a note at the caret, or asks for one with a mark of the writer's own.
+    Note(NoteKind),
+    OwnMark,
+    /// Goes to the next note of a kind, or to the one before.
+    NextNote(NoteKind, bool),
+    /// Goes from the text to the note at the caret or after it, or from a note back to the text.
+    CrossNote,
+    /// Makes notes of the other kind: all of this kind, or all that there are. Or only the one at the caret.
+    ConvertNotes(Option<NoteKind>),
+    ConvertNote,
+    DeleteNote,
+    /// The dialog for how notes look and are numbered.
+    NoteOptions,
     /// Dialogs: for a caption, for a reference to another place, for bookmarks and for a link.
     Caption,
     CrossReference,
@@ -502,6 +519,8 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("shift-f4", FindNext(false), None),
         ("f3", FindNext(false), None),
         ("ctrl-alt-c", CopyLook, None),
+        ("ctrl-alt-f", Note(NoteKind::Foot), None),
+        ("ctrl-alt-d", Note(NoteKind::End), None),
         ("ctrl-shift-c", CopyLook, None),
         ("ctrl-alt-v", PasteLook, None),
         ("shift-f3", NextCase, None),

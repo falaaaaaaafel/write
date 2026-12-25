@@ -1,15 +1,15 @@
 //! Blocks set one below the other in a fixed width: the content of a cell, a header, a note or a
 //! text box. It can be cut between any two lines that are allowed to part.
 use crate::{
-    cut::Cut,
     engine::{Engine, Setting},
     line::ParaBox,
     object::{Full, TextBox},
-    shape::{NoteRef, PageValues},
+    shape::PageValues,
     table::TableBox,
 };
 use std::sync::Arc;
 use write_doc::{
+    NoteKind, NoteRef,
     format::{Border, Edges, Merge, ParaFormat, Rgb},
     model::{Block, GroupKind, NodeId},
 };
@@ -90,31 +90,12 @@ impl Stack {
         });
         all.fold(0.0, f32::max)
     }
-    /// As many atoms as fit into `height`, wherever that cuts, and at least one.
-    pub fn fit_anyway(&self, from: usize, height: f32) -> usize {
-        let Some(first) = self.atoms.get(from) else { return from };
-        let n = self.atoms[from..].iter().take_while(|a| a.bottom - first.top <= height + LOST).count();
-        from + n.max(1)
-    }
-    /// The atom after the last one that fits into `height`, where a cut is allowed.
-    pub fn fit(&self, from: usize, height: f32) -> usize {
-        let Some(first) = self.atoms.get(from) else { return from };
-        let mut end = from;
-        while end < self.atoms.len() && self.atoms[end].bottom - first.top <= height + LOST {
-            end += 1;
-        }
-        self.back_to_free(from, end)
-    }
     /// The last place from `from` to `end` where a cut is allowed. Before `from` nobody looks.
-    pub fn back_to_free(&self, from: usize, mut end: usize) -> usize {
+    pub(crate) fn back_to_free(&self, from: usize, mut end: usize) -> usize {
         while end > from && end < self.atoms.len() && !self.atoms[end].free {
             end -= 1;
         }
         end
-    }
-    /// Height from atom `from` up to but without atom `to`.
-    pub fn span(&self, from: usize, to: usize) -> f32 {
-        self.height_between(&Cut::at(from), to)
     }
     /// Where everything before atom `to` ends.
     pub fn bottom(&self, to: usize) -> f32 {
@@ -228,16 +209,29 @@ impl Engine {
     }
 
     pub(crate) fn stack(&mut self, blocks: &[Block], width: f32, at: &Setting) -> Stack {
+        self.stack_all(&[(blocks, *at)], width, false).0
+    }
+
+    /// Several texts one below the other, as if they were one. Tells also how many atoms there are up to the end of each.
+    /// `loose` texts have automatic space above and below them, which others do not have (FN-15).
+    pub(crate) fn stack_all(&mut self, texts: &[(&[Block], Setting)], width: f32, loose: bool) -> (Stack, Vec<usize>) {
         let mut s = Stack::default();
         let mut last: Option<Arc<ParaFormat>> = None;
-        let mut y = 0.0;
-        self.add_blocks(&mut s, blocks, width, at, &mut last, &mut y);
+        let mut y = match texts.first().and_then(|(blocks, _)| blocks.first()) {
+            Some(Block::Para(p)) if loose && self.scene().formats.para(&p.props, None).before_auto => AUTO,
+            _ => 0.0,
+        };
+        let mut ends = Vec::new();
+        for (blocks, at) in texts {
+            self.add_blocks(&mut s, blocks, width, at, &mut last, &mut y);
+            ends.push(s.atoms.len());
+        }
         if let Some(l) = last {
-            y += if l.after_auto { 0.0 } else { l.after };
+            y += if l.after_auto && !loose { 0.0 } else { after(&l, false) };
             y += frame_space(l.borders.bottom);
         }
         s.height = y;
-        s
+        (s, ends)
     }
 
     fn add_blocks(
@@ -314,6 +308,7 @@ impl Engine {
                 Block::Group(g) if g.kind == GroupKind::Table => {
                     let table = self.table(g, width, at, true);
                     *y += last.as_ref().map_or(0.0, |l| l.after + frame_space(l.borders.bottom));
+                    let headers = table.headers();
                     for (r, row) in table.rows.iter().enumerate() {
                         s.atoms.push(Atom {
                             part: s.parts.len(),
@@ -321,8 +316,9 @@ impl Engine {
                             top: *y,
                             bottom: *y + row.height,
                             need: *y + row.height,
-                            // Cells that cover several rows are only cut when there is no other way.
-                            free: row.cells.iter().all(|c| c.merge != Merge::Continue),
+                            // Cells that cover several rows are only cut when there is no other way, and a header is
+                            // not alone.
+                            free: (r == 0 || r > headers) && row.cells.iter().all(|c| c.merge != Merge::Continue),
                             notes: row.notes(&row.start(), &row.end()),
                         });
                         s.parts.push(Part::Row { table: table.clone(), row: r, y: *y });
@@ -367,12 +363,14 @@ pub fn notes_on(p: &ParaBox, lines: std::ops::Range<usize>) -> Vec<NoteRef> {
     if p.shaped.notes.is_empty() || lines.is_empty() {
         return vec![];
     }
-    let (from, to) = (p.lines[lines.start].chars.start, p.lines[lines.end - 1].chars.end);
+    // What takes no room may be on none of two lines, so a line has all from the end of the one above.
+    let from = lines.start.checked_sub(1).map_or(0, |above| p.lines[above].chars.end);
+    let to = p.lines[lines.end - 1].chars.end;
     let end = lines.end == p.lines.len();
     p.shaped
         .notes
         .iter()
-        .filter(|(at, n)| !n.endnote && *at >= from && (*at < to || end))
+        .filter(|(at, n)| n.kind == NoteKind::Foot && *at >= from && (*at < to || end))
         .map(|(_, n)| n.clone())
         .collect()
 }

@@ -2,7 +2,7 @@
 use crate::{Error, Session};
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
-use write_doc::{Pos, Selection, model::*};
+use write_doc::{NoteKind, Pos, Selection, model::*};
 use write_layout::{Area, Caret, LineAt, line::ParaBox};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +85,13 @@ impl Stops {
                 }
             }
             out.push(between(r.end, parts.get(i + 1).map_or(len, |n| n.start)));
+        }
+        // Nobody writes in front of the number of a note, or into the mark that somebody chose for one.
+        let (head, marks) = (p.note_head(), p.note_marks());
+        out.retain(|s| s.at >= head && !marks.iter().any(|m| m.start < s.at && s.at < m.end));
+        match out.first_mut() {
+            Some(s) if s.from <= head => s.from = 0,
+            _ => out.insert(0, Stop { at: head, from: 0 }),
         }
         Stops(out)
     }
@@ -476,7 +483,7 @@ impl Session {
         let here = self.selection.head.para;
         let flow = self.flow(here);
         if let (Some(a), Some(z)) = (flow.first(), flow.last()) {
-            let (anchor, head) = (Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() });
+            let (anchor, head) = (Pos { para: a.id, at: a.note_head() }, Pos { para: z.id, at: z.len() });
             self.stand(anchor, head, false);
             // Letters that are hidden are a part of it, or nobody could ever show them again.
             self.selection = Selection { anchor, head };
@@ -499,6 +506,38 @@ impl Session {
         let a = self.around(id)?;
         let line = a.shown.line_of(at as u32, end);
         Some(settle(&a, line, at, end))
+    }
+
+    /// The same for the other end of a selection that begins at `anchor`. That stays in the text, or in the one note
+    /// that it is in, wherever the mouse is.
+    fn under_from(&self, anchor: Pos, page: usize, x: f32, y: f32) -> Option<(Pos, bool)> {
+        if self.margin().is_some() {
+            return self.under(page, x, y);
+        }
+        let note = self.snapshot().note_with(anchor.para);
+        // Endnotes are laid out like the text that they follow.
+        let area = if note.as_ref().is_some_and(|n| n.kind == NoteKind::Foot) { Area::Note } else { Area::Body };
+        let hit = self.layout.hit(page, x, y, &[area]).filter(|h| self.snapshot().note_with(h.0) == note);
+        if let Some((id, at, end)) = hit {
+            let a = self.around(id)?;
+            return Some(settle(&a, a.shown.line_of(at as u32, end), at, end));
+        }
+        let Some(note) = note else {
+            // In an endnote, which follows the text: what is above it goes on to its end.
+            let above = |p: &&Arc<Para>| {
+                self.layout.caret(p.id, p.len(), true, page).is_some_and(|c| (c.page, c.top) < (page, y))
+            };
+            let last = self.snapshot().body().paras().into_iter().rev().find(above)?;
+            return Some((self.snap(Pos { para: last.id, at: last.len() }), true));
+        };
+        let paras = self.snapshot().note(&note)?.paras();
+        let (first, last) = (paras.first()?, paras.last()?);
+        let c = self.layout.caret(anchor.para, anchor.at, false, page)?;
+        let above = (page, y) < (c.page, c.top);
+        Some((
+            self.snap(if above { Pos { para: first.id, at: 0 } } else { Pos { para: last.id, at: last.len() } }),
+            false,
+        ))
     }
 
     /// The word, line or paragraph around a place.
@@ -533,6 +572,13 @@ impl Session {
         let a = self.around(head.para)?;
         // What does not show, such as the end of a bookmark, may stand between the word and the caret.
         let at = a.stops.snap(head.at);
+        // A word ends where a link or the mark of a note does: what is typed there looks like neither.
+        let marks = a.para.note_marks().into_iter().flat_map(|m| [m.start, m.end]);
+        let link = |r: &Run| r.obj.as_ref().is_some_and(|o| o.kind != ObjKind::InRun && o.name() == "w:hyperlink");
+        let links = a.para.spans().filter(|(_, r)| link(r)).flat_map(|(s, _)| [s, s + 1]);
+        if marks.chain(links).any(|edge| a.stops.snap(edge) == at) {
+            return None;
+        }
         a.pieces(Unit::Word).into_iter().find(|(r, space)| !space && r.start < at && at < r.end).map(|w| w.0)
     }
 
@@ -611,7 +657,7 @@ impl Session {
         let Some((unit, first)) = self.grab else { return };
         // Columns stay among themselves, however far from the table the mouse is.
         let (x, y) = if unit == Unit::Column { self.nearest_inside(first.0, page, x, y) } else { (x, y) };
-        let Some((pos, end)) = self.under(page, x, y) else { return };
+        let Some((pos, end)) = self.under_from(first.0, page, x, y) else { return };
         let here = self.unit(pos, end, unit);
         let after =
             self.snapshot().ordered(Selection { anchor: first.0, head: pos }).is_some_and(|(a, _)| a == first.0);

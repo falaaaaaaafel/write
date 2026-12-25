@@ -3,6 +3,7 @@
 use crate::{
     act::{Act, Drop},
     kit::{big, group, shelf, small},
+    notes::note_menu,
     popup::{Item, Pick},
     size::px,
     theme::{on_page, theme},
@@ -34,6 +35,7 @@ impl Shell {
                     .child(self.opener_if(takes, "text-h", t.blue, Drop::ContentsLevel))
                     .child(big("arrows-clockwise", t.green, "Update Table", Act::UpdateContents, inside)),
             ))
+            .child(self.footnotes(cx))
             .child(group(
                 "Captions",
                 div()
@@ -110,10 +112,10 @@ pub fn level_items(s: &Session) -> Vec<Item> {
     [Item::Head("In Tables of Contents"), pick(None, "Not Shown"), Item::Line].into_iter().chain(levels).collect()
 }
 
-/// What can be done with the table of contents and the link at the caret.
+/// What can be done with the note, the table of contents and the link at the caret.
 pub fn reference_menu(s: &Session) -> Vec<Item> {
     let t = theme();
-    let mut items = Vec::new();
+    let mut items = note_menu(s);
     if s.contents_here().is_some() {
         items.extend([
             Item::act("arrows-clockwise", t.green, "Update Table", Act::UpdateContents, true),

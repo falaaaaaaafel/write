@@ -155,7 +155,7 @@ const DIRTY: &str = "w:dirty";
 
 /// Whether Write works out what a field in the text shows.
 fn is_ours(f: &Field<Pos>) -> bool {
-    matches!(f.name().as_str(), "SEQ" | "STYLEREF" | "REF" | "PAGEREF" | "TOC")
+    matches!(f.name().as_str(), "SEQ" | "STYLEREF" | "REF" | "PAGEREF" | "NOTEREF" | "TOC")
 }
 
 /// Whether what it shows depends on nothing that could be out of date in a file.

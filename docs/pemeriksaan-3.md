@@ -49,7 +49,7 @@ berat dan sedang diperbaiki sebelum tahapnya ditutup; sisanya dicatat di sini.
 
 - Garis tepi halaman bergambar, garis tiga lapis, bergelombang, dan berbayang tampil sebagai garis tunggal atau ganda. Berkasnya tetap utuh.
 - Penomoran baris, perataan tegak "Justified", kotak "Start New Column", dan "Text Wrapping Break" belum ada.
-- Penomoran catatan kaki per section dan catatan kaki di dalam kolom menyusul di tahap 5.
+- Penomoran catatan kaki per section dan catatan kaki di dalam kolom menyusul di tahap 5. *Selesai.*
 - Pemisah di dalam sel tabel atau content control tidak ditawarkan. Berkas yang punya dua pemisah di dalam satu content control dibaca sebagai satu section.
 - Memasang pemisah di tengah paragraf lalu menekan Backspace menyisakan dua paragraf. Disengaja, supaya tidak ada format yang hilang.
 - Garis di antara kolom hanya digambar di sebelah kolom yang berisi teks. Itu perilaku Word yang dikenal, tetapi belum diukur (SC-12).
@@ -148,7 +148,7 @@ pembulatan lebar teks di Word, atau baris rata "distributed". Tidak ada yang ber
 ### Belum
 
 - Mengunci, membuka kunci, dan mengubah field menjadi teks (Ctrl+F11, Ctrl+Shift+F11, Ctrl+Shift+F9), menampilkan kode field (Shift+F9, Alt+F9), dan dialog Field umum belum ada. Yang dikunci di berkas dihormati.
-- Dihitung sendiri: daftar isi, daftar gambar, `SEQ`, `STYLEREF`, `REF`, `PAGEREF`, dan nomor halaman. Yang lain, seperti `IF`, `DATE`, `LISTNUM`, dan `AUTONUM`, menampilkan hasil terakhirnya. `NOTEREF` menyusul di tahap 5.
+- Dihitung sendiri: daftar isi, daftar gambar, `SEQ`, `STYLEREF`, `REF`, `PAGEREF`, dan nomor halaman. Yang lain, seperti `IF`, `DATE`, `LISTNUM`, dan `AUTONUM`, menampilkan hasil terakhirnya. `NOTEREF` menyusul di tahap 5. *Selesai.*
 - `REF` yang mencakup beberapa paragraf dan `\p` dalam bahasa selain Inggris memakai hasil terakhirnya.
 - Rujukan ke sesuatu yang sudah dihapus tetap menampilkan hasil terakhirnya. Word menampilkan pesan kesalahan; Write belum memberi tahu.
 - Paragraf yang dihapus dengan track changes masih mendapat nomor. Menyusul di gelombang track changes.
@@ -162,3 +162,47 @@ pembulatan lebar teks di Word, atau baris rata "distributed". Tidak ada yang ber
 - Paragraf dengan lebih dari 500 field, hasil yang lebih panjang dari 20.000 huruf, dan rantai lebih dari 40 rujukan memakai hasil terakhirnya. Itu batas terhadap berkas jahat.
 - Baris rata "distributed" yang memuat tab belum disebar seperti di Word. Tebal garis tab "bar" belum terukur.
 - Yang tidak bisa dipastikan tanpa Word: apa yang terjadi bila bagian berstyle judul (FD-12) berada di tengah paragraf. Satu dokumen Word menunjukkan bagian itu tidak ikut.
+
+## Tahap 5: catatan kaki dan catatan akhir
+
+Aturan letaknya diukur dari PDF buatan Word dan ditulis di `riset/03-aturan-tata-letak-word.md` (FN-01 sampai
+FN-17, EN-01 sampai EN-05, PG-10). Aturan lama yang hanya bersandar pada dokumentasi diganti dengan hasil ukurannya.
+
+| Temuan | Sekarang |
+| --- | --- |
+| Selama catatan yang panjang belum habis, teks sudah berlanjut di halaman yang sama | Halaman itu hanya berisi catatan, seperti di Word |
+| Tinggi garis pemisah satu nilai tetap, dan yang dibawa dokumen selalu dipakai | Setinggi paragrafnya. Yang dibawa dokumen dipakai bila disebut di pengaturannya; selebihnya bawaan Word |
+| Nomor catatan selalu berurutan di seluruh dokumen | Mengikuti section: bentuk angka, nomor awal, dan mulai lagi per section atau per halaman |
+| Catatan di section berkolom selebar halaman | Diratakan di kolom-kolomnya, atau dalam jumlah kolom yang diminta |
+| Catatan akhir selalu di akhir dokumen, dan mengalir bersama teks di section berkolom | Juga di akhir section, dan diratakan terpisah dari teksnya |
+| Catatan hilang ketika kolom di atasnya diratakan, ketika barisnya tidak muat di halaman mana pun, atau ketika rujukannya di sel gabungan dalam tabel bersarang | Tampil |
+| Teks yang disalin membawa rujukan ke catatan yang sama, sehingga satu catatan tampil dua kali | Salinannya mendapat catatan sendiri |
+| Mengubah jenis catatan membuang bookmark dan komentar di dalamnya, lalu mengetik di sana gagal | Ikut pindah |
+| Memblok dari teks sampai ke catatan memilih sesuatu yang tidak bisa disunting | Pilihan tetap di teks, atau di satu catatan tempat ia dimulai |
+| Setelah mengubah daftar isi yang baris pertamanya juga didaftar oleh daftar isi lain, Write mengira kursornya di luar daftar | Kursor tetap di dalamnya |
+| Catatan di tabel dan bingkai yang dililit teks tidak tampil di mana pun | Di bawah halaman tempat tabel atau bingkainya berada, seperti di Word (FN-17) |
+| Catatan hilang bila tandanya di sel yang sangat sempit dalam daftar bertanda | Tampil |
+| Memblok di catatan akhir bisa keluar ke teks di atasnya, dan kursor tersangkut di paragraf yang tidak tampil | Pilihan berhenti di tepi catatannya, dan paragraf seperti itu dilewati |
+| Backspace di catatan yang kosong tidak menjelaskan cara menghapus catatannya | Ada pesan yang menjelaskannya |
+| Kata dianggap bersambung melewati tepi tautan dan tanda catatan, sehingga format yang dipilih di situ mengenai huruf di seberangnya | Berlaku untuk huruf yang diketik berikutnya saja |
+| Note Options untuk dokumen yang section-nya berbeda-beda menyamakan semuanya, walau yang diubah hanya garisnya | Mulai dari "This section"; yang tidak diubah dibiarkan |
+| Pembaca layar membaca catatan sebagai teks biasa di tengah halaman | Dibaca sesudah teks halamannya, dengan nama "Footnote" atau "Endnote" |
+| Header kosong yang baru dibuka hilang saat ditinggalkan, lalu "Delete" di panel judul menghapus bab yang salah bila daftar isi disegarkan di antaranya. Sudah ada sejak tahap 4 | Yang terhapus bab yang dipilih; begitu juga menambah dan memilih bab |
+
+### Ukuran
+
+- **Halaman sama dengan Word.** Kumpulan utama (1.375 dokumen): 97,1 %, dan 91,5 % untuk yang dua halaman ke atas (tahap 4: 97,0 % dan 91,3 %). Kumpulan kedua (240 dokumen uji yang sengaja sulit, banyak di antaranya tentang catatan): 78,8 % dan 75,5 % (tahap 4: 76,7 % dan 73,0 %).
+- **Nomor pada rujukan ke catatan (`NOTEREF`)** dihitung ulang dan dibandingkan dengan yang disimpan Word di 28 berkas: 42 dari 55 sama. Dua berbeda karena berkasnya memang uji yang isinya "OLD". Sebelas tidak dihitung karena bookmark-nya tidak ada, tidak berisi catatan, atau sudah berupa pesan kesalahan di Word.
+- **Buka lalu simpan** 10.573 berkas: 10.453 tanpa kehilangan, 0 dengan kehilangan, 89 bukan dokumen Word, 31 rusak sejak semula.
+- **Kecepatan** per ketukan di 200 halaman: sekitar 25 ms, tidak berubah dari tahap 4.
+- **Uji acak** 18.000 rangkaian perintah lolos, setelah kesalahan bab di atas ditemukan olehnya dan diperbaiki. Sesudah itu masih ada satu perbaikan kecil di tata letak (teks di kolom sebelah baris yang catatannya mengisi sisa halaman), diuji lagi dengan 2.500 rangkaian dan kedua kumpulan dokumen.
+
+### Belum
+
+- Bila kolom section tidak sama lebar, Word membagi catatan ke kolom-kolom itu; Write memakai satu lebar. Tidak satu pun dari 471 dokumen pembanding memilikinya.
+- `NOTEREF` dengan `\p` ("above" atau "below") memakai hasil terakhirnya.
+- Pemberitahuan lanjutan catatan (*continuation notice*) ditampilkan bila dokumennya membawanya, tetapi belum bisa ditulis di Write.
+- Jumlah kata di bilah bawah menghitung teksnya saja, tanpa isi catatan.
+- Tanda buatan sendiri seperti \* pada sebuah judul ikut tertulis di daftar isi dan panel judul. Belum dipastikan apakah Word juga begitu.
+- Garis di atas lanjutan catatan tidak bisa diatur terpisah dari garis di atas catatannya.
+- Di PDF, tanda catatan belum menjadi tautan ke catatannya.

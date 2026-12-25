@@ -1,13 +1,13 @@
 //! An open document: reading it, keeping the model current, undo, and saving.
 use crate::{
-    Error, Result,
+    Error, NoteKind, Result,
     model::*,
     order,
     package::{Package, Rel, part_bytes},
     store::{self, Ids},
     template::{Paper, WITHOUT_STYLES},
     theme::Theme,
-    xml::{El, parse_fragment, parse_part},
+    xml::{El, Parsed, declared, parse_fragment, parse_part},
 };
 use loro::{
     ContainerID, ContainerTrait, Index, LoroDoc, LoroMap, LoroTree, LoroValue, Subscription, TreeExternalDiff, TreeID,
@@ -150,6 +150,16 @@ pub struct Document {
 
 /// The parts edited as lists of definitions, by relationship kind.
 const SHEETS: [&str; 3] = ["styles", "numbering", "settings"];
+
+/// The lines above notes that Word puts into every file: their kinds and numbers.
+const LINES: [(&str, i64); 2] = [("separator", -1), ("continuationSeparator", 0)];
+
+fn line_above(name: &str, of: &str, id: i64) -> String {
+    format!(
+        "<w:{name} w:type=\"{of}\" w:id=\"{id}\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" \
+         w:lineRule=\"auto\"/></w:pPr><w:r><w:{of}/></w:r></w:p></w:{name}>"
+    )
+}
 
 impl Document {
     pub fn open(bytes: &[u8]) -> Result<Self> {
@@ -435,6 +445,97 @@ impl Document {
         self.add_part_of_text(kind, xml, None)
     }
 
+    /// The story that holds the notes of a kind, which is made if there is none.
+    fn notes_of(&mut self, kind: NoteKind) -> Result<usize> {
+        let name = kind.name();
+        let main = self.stories[0].file.frame.part.clone();
+        let part = self.package.rels(&main).into_iter().find(|r| r.kind == format!("{name}s") && !r.external);
+        if let Some(r) = part {
+            let same = |s: &StoryStore| s.file.frame.part.to_lowercase() == r.target.to_lowercase();
+            return self.stories.iter().position(same).ok_or_else(|| {
+                Error::Edit("the notes of this document are damaged, so it can have no new ones".into())
+            });
+        }
+        let lines = LINES.map(|(of, id)| line_above(name, of, id)).concat();
+        self.add_story(&format!("{name}s"), &format!("w:{name}s"), &lines)?;
+        Ok(self.stories.len() - 1)
+    }
+
+    /// The notes of a story, with their numbers and their kinds. The lines above notes and the like have a kind, and
+    /// the notes of the text have none.
+    fn notes_in(&self, story: usize) -> Vec<(TreeID, Option<i64>, Option<String>)> {
+        let tree = &self.stories[story].tree;
+        let read = |at: TreeID| {
+            let text = tree.get_meta(at).ok()?.get("a")?.into_value().ok()?.into_string().ok()?;
+            let e = parse_fragment(&format!("<x{}/>", *text)).ok()?;
+            Some((
+                at,
+                e.attr("w:id").and_then(|i| i.parse().ok()),
+                e.attr("w:type").filter(|t| *t != "normal").map(str::to_string),
+            ))
+        };
+        tree.children(TreeParentId::Root).unwrap_or_default().into_iter().filter_map(read).collect()
+    }
+
+    /// FN-04: Word uses the lines above notes only when the settings tell of them, and has lines of its own otherwise.
+    fn tell_lines(&mut self, kind: NoteKind, story: usize) -> Result<()> {
+        let (name, key) = (kind.name(), format!("{}Pr", kind.name()));
+        let own = self.entry("settings", &key).map(|xml| parse_fragment(&xml)).transpose()?;
+        let mut told = own.unwrap_or_else(|| El::new(&format!("w:{key}")));
+        if told.get(&format!("w:{name}")).is_some() {
+            return Ok(());
+        }
+        for (_, id, of) in self.notes_in(story) {
+            if let (Some(id), Some(_)) = (id, of) {
+                told = told.child(El::new(&format!("w:{name}")).with("w:id", id));
+            }
+        }
+        self.set_entry("settings", &key, Some(&told.to_string()))
+    }
+
+    fn put_note(&mut self, story: usize, note: String) -> Result<NodeId> {
+        let source: Arc<str> = format!("<x>{note}</x>").into();
+        let parsed = Parsed { root: parse_fragment(&source)?, source };
+        let tree = self.stories[story].tree.clone();
+        store::import_blocks(&tree, TreeParentId::Root, &parsed.root, &parsed, &mut |_, _| {})?;
+        let last = tree.children(TreeParentId::Root).and_then(|all| all.last().copied());
+        Ok(self.ids.name(story, last.expect("it was put there just now")))
+    }
+
+    /// Adds a note with this content, which the text knows by a number that is still free.
+    pub(crate) fn add_note(&mut self, kind: NoteKind, id: i64, content: &str) -> Result<NodeId> {
+        let (story, name) = (self.notes_of(kind)?, kind.name());
+        self.put_note(story, format!("<w:{name} w:id=\"{id}\">{content}</w:{name}>"))
+    }
+
+    /// The number of the next note of a kind. All those after it are free too.
+    pub(crate) fn free_note(&mut self, kind: NoteKind) -> Result<i64> {
+        let story = self.notes_of(kind)?;
+        let all = self.notes_in(story);
+        if all.iter().all(|n| n.2.is_some()) {
+            self.tell_lines(kind, story)?;
+        }
+        Ok(all.iter().filter_map(|n| n.1).max().unwrap_or(0).max(0).saturating_add(1))
+    }
+
+    /// The places of the line above notes, and of the one above notes that go on. They are made if there are none.
+    pub(crate) fn lines_above(&mut self, kind: NoteKind) -> Result<[NodeId; 2]> {
+        let story = self.notes_of(kind)?;
+        let mut out = [NodeId::NONE; 2];
+        for (out, (of, id)) in out.iter_mut().zip(LINES) {
+            let all = self.notes_in(story);
+            *out = match all.iter().find(|n| n.2.as_deref() == Some(of)) {
+                Some(n) => self.ids.name(story, n.0),
+                None => {
+                    let least = all.iter().filter_map(|n| n.1).min().map_or(id, |n| id.min(n - 1));
+                    self.put_note(story, line_above(kind.name(), of, least))?
+                }
+            };
+        }
+        self.tell_lines(kind, story)?;
+        Ok(out)
+    }
+
     /// Adds a copy of a header or footer as it is now, with all that it links to. Of the marks that a
     /// document has only once, such as the names of paragraphs, it has none.
     pub(crate) fn copy_story(&mut self, part: &str, kind: &str) -> Result<(String, NodeId)> {
@@ -452,7 +553,14 @@ impl Document {
         let main = self.stories[0].file.frame.part.clone();
         let folder = main.rsplit_once('/').map_or(String::new(), |(f, _)| format!("{f}/"));
         let kind_of = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml");
-        let part = self.package.add_part(&format!("{folder}{kind}"), "xml", &kind_of, xml.into_bytes())?;
+        // There is only one with notes of a kind, which needs no number.
+        let only = format!("{folder}{kind}.xml");
+        let part = if kind.ends_with("notes") && self.package.get(&only).is_none() {
+            self.package.add_named(&only, &kind_of, xml.into_bytes())?;
+            only
+        } else {
+            self.package.add_part(&format!("{folder}{kind}"), "xml", &kind_of, xml.into_bytes())?
+        };
         if let Some(like) = like {
             self.package.copy_rels(like, &part);
         }
@@ -491,6 +599,16 @@ impl Document {
     /// The start of the part that holds this node, where its names are declared.
     pub(crate) fn head_of(&self, id: NodeId) -> Option<&str> {
         self.ids.place(id).map(|(story, _)| self.stories[story].file.frame.head.as_str())
+    }
+    /// The names that the parts of the document declare, those of the part with this node first.
+    pub(crate) fn names_near(&self, near: NodeId) -> Vec<(String, String)> {
+        let mut out = self.head_of(near).map(declared).unwrap_or_default();
+        for (name, uri) in self.stories.iter().flat_map(|s| declared(&s.file.frame.head)) {
+            if !out.iter().any(|(n, _)| *n == name) {
+                out.push((name, uri));
+            }
+        }
+        out
     }
     pub(crate) fn part_of(&self, id: NodeId) -> Option<String> {
         self.ids.place(id).map(|(story, _)| self.stories[story].file.frame.part.clone())

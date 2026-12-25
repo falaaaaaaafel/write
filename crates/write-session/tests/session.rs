@@ -5,8 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use write_doc::{
-    Caption, CaptionNumbers, Chapter, CharChange, Columns, Contents, Document, Edge, Keep, Line, LinkGoal, PageChange,
-    ParaChange, Pos, Reference, Start, TargetKind, Wrapping,
+    Caption, CaptionNumbers, Chapter, CharChange, Columns, Contents, Document, Edge, Keep, Line, LinkGoal, NoteKind,
+    NoteLine, NoteOptions, NotePlace, PageChange, ParaChange, Pos, Reference, Restart, Start, TargetKind, Wrapping,
     field::Field,
     format::*,
     levels::CHAPTERS,
@@ -573,6 +573,21 @@ enum Op {
     /// The same when asked, with the table of contents at the caret written anew or not.
     Renew(bool),
     Refer(Refer),
+    Note(Noted),
+}
+
+/// What is done with notes, those at the foot of the page or, where it is on, at the end.
+#[derive(Clone, Debug)]
+enum Noted {
+    Insert(bool, Option<&'static str>),
+    /// To the next or the one before.
+    Next(bool, bool),
+    Cross,
+    /// All of one kind, or only the nth of them.
+    Convert(bool, Option<usize>),
+    Delete(bool, usize),
+    Options(Scope, bool, NoteOptions),
+    Line(bool, NoteLine),
 }
 
 /// What leads from one place in the text to another.
@@ -617,6 +632,8 @@ fn op() -> impl Strategy<Value = Op> {
         Just(TargetKind::Numbered),
         Just(TargetKind::Bookmark),
         Just(TargetKind::Caption("Figure".into())),
+        Just(TargetKind::Note(NoteKind::Foot)),
+        Just(TargetKind::Note(NoteKind::End)),
     ];
     let name = || prop_oneof![Just("b"), Just("place")];
     let sign = prop_oneof![Just(None), Just(Some('-')), Just(Some('.'))];
@@ -729,7 +746,33 @@ fn op() -> impl Strategy<Value = Op> {
         }),
     ];
     let down = prop::sample::select(vec![VAlign::Top, VAlign::Center, VAlign::Bottom]);
+    let places = vec![NotePlace::PageBottom, NotePlace::BelowText, NotePlace::SectionEnd, NotePlace::DocumentEnd];
+    let restart = prop::sample::select(vec![Restart::Never, Restart::EachSection, Restart::EachPage]);
+    let options = (on(), prop::sample::select(places), prop::option::of(1..4usize), 1..9i32, restart).prop_map(
+        |(end, place, columns, start, restart)| {
+            let usual = NoteOptions::usual(if end { NoteKind::End } else { NoteKind::Foot });
+            // Each kind has two places of its own.
+            let own = end == matches!(place, NotePlace::SectionEnd | NotePlace::DocumentEnd);
+            let place = if own { place } else { usual.place };
+            // Endnotes have no pages of their own.
+            let restart = if end && restart == Restart::EachPage { Restart::Never } else { restart };
+            let columns = columns.filter(|_| !end);
+            (end, NoteOptions { place, columns, format: "upperLetter".into(), start, restart })
+        },
+    );
+    let lines = prop::sample::select(vec![NoteLine::Short, NoteLine::Full, NoteLine::None]);
+    let noted = prop_oneof![
+        6 => (on(), prop_oneof![4 => Just(None), 1 => Just(Some("*")), 1 => Just(Some("ab"))])
+            .prop_map(|(end, own)| Noted::Insert(end, own)),
+        2 => (on(), on()).prop_map(|(end, after)| Noted::Next(end, after)),
+        2 => Just(Noted::Cross),
+        2 => (on(), prop::option::of(0..5usize)).prop_map(|(end, n)| Noted::Convert(end, n)),
+        1 => (on(), 0..5usize).prop_map(|(end, n)| Noted::Delete(end, n)),
+        2 => (scope.clone(), options).prop_map(|(s, (end, o))| Noted::Options(s, end, o)),
+        1 => (on(), lines).prop_map(|(end, l)| Noted::Line(end, l)),
+    ];
     prop_oneof![
+        12 => noted.prop_map(Op::Note),
         2 => (1..4usize, 1..4usize).prop_map(|(r, c)| Op::NewTable(r, c)),
         8 => (any::<usize>(), any::<usize>()).prop_map(|(a, z)| Op::Cells(a, z)),
         3 => any::<[usize; 4]>().prop_map(Op::Across),
@@ -782,6 +825,50 @@ fn op() -> impl Strategy<Value = Op> {
         8 => refer.prop_map(Op::Refer),
         3 => (0.0f32..600.0, 0.0f32..300.0, unit, any::<bool>()).prop_map(|(x, y, u, e)| Op::Click(x, y, u, e)),
     ]
+}
+
+fn noted(s: &mut Session, n: Noted) -> Result<(), Error> {
+    let of = |end: bool| if end { NoteKind::End } else { NoteKind::Foot };
+    match n {
+        Noted::Insert(end, own) => {
+            let can = s.can_note();
+            let before = s.notes(of(end)).len();
+            s.insert_note(of(end), own)?;
+            assert!(can && s.note_here().is_some_and(|n| n.kind == of(end)), "not in the new note: {}", see(s));
+            // The selection stays, and so do the notes in it.
+            assert_eq!(s.notes(of(end)).len(), before + 1);
+            Ok(())
+        }
+        Noted::Next(end, after) => {
+            assert_eq!(s.next_note(of(end), after), !s.notes(of(end)).is_empty(), "{}", see(s));
+            Ok(())
+        }
+        Noted::Cross => {
+            s.cross_note();
+            Ok(())
+        }
+        Noted::Convert(end, n) => {
+            let (from, to) = (s.notes(of(end)), s.notes(of(!end)));
+            let some = n.map_or(from.clone(), |n| from.get(n).cloned().into_iter().collect());
+            s.convert_notes(&some)?;
+            let left = (s.notes(of(end)).len(), s.notes(of(!end)).len());
+            assert_eq!(left, (from.len() - some.len(), to.len() + some.len()), "{}", see(s));
+            Ok(())
+        }
+        Noted::Delete(end, n) => {
+            let all = s.notes(of(end));
+            let Some(note) = all.get(n) else { return Ok(()) };
+            s.delete_note(note)?;
+            assert!(!s.notes(of(end)).contains(note), "{}", see(s));
+            Ok(())
+        }
+        Noted::Options(scope, end, options) => s.change_pages(scope, &[PageChange::Notes(of(end), options)]),
+        Noted::Line(end, line) => {
+            s.set_note_line(of(end), line)?;
+            assert_eq!(s.snapshot().note_line(of(end)), line);
+            Ok(())
+        }
+    }
 }
 
 fn refer(s: &mut Session, r: Refer) -> Result<(), Error> {
@@ -861,6 +948,9 @@ fn mixed() -> String {
     let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
     let begin = format!("{}<w:r><w:instrText>TOC \\o \\h</w:instrText></w:r>{}", mark("begin"), mark("separate"));
     let contents = format!("<w:p>{begin}<w:r><w:t>old</w:t></w:r></w:p><w:p>{}</w:p>", mark("end"));
+    // Beside the text, where notes can be made too.
+    let frame = "<w:p><w:pPr><w:framePr w:w=\"2000\" w:hSpace=\"180\" w:wrap=\"around\" w:hAnchor=\"margin\" w:vAnchor=\"text\" w:x=\"6000\" w:y=\"100\"/></w:pPr><w:r><w:t>beside</w:t></w:r></w:p>";
+    let float = "<w:tbl><w:tblPr><w:tblpPr w:horzAnchor=\"margin\" w:vertAnchor=\"text\" w:tblpX=\"3000\" w:tblpY=\"200\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1500\"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>afloat</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
     [
         link,
         &table(),
@@ -873,6 +963,8 @@ fn mixed() -> String {
         &chapter("two"),
         &figure(7),
         &told,
+        frame,
+        float,
         "<w:p/>",
     ]
     .concat()
@@ -1029,341 +1121,359 @@ fn chapter_blocks(s: &Session, n: usize) -> HashSet<NodeId> {
     own.chain(blocks.last()).map(Block::id).collect()
 }
 
-/// What came of a change, unless it was refused because Write keeps the text there up to date itself.
+/// What came of a change, unless it was refused because Write keeps the text there up to date itself, or because an
+/// empty note would go.
 fn made<T>(done: Result<T, Error>) -> Option<T> {
     match done {
-        Err(Error::Told) => None,
+        Err(Error::Told | Error::EmptyNote(_)) => None,
         done => Some(done.unwrap()),
     }
 }
 
-proptest! {
-    #![proptest_config(config())]
-
-    /// Whatever the user does, there is a caret to see, the file says what the window says, and
-    /// undo leads back to the start.
-    #[test]
-    fn nothing_breaks_it(ops in proptest::collection::vec(op(), 1..40)) {
-        let mut s = open(&mixed());
-        let (start, first) = (see(&s).replace('|', ""), s.snapshot().clone());
-        for op in ops {
-            let what = format!("{op:?}");
-            match op {
-                Op::Go(m, e) => s.go(m, e),
-                Op::Input(t) => {
-                    let was = s.snapshot().clone();
-                    if made(s.input(&t)).is_none() {
-                        prop_assert!(was.same(s.snapshot()), "{} changed something: {}", what, see(&s));
-                    }
+/// Does all of this to the mixed document, and looks after each step whether all is well.
+fn all_of(ops: Vec<Op>) -> Result<(), TestCaseError> {
+    let mut s = open(&mixed());
+    let (start, first) = (see(&s).replace('|', ""), s.snapshot().clone());
+    for op in ops {
+        let what = format!("{op:?}");
+        match op {
+            Op::Go(m, e) => s.go(m, e),
+            Op::Input(t) => {
+                let was = s.snapshot().clone();
+                if made(s.input(&t)).is_none() {
+                    prop_assert!(was.same(s.snapshot()), "{} changed something: {}", what, see(&s));
                 }
-                Op::Enter => _ = made(s.enter()),
-                Op::Break => _ = made(s.line_break()),
-                Op::Tab(b) => _ = made(s.tab(b)),
-                Op::Erase(m) => {
-                    let (was, spared) = (section_of_blocks(&s), untouched(&s));
-                    made(s.erase(m));
-                    let now = section_of_blocks(&s);
-                    for id in spared {
-                        prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that goes: {}", see(&s));
-                    }
+            }
+            Op::Enter => _ = made(s.enter()),
+            Op::Break => _ = made(s.line_break()),
+            Op::Tab(b) => _ = made(s.tab(b)),
+            Op::Erase(m) => {
+                let (was, spared) = (section_of_blocks(&s), untouched(&s));
+                made(s.erase(m));
+                let now = section_of_blocks(&s);
+                for id in spared {
+                    prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that goes: {}", see(&s));
                 }
-                Op::CopyPaste(cut) => {
-                    let (was, spared) = (section_of_blocks(&s), untouched(&s));
-                    let clip = if cut { made(s.cut()).flatten() } else { s.copy() };
-                    if let Some(c) = clip {
-                        // Text that is not selected comes before it then.
-                        s.go(ParaDown, false);
-                        s.go(ParaDown, false);
-                        made(s.paste(&c));
-                    }
-                    let now = section_of_blocks(&s);
-                    for id in spared {
-                        prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that moves: {}", see(&s));
-                    }
+            }
+            Op::CopyPaste(cut) => {
+                let (was, spared) = (section_of_blocks(&s), untouched(&s));
+                let clip = if cut { made(s.cut()).flatten() } else { s.copy() };
+                if let Some(c) = clip {
+                    // Text that is not selected comes before it then.
+                    s.go(ParaDown, false);
+                    s.go(ParaDown, false);
+                    made(s.paste(&c));
                 }
-                Op::Text(t) => _ = made(s.paste_text(&t)),
-                Op::Undo => s.undo().unwrap(),
-                Op::Redo => s.redo().unwrap(),
-                Op::Freshen => {
-                    let (undo, redo, was) = (s.can_undo(), s.can_redo(), s.is_stale());
-                    s.freshen().unwrap();
-                    prop_assert!(!s.is_stale());
-                    prop_assert_eq!((undo, redo), (s.can_undo(), s.can_redo()));
-                    let figures = s.snapshot().body().fields().into_iter().filter(|f| f.name() == "SEQ");
-                    let shown = |f: Field<Pos>| s.snapshot().para(f.result.start.para).unwrap().plain_in(f.result.start.at..f.result.end.at);
-                    let numbers: Vec<String> = figures.map(shown).collect();
-                    let right: Vec<String> = (1..=numbers.len()).map(|n| n.to_string()).collect();
-                    let anew = s.snapshot().body().fields().iter().any(|f| f.name() == "SEQ" && f.parts().has('s'));
-                    prop_assert!(!was || anew || numbers == right, "{:?}", numbers);
-                    // There is nothing left to do then.
-                    if was {
-                        let done = s.snapshot().clone();
-                        s.renew().unwrap();
-                        prop_assert!(std::sync::Arc::ptr_eq(&done, s.snapshot()), "not settled: {}", see(&s));
-                    }
+                let now = section_of_blocks(&s);
+                for id in spared {
+                    prop_assert!(now.get(&id).is_none_or(|n| n.same_pages(&was[&id])), "text that moves: {}", see(&s));
                 }
-                Op::Refer(r) => {
-                    let (was, before) = (s.snapshot().clone(), s.selection());
-                    let done = refer(&mut s, r);
-                    // What cannot be done leaves all as it was.
-                    if done.is_err() {
-                        prop_assert!(was.stories == s.snapshot().stories, "{} left something: {}", what, see(&s));
-                        prop_assert_eq!(before, s.selection());
-                    }
+            }
+            Op::Text(t) => _ = made(s.paste_text(&t)),
+            Op::Undo => s.undo().unwrap(),
+            Op::Redo => s.redo().unwrap(),
+            Op::Freshen => {
+                let (undo, redo, was) = (s.can_undo(), s.can_redo(), s.is_stale());
+                s.freshen().unwrap();
+                prop_assert!(!s.is_stale());
+                prop_assert_eq!((undo, redo), (s.can_undo(), s.can_redo()));
+                let figures = s.snapshot().body().fields().into_iter().filter(|f| f.name() == "SEQ");
+                let shown = |f: Field<Pos>| {
+                    s.snapshot().para(f.result.start.para).unwrap().plain_in(f.result.start.at..f.result.end.at)
+                };
+                let numbers: Vec<String> = figures.map(shown).collect();
+                let right: Vec<String> = (1..=numbers.len()).map(|n| n.to_string()).collect();
+                let anew = s.snapshot().body().fields().iter().any(|f| f.name() == "SEQ" && f.parts().has('s'));
+                prop_assert!(!was || anew || numbers == right, "{:?}", numbers);
+                // There is nothing left to do then.
+                if was {
+                    let done = s.snapshot().clone();
+                    s.renew().unwrap();
+                    prop_assert!(std::sync::Arc::ptr_eq(&done, s.snapshot()), "not settled: {}", see(&s));
                 }
-                Op::Renew(contents) => match if contents { s.renew_contents() } else { s.renew() } {
-                    Err(Error::Stays(_)) => {}
+            }
+            Op::Refer(r) => {
+                let (was, before) = (s.snapshot().clone(), s.selection());
+                let done = refer(&mut s, r);
+                // What cannot be done leaves all as it was.
+                if done.is_err() {
+                    prop_assert!(was.stories == s.snapshot().stories, "{} left something: {}", what, see(&s));
+                    prop_assert_eq!(before, s.selection());
+                }
+            }
+            Op::Note(n) => {
+                let (was, before) = (s.snapshot().clone(), s.selection());
+                if let Err(e) = noted(&mut s, n) {
+                    prop_assert!(!matches!(e, Error::Edit(write_doc::Error::Xml(_))), "{}: {e}", what);
+                    prop_assert!(was.stories == s.snapshot().stories, "{} left something: {}", what, see(&s));
+                    prop_assert_eq!(before, s.selection());
+                }
+            }
+            Op::Renew(contents) => match if contents { s.renew_contents() } else { s.renew() } {
+                Err(Error::Stays(_)) => {}
+                done => done.unwrap(),
+            },
+            Op::Click(x, y, u, e) => s.press(0, x, y, u, e).unwrap(),
+            Op::Letters(c) => {
+                s.format(&c).unwrap();
+                // A picture beside the text has no letters.
+                let beside = s.picture().is_some_and(|p| p.floats);
+                prop_assert!(beside || took(&s.look(), &c), "{} is not to be seen: {}", what, see(&s));
+            }
+            Op::Paras(c) => {
+                let deeper = matches!(c, ParaChange::Deeper(_));
+                s.format_paras(std::slice::from_ref(&c)).unwrap();
+                if let ParaChange::Align(a) = c {
+                    prop_assert_eq!(s.look().para(|f| f.align), Some(a));
+                } else if !deeper {
+                    let (undo, look) = (s.can_undo(), s.snapshot().clone());
+                    s.format_paras(&[c]).unwrap();
+                    prop_assert!(undo == s.can_undo() && look.same(s.snapshot()), "twice is once");
+                }
+            }
+            Op::List(k) => {
+                s.set_list(k.as_ref()).unwrap();
+                prop_assert!(k.is_some() || s.look().para(|f| f.list) == Some(None));
+            }
+            Op::Restart(n) => s.restart_numbers(n).unwrap(),
+            Op::Continue => s.continue_numbers().unwrap(),
+            Op::Chapters(n) => {
+                s.set_chapters(n).unwrap();
+                prop_assert_eq!(s.chapters(), n.map_or(Chapters::None, Chapters::Scheme));
+            }
+            Op::Levels(chapters, l, start) => {
+                let mut all = if chapters { s.chapter_levels() } else { s.list_levels() };
+                all.levels[l].start = start;
+                all.levels[l].text = format!("({start}) %{}", l + 1);
+                all.levels[(l + 1) % 9].style = (start > 2).then(|| format!("heading {}", l % 6 + 1));
+                s.set_levels(&all).unwrap();
+                prop_assert!(s.level_numbers(&all).is_ok());
+            }
+            Op::MoveChapter(n, to) => {
+                let (was, heads, words) = (section_of_blocks(&s), s.headings(), words_of(&s));
+                let inside = chapter_blocks(&s, n);
+                match s.move_chapter(n, (to < heads.len()).then_some(to)) {
+                    Err(Error::HalfField) => {}
                     done => done.unwrap(),
-                },
-                Op::Click(x, y, u, e) => s.press(0, x, y, u, e).unwrap(),
-                Op::Letters(c) => {
-                    s.format(&c).unwrap();
-                    // A picture beside the text has no letters.
-                    let beside = s.picture().is_some_and(|p| p.floats);
-                    prop_assert!(beside || took(&s.look(), &c), "{} is not to be seen: {}", what, see(&s));
                 }
-                Op::Paras(c) => {
-                    let deeper = matches!(c, ParaChange::Deeper(_));
-                    s.format_paras(std::slice::from_ref(&c)).unwrap();
-                    if let ParaChange::Align(a) = c {
-                        prop_assert_eq!(s.look().para(|f| f.align), Some(a));
-                    } else if !deeper {
-                        let (undo, look) = (s.can_undo(), s.snapshot().clone());
-                        s.format_paras(&[c]).unwrap();
-                        prop_assert!(undo == s.can_undo() && look.same(s.snapshot()), "twice is once");
-                    }
+                prop_assert_eq!(words, words_of(&s), "text got lost");
+                let now = section_of_blocks(&s);
+                for (id, then) in was.iter().filter(|b| !inside.contains(b.0)) {
+                    prop_assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays: {}", see(&s));
                 }
-                Op::List(k) => {
-                    s.set_list(k.as_ref()).unwrap();
-                    prop_assert!(k.is_some() || s.look().para(|f| f.list) == Some(None));
+            }
+            Op::DeleteChapter(n) => {
+                // A header that is still empty goes with the caret.
+                s.leave_margin().unwrap();
+                let (was, inside) = (section_of_blocks(&s), chapter_blocks(&s, n));
+                match s.delete_chapter(n) {
+                    Err(Error::HalfField) => {}
+                    done => done.unwrap(),
                 }
-                Op::Restart(n) => s.restart_numbers(n).unwrap(),
-                Op::Continue => s.continue_numbers().unwrap(),
-                Op::Chapters(n) => {
-                    s.set_chapters(n).unwrap();
-                    prop_assert_eq!(s.chapters(), n.map_or(Chapters::None, Chapters::Scheme));
+                let now = section_of_blocks(&s);
+                for (id, then) in was.iter().filter(|b| !inside.contains(b.0)) {
+                    prop_assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays: {}", see(&s));
                 }
-                Op::Levels(chapters, l, start) => {
-                    let mut all = if chapters { s.chapter_levels() } else { s.list_levels() };
-                    all.levels[l].start = start;
-                    all.levels[l].text = format!("({start}) %{}", l + 1);
-                    all.levels[(l + 1) % 9].style = (start > 2).then(|| format!("heading {}", l % 6 + 1));
-                    s.set_levels(&all).unwrap();
-                    prop_assert!(s.level_numbers(&all).is_ok());
+            }
+            Op::LevelChapter(n, deeper) => {
+                let (was, can) = (s.headings(), s.can_level(n, deeper));
+                s.level_chapter(n, deeper).unwrap();
+                if can {
+                    let level = if deeper { was[n].level + 1 } else { was[n].level - 1 };
+                    prop_assert_eq!(s.headings()[n].level, level);
                 }
-                Op::MoveChapter(n, to) => {
-                    let (was, heads, words) = (section_of_blocks(&s), s.headings(), words_of(&s));
-                    let inside = chapter_blocks(&s, n);
-                    match s.move_chapter(n, (to < heads.len()).then_some(to)) {
-                        Err(Error::HalfField) => {}
-                        done => done.unwrap(),
-                    }
-                    prop_assert_eq!(words, words_of(&s), "text got lost");
-                    let now = section_of_blocks(&s);
-                    for (id, then) in was.iter().filter(|b| !inside.contains(b.0)) {
-                        prop_assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays: {}", see(&s));
-                    }
+            }
+            Op::NewHeading(n, beside) => {
+                let new =
+                    s.headings().get(n).filter(|h| h.moves()).map(|h| h.level + usize::from(beside == Beside::Below));
+                let added = s.add_heading(n, beside);
+                if let Some(level) = new.filter(|_| !matches!(added, Err(Error::Told))) {
+                    added.unwrap();
+                    s.input("new").unwrap();
+                    let here = s.selection().head.para;
+                    let found = s.headings().iter().find(|h| h.para == here).map(|h| h.level);
+                    prop_assert_eq!(found, Some(level.min(8)));
                 }
-                Op::DeleteChapter(n) => {
-                    // A header that is still empty goes with the caret.
-                    s.leave_margin().unwrap();
-                    let (was, inside) = (section_of_blocks(&s), chapter_blocks(&s, n));
-                    match s.delete_chapter(n) {
-                        Err(Error::HalfField) => {}
-                        done => done.unwrap(),
-                    }
-                    let now = section_of_blocks(&s);
-                    for (id, then) in was.iter().filter(|b| !inside.contains(b.0)) {
-                        prop_assert!(now.get(id).is_none_or(|n| n.same_pages(then)), "text that stays: {}", see(&s));
-                    }
+            }
+            Op::LevelParas(deeper) => s.level_paras(deeper).unwrap(),
+            Op::MoveParas(down) => {
+                let words = words_of(&s);
+                match s.move_paras(down) {
+                    Err(Error::HalfField | Error::Merged) => {}
+                    done => done.unwrap(),
                 }
-                Op::LevelChapter(n, deeper) => {
-                    let (was, can) = (s.headings(), s.can_level(n, deeper));
-                    s.level_chapter(n, deeper).unwrap();
-                    if can {
-                        let level = if deeper { was[n].level + 1 } else { was[n].level - 1 };
-                        prop_assert_eq!(s.headings()[n].level, level);
-                    }
+                prop_assert_eq!(words, words_of(&s), "text got lost");
+            }
+            Op::Style(n) => {
+                let all = s.styles();
+                s.use_style(&all[n % all.len()].draft).unwrap();
+            }
+            Op::NewStyle => s.keep_style(&s.new_style(), true).unwrap(),
+            Op::Match => {
+                let id = s.look().para(|f| f.style.clone());
+                let all = s.styles();
+                if let Some(c) = all.iter().find(|c| c.draft.id == id) {
+                    s.match_named(&c.draft.name).unwrap();
                 }
-                Op::NewHeading(n, beside) => {
-                    let new = s.headings().get(n).filter(|h| h.moves()).map(|h| h.level + usize::from(beside == Beside::Below));
-                    let added = s.add_heading(n, beside);
-                    if let Some(level) = new.filter(|_| !matches!(added, Err(Error::Told))) {
-                        added.unwrap();
-                        s.input("new").unwrap();
-                        let here = s.selection().head.para;
-                        let found = s.headings().iter().find(|h| h.para == here).map(|h| h.level);
-                        prop_assert_eq!(found, Some(level.min(8)));
-                    }
+            }
+            Op::Clear => s.clear().unwrap(),
+            Op::Pages(scope, c) => {
+                let (was, spared) = (section_of_blocks(&s), spared(&s, scope));
+                match s.change_pages(scope, &[c]) {
+                    Err(Error::Edit(_)) | Ok(()) => {}
+                    Err(e) => panic!("{e}"),
                 }
-                Op::LevelParas(deeper) => s.level_paras(deeper).unwrap(),
-                Op::MoveParas(down) => {
-                    let words = words_of(&s);
-                    match s.move_paras(down) {
-                        Err(Error::HalfField | Error::Merged) => {}
-                        done => done.unwrap(),
-                    }
-                    prop_assert_eq!(words, words_of(&s), "text got lost");
+                let now = section_of_blocks(&s);
+                for id in spared {
+                    prop_assert!(was[&id].same_pages(&now[&id]), "{scope:?} leaves the rest as it is: {}", see(&s));
                 }
-                Op::Style(n) => {
-                    let all = s.styles();
-                    s.use_style(&all[n % all.len()].draft).unwrap();
+            }
+            Op::Part(start) => {
+                let (can, was) = (s.can_begin_section(), section_of_blocks(&s));
+                let (all, lone) = (s.layout().sections.len(), !s.any_selected());
+                let done = made(match start {
+                    Some(start) => s.section_break(start),
+                    None => s.column_break(),
+                });
+                if start.is_some() && done.is_some() {
+                    let now = s.layout().sections.len();
+                    prop_assert!(now <= all + usize::from(can));
+                    prop_assert!(!lone || now == all + usize::from(can), "one more section: {}", see(&s));
                 }
-                Op::NewStyle => s.keep_style(&s.new_style(), true).unwrap(),
-                Op::Match => {
-                    let id = s.look().para(|f| f.style.clone());
-                    let all = s.styles();
-                    if let Some(c) = all.iter().find(|c| c.draft.id == id) {
-                        s.match_named(&c.draft.name).unwrap();
-                    }
+                for (id, section) in section_of_blocks(&s) {
+                    let same = was.get(&id).is_none_or(|w| w.same_pages(&section));
+                    prop_assert!(same || !lone, "a break changes no pages: {}", see(&s));
                 }
-                Op::Clear => s.clear().unwrap(),
-                Op::Pages(scope, c) => {
-                    let (was, spared) = (section_of_blocks(&s), spared(&s, scope));
-                    match s.change_pages(scope, &[c]) {
-                        Err(Error::Edit(_)) | Ok(()) => {}
-                        Err(e) => panic!("{e}"),
-                    }
-                    let now = section_of_blocks(&s);
-                    for id in spared {
-                        prop_assert!(was[&id].same_pages(&now[&id]), "{scope:?} leaves the rest as it is: {}", see(&s));
-                    }
+            }
+            Op::Join(n, first) => {
+                let (all, text) = (s.layout().sections.len(), words(&s));
+                let n = n % all;
+                s.join_sections(n, if first { Keep::First } else { Keep::Second }).unwrap();
+                let left = if n + 1 < all { all - 1 } else { all };
+                prop_assert_eq!((s.layout().sections.len(), words(&s)), (left, text));
+            }
+            Op::Link(on) => {
+                let can = s.can_link();
+                s.link_margin(on).unwrap();
+                if can {
+                    prop_assert_eq!(s.margin().map(|m| m.shared()), Some(on));
                 }
-                Op::Part(start) => {
-                    let (can, was) = (s.can_begin_section(), section_of_blocks(&s));
-                    let (all, lone) = (s.layout().sections.len(), !s.any_selected());
-                    let done = made(match start {
-                        Some(start) => s.section_break(start),
-                        None => s.column_break(),
-                    });
-                    if start.is_some() && done.is_some() {
-                        let now = s.layout().sections.len();
-                        prop_assert!(now <= all + usize::from(can));
-                        prop_assert!(!lone || now == all + usize::from(can), "one more section: {}", see(&s));
-                    }
-                    for (id, section) in section_of_blocks(&s) {
-                        let same = was.get(&id).is_none_or(|w| w.same_pages(&section));
-                        prop_assert!(same || !lone, "a break changes no pages: {}", see(&s));
-                    }
+            }
+            Op::Margin(page, footer) => {
+                let page = page.min(s.layout().pages.len() - 1);
+                let empty = s.layout().pages[page].empty;
+                s.enter_margin(page, footer).unwrap();
+                if !empty {
+                    prop_assert_eq!(s.margin().map(|m| (m.page, m.footer)), Some((page, footer)));
                 }
-                Op::Join(n, first) => {
-                    let (all, text) = (s.layout().sections.len(), words(&s));
-                    let n = n % all;
-                    s.join_sections(n, if first { Keep::First } else { Keep::Second }).unwrap();
-                    let left = if n + 1 < all { all - 1 } else { all };
-                    prop_assert_eq!((s.layout().sections.len(), words(&s)), (left, text));
-                }
-                Op::Link(on) => {
-                    let can = s.can_link();
-                    s.link_margin(on).unwrap();
-                    if can {
-                        prop_assert_eq!(s.margin().map(|m| m.shared()), Some(on));
-                    }
-                }
-                Op::Margin(page, footer) => {
-                    let page = page.min(s.layout().pages.len() - 1);
-                    let empty = s.layout().pages[page].empty;
-                    s.enter_margin(page, footer).unwrap();
-                    if !empty {
-                        prop_assert_eq!(s.margin().map(|m| (m.page, m.footer)), Some((page, footer)));
-                    }
-                }
-                Op::Leave => {
-                    s.leave_margin().unwrap();
-                    prop_assert_eq!(s.margin(), None);
-                }
-                Op::PageBreak(blank) => _ = made(if blank { s.blank_page() } else { s.page_break() }),
-                Op::Numbers(footer, align) => {
-                    s.number_pages(footer, align).unwrap();
-                    prop_assert!(s.has_numbers());
-                }
-                Op::Number(total) => _ = made(s.number_here(total)),
-                Op::NoNumbers => {
-                    s.remove_numbers().unwrap();
-                    prop_assert!(!s.has_numbers());
-                }
-                Op::Insert(wide) => {
-                    let done = made(s.insert_pictures(&[picture(wide)]));
-                    prop_assert!(done.is_none() || s.picture().is_some(), "the new picture is selected: {}", see(&s));
-                }
-                Op::Take(n) => {
-                    let all: Vec<Pos> = s.snapshot().body().paras().iter().flat_map(|p| {
+            }
+            Op::Leave => {
+                s.leave_margin().unwrap();
+                prop_assert_eq!(s.margin(), None);
+            }
+            Op::PageBreak(blank) => _ = made(if blank { s.blank_page() } else { s.page_break() }),
+            Op::Numbers(footer, align) => {
+                s.number_pages(footer, align).unwrap();
+                prop_assert!(s.has_numbers());
+            }
+            Op::Number(total) => _ = made(s.number_here(total)),
+            Op::NoNumbers => {
+                s.remove_numbers().unwrap();
+                prop_assert!(!s.has_numbers());
+            }
+            Op::Insert(wide) => {
+                let done = made(s.insert_pictures(&[picture(wide)]));
+                prop_assert!(done.is_none() || s.picture().is_some(), "the new picture is selected: {}", see(&s));
+            }
+            Op::Take(n) => {
+                let all: Vec<Pos> = s
+                    .snapshot()
+                    .body()
+                    .paras()
+                    .iter()
+                    .flat_map(|p| {
                         let at = p.text.char_indices().map(|c| c.1).enumerate().filter(|c| c.1 == OBJECT);
                         at.map(|(at, _)| Pos { para: p.id, at }).collect::<Vec<_>>()
-                    }).filter(|at| s.layout().drawing(at.para, at.at, 0).is_some()).collect();
-                    if !all.is_empty() {
-                        s.take_picture(all[n % all.len()]);
-                        prop_assert!(s.picture().is_some(), "{} is not selected: {}", n % all.len(), see(&s));
-                    }
+                    })
+                    .filter(|at| s.layout().drawing(at.para, at.at, 0).is_some())
+                    .collect();
+                if !all.is_empty() {
+                    s.take_picture(all[n % all.len()]);
+                    prop_assert!(s.picture().is_some(), "{} is not selected: {}", n % all.len(), see(&s));
                 }
-                Op::Picture(c) => {
-                    let was = s.picture();
-                    match c {
-                        Change::Wrap(w) => s.wrap_picture(w).unwrap(),
-                        Change::Size(w) => s.size_picture(Some(w), None).unwrap(),
-                        Change::Fit(x, y, w, h) => s.fit_picture(Rect::new(x, y, w, h)).unwrap(),
-                        Change::Drop(page, x, y) => s.drop_picture(page, x, y, (3.0, 3.0)).unwrap(),
-                        Change::Nudge(m) => { s.nudge_picture(m).unwrap(); }
-                        Change::Spot(a, v) => s.spot_picture(a, v).unwrap(),
-                        Change::Layer(l) => s.layer_picture(l).unwrap(),
-                        Change::Alt(t) => s.describe_picture(&t).unwrap(),
-                        Change::Replace => s.replace_picture(&picture(false)).unwrap(),
-                        Change::Reset => s.reset_picture().unwrap(),
+            }
+            Op::Picture(c) => {
+                let was = s.picture();
+                match c {
+                    Change::Wrap(w) => s.wrap_picture(w).unwrap(),
+                    Change::Size(w) => s.size_picture(Some(w), None).unwrap(),
+                    Change::Fit(x, y, w, h) => s.fit_picture(Rect::new(x, y, w, h)).unwrap(),
+                    Change::Drop(page, x, y) => s.drop_picture(page, x, y, (3.0, 3.0)).unwrap(),
+                    Change::Nudge(m) => {
+                        s.nudge_picture(m).unwrap();
                     }
-                    prop_assert_eq!(was.is_some(), s.picture().is_some(), "{} keeps it: {}", what, see(&s));
+                    Change::Spot(a, v) => s.spot_picture(a, v).unwrap(),
+                    Change::Layer(l) => s.layer_picture(l).unwrap(),
+                    Change::Alt(t) => s.describe_picture(&t).unwrap(),
+                    Change::Replace => s.replace_picture(&picture(false)).unwrap(),
+                    Change::Reset => s.reset_picture().unwrap(),
                 }
-                Op::NewTable(rows, columns) => {
-                    if made(s.insert_table(columns, rows)).is_some() {
-                        let look = s.table_look().expect("the caret is in the new table");
-                        prop_assert_eq!((look.rows, look.columns), (rows, columns));
-                    }
+                prop_assert_eq!(was.is_some(), s.picture().is_some(), "{} keeps it: {}", what, see(&s));
+            }
+            Op::NewTable(rows, columns) => {
+                if made(s.insert_table(columns, rows)).is_some() {
+                    let look = s.table_look().expect("the caret is in the new table");
+                    prop_assert_eq!((look.rows, look.columns), (rows, columns));
                 }
-                Op::Across([m, n, from, to]) => {
-                    s.leave_margin().unwrap();
-                    let own = |s: &Session| -> Vec<std::sync::Arc<Para>> {
-                        let blocks = s.snapshot().body().blocks.iter();
-                        blocks.filter_map(|b| if let Block::Para(p) = b { Some(p.clone()) } else { None }).collect()
-                    };
-                    let at = |p: &Para, at: usize| Pos { para: p.id, at: at % (p.len() + 1) };
-                    if s.layout().sections.len() == 1 {
-                        let all = own(&s);
-                        let p = &all[m % all.len()];
-                        s.select(at(p, 0), at(p, p.len()));
-                        drop(s.change_pages(Scope::Selection, &[PageChange::Landscape(true)]));
-                    }
+            }
+            Op::Across([m, n, from, to]) => {
+                s.leave_margin().unwrap();
+                let own = |s: &Session| -> Vec<std::sync::Arc<Para>> {
+                    let blocks = s.snapshot().body().blocks.iter();
+                    blocks.filter_map(|b| if let Block::Para(p) = b { Some(p.clone()) } else { None }).collect()
+                };
+                let at = |p: &Para, at: usize| Pos { para: p.id, at: at % (p.len() + 1) };
+                if s.layout().sections.len() == 1 {
                     let all = own(&s);
-                    let (a, z) = (m % all.len(), n % all.len());
-                    s.select(at(&all[a.min(z)], from), at(&all[a.max(z)], to));
+                    let p = &all[m % all.len()];
+                    s.select(at(p, 0), at(p, p.len()));
+                    drop(s.change_pages(Scope::Selection, &[PageChange::Landscape(true)]));
                 }
-                Op::Cells(from, to) => {
-                    let tables: Vec<_> = tables(s.snapshot());
-                    if !tables.is_empty() {
-                        // What a merged cell goes on with does not show.
-                        let grid = Grid::of(&tables[from % tables.len()]);
-                        let cells = grid.rows.iter().flat_map(|r| &r.cells).filter(|c| c.merge != Merge::Continue);
-                        let all = cells.flat_map(|c| c.group.paras());
-                        let paras: Vec<_> = all.filter(|p| s.layout().shown(p.id).is_some()).collect();
-                        let at = |n: usize| paras[n % paras.len()];
-                        let (a, z) = (at(from / 7), at(to));
-                        s.select(Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() });
-                    }
+                let all = own(&s);
+                let (a, z) = (m % all.len(), n % all.len());
+                s.select(at(&all[a.min(z)], from), at(&all[a.max(z)], to));
+            }
+            Op::Cells(from, to) => {
+                let tables: Vec<_> = tables(s.snapshot());
+                if !tables.is_empty() {
+                    // What a merged cell goes on with does not show.
+                    let grid = Grid::of(&tables[from % tables.len()]);
+                    let cells = grid.rows.iter().flat_map(|r| &r.cells).filter(|c| c.merge != Merge::Continue);
+                    let all = cells.flat_map(|c| c.group.paras());
+                    let paras: Vec<_> = all.filter(|p| s.layout().shown(p.id).is_some()).collect();
+                    let at = |n: usize| paras[n % paras.len()];
+                    let (a, z) = (at(from / 7), at(to));
+                    s.select(Pos { para: a.id, at: 0 }, Pos { para: z.id, at: z.len() });
                 }
-                Op::Table(c) => s.change_table(&c).unwrap(),
-                Op::AlignCells(across, down) => {
-                    s.align_cells(across, down).unwrap();
-                    if let Some(look) = s.table_look() {
-                        prop_assert_eq!(look.align, Some((across, down)));
-                    }
+            }
+            Op::Table(c) => s.change_table(&c).unwrap(),
+            Op::AlignCells(across, down) => {
+                s.align_cells(across, down).unwrap();
+                if let Some(look) = s.table_look() {
+                    prop_assert_eq!(look.align, Some((across, down)));
                 }
-                Op::Replace(text, with) => {
-                    let q = Query { text, case: true, whole: false };
-                    let hits = s.find(&q);
-                    // Every place gets the new text, and nothing else changes.
-                    let paras = |s: &Session| -> Vec<(write_doc::model::NodeId, String)> {
-                        let all = s.snapshot().stories.iter().flat_map(|s| s.paras());
-                        all.map(|p| (p.id, p.text.clone())).collect()
-                    };
-                    let want: Vec<String> = paras(&s).into_iter().map(|(id, text)| {
+            }
+            Op::Replace(text, with) => {
+                let q = Query { text, case: true, whole: false };
+                let hits = s.find(&q);
+                // Every place gets the new text, and nothing else changes.
+                let paras = |s: &Session| -> Vec<(write_doc::model::NodeId, String)> {
+                    let all = s.snapshot().stories.iter().flat_map(|s| s.paras());
+                    all.map(|p| (p.id, p.text.clone())).collect()
+                };
+                let want: Vec<String> = paras(&s)
+                    .into_iter()
+                    .map(|(id, text)| {
                         let mut out = String::new();
                         for (i, c) in text.chars().enumerate() {
                             let hit = hits.iter().find(|(a, z)| a.para == id && (a.at..z.at).contains(&i));
@@ -1375,72 +1485,90 @@ proptest! {
                             }
                         }
                         out
-                    }).collect();
-                    s.replace_all(&q, &with).unwrap();
-                    let got: Vec<String> = paras(&s).into_iter().map(|(_, t)| t.replace(OBJECT, "")).collect();
-                    prop_assert_eq!(got, want);
-                }
+                    })
+                    .collect();
+                s.replace_all(&q, &with).unwrap();
+                let got: Vec<String> = paras(&s).into_iter().map(|(_, t)| t.replace(OBJECT, "")).collect();
+                prop_assert_eq!(got, want);
             }
-            prop_assert!(s.caret().is_some(), "no caret after {}: {}", what, see(&s));
-            for t in tables(s.snapshot()) {
-                prop_assert_eq!(unsound(&t), None, "after {}", what);
-            }
-            let count: usize = s.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum();
-            prop_assert_eq!(s.words(), count);
         }
-        // What was laid out change by change is the same as when it is done at once.
-        prop_assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
-        let again = Document::open(&s.draft().save().unwrap()).unwrap();
-        let sections = |snap: &write_doc::Snapshot, all: &[Section]| -> Vec<String> {
-            all.iter().map(|x| {
-                let mut margins: Vec<_> = x.headers.iter().chain(&x.footers).map(|(which, part)| {
-                    let text = snap.story(part).map(|t| t.paras().iter().map(|p| p.plain()).collect::<Vec<_>>());
-                    format!("{which:?}{text:?}")
-                }).collect();
+        prop_assert!(s.caret().is_some(), "no caret after {}: {}", what, see(&s));
+        for t in tables(s.snapshot()) {
+            prop_assert_eq!(unsound(&t), None, "after {}", what);
+        }
+        let count: usize = s.snapshot().body().paras().iter().map(|p| p.plain().split_whitespace().count()).sum();
+        prop_assert_eq!(s.words(), count);
+    }
+    // What was laid out change by change is the same as when it is done at once.
+    prop_assert_eq!(places(s.layout()), places(&Engine::new(fonts()).layout(s.snapshot())));
+    let again = Document::open(&s.draft().save().unwrap()).unwrap();
+    let sections = |snap: &write_doc::Snapshot, all: &[Section]| -> Vec<String> {
+        all.iter()
+            .map(|x| {
+                let mut margins: Vec<_> = x
+                    .headers
+                    .iter()
+                    .chain(&x.footers)
+                    .map(|(which, part)| {
+                        let text = snap.story(part).map(|t| t.paras().iter().map(|p| p.plain()).collect::<Vec<_>>());
+                        format!("{which:?}{text:?}")
+                    })
+                    .collect();
                 margins.sort();
                 let mut x = x.clone();
                 x.own.sort_by_key(|o| format!("{o:?}"));
                 (x.id, x.headers, x.footers) = (NodeId::NONE, HashMap::new(), HashMap::new());
                 format!("{x:?}{margins:?}")
-            }).collect()
+            })
+            .collect()
+    };
+    let laid = Engine::new(fonts()).layout(again.snapshot());
+    prop_assert_eq!(sections(again.snapshot(), &laid.sections), sections(s.snapshot(), &s.layout().sections));
+    // A header that nothing shows any more, because adding it was undone, is not in the file.
+    let margins = s.layout().sections.iter().flat_map(|x| x.headers.values().chain(x.footers.values()));
+    let shown: Vec<String> = margins.chain(again.snapshot().stories.iter().map(|s| &s.part)).cloned().collect();
+    // The text, and all that is said about how it looks.
+    let say = |d: &write_doc::Snapshot| {
+        let f = Formats::new(d);
+        let labels = f.labels(d.body());
+        let para = |p: &&std::sync::Arc<Para>| {
+            let format = f.para(&p.props, None);
+            let runs: Vec<_> = p.runs.iter().map(|r| f.run(&format.style, None, &r.props)).collect();
+            (p.plain(), labels.get(&p.id).map(|l| l.text.clone()), format!("{format:?}{runs:?}"))
         };
-        let laid = Engine::new(fonts()).layout(again.snapshot());
-        prop_assert_eq!(sections(again.snapshot(), &laid.sections), sections(s.snapshot(), &s.layout().sections));
-        // A header that nothing shows any more, because adding it was undone, is not in the file.
-        let margins = s.layout().sections.iter().flat_map(|x| x.headers.values().chain(x.footers.values()));
-        let shown: Vec<String> =
-            margins.chain(again.snapshot().stories.iter().map(|s| &s.part)).cloned().collect();
-        // The text, and all that is said about how it looks.
-        let say = |d: &write_doc::Snapshot| {
-            let f = Formats::new(d);
-            let labels = f.labels(d.body());
-            let para = |p: &&std::sync::Arc<Para>| {
-                let format = f.para(&p.props, None);
-                let runs: Vec<_> = p.runs.iter().map(|r| f.run(&format.style, None, &r.props)).collect();
-                (p.plain(), labels.get(&p.id).map(|l| l.text.clone()), format!("{format:?}{runs:?}"))
-            };
-            // The body first, and the others in the order of their names.
-            let mut rest: Vec<_> = d.stories[1..].iter().filter(|s| shown.contains(&s.part)).collect();
-            rest.sort_by(|a, b| a.part.cmp(&b.part));
-            let all = [&d.stories[0]].into_iter().chain(rest);
-            all.map(|s| s.paras().iter().map(para).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect::<Vec<_>>()
+        // The body first, and the others in the order of their names.
+        let mut rest: Vec<_> = d.stories[1..].iter().filter(|s| shown.contains(&s.part)).collect();
+        rest.sort_by(|a, b| a.part.cmp(&b.part));
+        let all = [&d.stories[0]].into_iter().chain(rest);
+        all.map(|s| s.paras().iter().map(para).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect::<Vec<_>>()
+    };
+    prop_assert_eq!(say(again.snapshot()), say(s.snapshot()));
+    let cells = |d: &write_doc::Snapshot| -> Vec<String> {
+        let row = |t: &Group, r: &write_doc::table::GridRow| {
+            let cell = |c: &write_doc::table::GridCell| format!("{:?} {:?} {:?}", c.columns, c.merge, c.group.props);
+            format!("{} {:?} {:?}", t.shell, r.group.props, r.cells.iter().map(cell).collect::<Vec<_>>())
         };
-        prop_assert_eq!(say(again.snapshot()), say(s.snapshot()));
-        let cells = |d: &write_doc::Snapshot| -> Vec<String> {
-            let row = |t: &Group, r: &write_doc::table::GridRow| {
-                let cell = |c: &write_doc::table::GridCell| format!("{:?} {:?} {:?}", c.columns, c.merge, c.group.props);
-                format!("{} {:?} {:?}", t.shell, r.group.props, r.cells.iter().map(cell).collect::<Vec<_>>())
-            };
-            let all = tables(d);
-            all.iter().flat_map(|t| Grid::of(t).rows.iter().map(|r| row(t, r)).collect::<Vec<_>>()).collect()
-        };
-        prop_assert_eq!(cells(again.snapshot()), cells(s.snapshot()));
-        while s.can_undo() {
-            s.undo().unwrap();
-        }
-        prop_assert_eq!(start, see(&s).replace(['|', '<', '>'], ""));
-        prop_assert!(first.same(s.snapshot()), "undo brings back all of it");
-        prop_assert!(!s.modified());
+        let all = tables(d);
+        all.iter().flat_map(|t| Grid::of(t).rows.iter().map(|r| row(t, r)).collect::<Vec<_>>()).collect()
+    };
+    prop_assert_eq!(cells(again.snapshot()), cells(s.snapshot()));
+    while s.can_undo() {
+        s.undo().unwrap();
+    }
+    prop_assert_eq!(start, see(&s).replace(['|', '<', '>'], ""));
+    prop_assert!(first.same(s.snapshot()), "undo brings back all of it");
+    prop_assert!(!s.modified());
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Whatever the user does, there is a caret to see, the file says what the window says, and
+    /// undo leads back to the start.
+    #[test]
+    fn nothing_breaks_it(ops in proptest::collection::vec(op(), 1..40)) {
+        all_of(ops)?;
     }
 
     /// From one end to the other and back, the caret stops at the same places.

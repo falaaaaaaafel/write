@@ -22,8 +22,10 @@ use crate::{
     },
     level_form::LevelForm,
     link_form::LinkForm,
+    mark_form::MarkForm,
     motion::{From, GROUND, appear, dim, ease_out},
     nav::{self, Nav},
+    note_form::NoteForm,
     page_border_form::PageBorderForm,
     page_form::{NumberForm, PageForm},
     pages::Boxes,
@@ -45,7 +47,7 @@ use gpui::{
     WindowDecorations, WindowHandle, WindowOptions, canvas, div, point, prelude::*, size,
 };
 use std::path::PathBuf;
-use write_doc::table::TableChange;
+use write_doc::{NoteKind, table::TableChange};
 use write_session::{Session, recent::Recent};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -429,6 +431,8 @@ impl Shell {
             Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
             Act::MoreContents | Act::Figures | Act::ChangeContents => self.ask(act, w, cx),
             Act::Link | Act::Bookmark | Act::CrossReference => self.ask(act, w, cx),
+            Act::OwnMark if self.session(cx, |s| s.can_note()) == Some(true) => self.ask(act, w, cx),
+            Act::NoteOptions => self.ask(act, w, cx),
             // In headers and notes there is nothing that a caption could be for.
             Act::Caption if self.session(cx, |s| s.captioned().is_some()) == Some(true) => self.ask(act, w, cx),
             Act::SectionMenu(first, last) => self.section_menu(*first..=*last, w, cx),
@@ -544,6 +548,15 @@ impl Shell {
             Act::CrossReference => {
                 let form = cx.new(|cx| ReferenceForm::new(desk.clone(), w, cx));
                 Dialog::of("Cross-reference", form, 0, desk, w, cx)
+            }
+            Act::OwnMark => {
+                let form = cx.new(|cx| MarkForm::new(w, cx));
+                Dialog::of("Note with Own Mark", form, 0, desk, w, cx)
+            }
+            Act::NoteOptions => {
+                let kind = session.borrow().note_here().map_or(NoteKind::Foot, |n| n.kind);
+                let form = cx.new(|cx| NoteForm::new(&session.borrow(), w, cx));
+                Dialog::of("Footnotes and Endnotes", form, usize::from(kind == NoteKind::End), desk, w, cx)
             }
             Act::Bookmark => {
                 let form = cx.new(|cx| BookmarkForm::new(desk.clone(), w, cx));

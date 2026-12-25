@@ -64,7 +64,7 @@ pub enum Area {
     Body,
     Header,
     Footer,
-    /// Footnotes and endnotes.
+    /// Footnotes. Endnotes follow the text, and are where it is.
     Note,
     /// Text inside a shape.
     Shape,

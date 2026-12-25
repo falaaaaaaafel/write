@@ -38,7 +38,7 @@ icons! {
     "wrap-text-fill" "x" "x-circle" "x-circle-fill"
     "list-dashes" "list-dashes-fill" "text-h" "text-h-fill" "link" "link-fill" "link-break" "bookmark-simple" "bookmark-simple-fill"
     "article" "article-fill" "arrows-clockwise-fill" "subtitles-fill" "arrow-bend-up-right" "arrow-bend-up-right-fill"
-    "arrow-square-out" "globe-simple"
+    "arrow-square-out" "globe-simple" "asterisk" "eye" "text-superscript-fill"
 }
 
 /// Whether there is an icon with this name.

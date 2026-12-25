@@ -1,10 +1,13 @@
 //! Changing a document. Each call to [`Document::edit`] is one step for undo.
 use crate::{
-    Document, Error, Result,
+    Document, Error, NoteKind, Result,
+    clip::Clip,
     document::{Sheet, Snapshot},
     format::Formats,
     fresh::Moved,
     model::*,
+    notes::is_number,
+    noting::staying,
     order,
     package::Package,
     refs::Pages,
@@ -97,7 +100,9 @@ const MAX_STEPS: usize = 5000;
 
 fn changes(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
     let mut out = Vec::new();
-    for (story, (a, b)) in before.stories.iter().zip(&after.stories).enumerate() {
+    // A part that this step made is there from before it, but without the notes.
+    let new: Vec<_> = after.stories[before.stories.len()..].iter().map(staying).collect();
+    for (story, (a, b)) in before.stories.iter().chain(&new).zip(&after.stories).enumerate() {
         if Arc::ptr_eq(a, b) {
             continue;
         }
@@ -186,13 +191,27 @@ impl Document {
         let out = match result {
             Ok(a) => a,
             Err(e) => {
-                self.restore(&was.stories, &was.sheets())?;
+                let new = self.snapshot().stories[was.stories.len()..].iter().map(staying);
+                let want: Vec<_> = was.stories.iter().cloned().chain(new).collect();
+                self.restore(&want, &was.sheets())?;
                 return Err(e);
             }
         };
-        let now = self.snapshot().clone();
+        let mut now = self.snapshot().clone();
+        let mut changed = changes(&was, &now);
+        // A note is of no use without the reference to it.
+        let (mut gone, mut new) = (Vec::new(), Vec::new());
+        for c in changed.iter().filter(|c| c.story == 0) {
+            gone.extend(&c.old);
+            new.extend(&c.new);
+        }
+        if (Editor { doc: self }).drop_notes(&gone, &new)? {
+            self.commit()?;
+            now = self.snapshot().clone();
+            changed = changes(&was, &now);
+        }
         let sheets = (was.sheets() != now.sheets()).then(|| (was.sheets(), now.sheets()));
-        Ok((out, changes(&was, &now), sheets))
+        Ok((out, changed, sheets))
     }
 
     /// Whether anything was changed since the fields were brought up to date. A document that was only opened
@@ -389,7 +408,7 @@ fn half(o: &Obj) -> Option<Half> {
     }
 }
 
-/// The pairs inside a paragraph that must stay whole: links, fields, bookmarks and the like.
+/// The pairs inside a paragraph that must stay whole: links, fields, bookmarks and the like. And the number of a note.
 /// Returns the parts of `range` that can go without breaking one.
 pub(crate) fn deletable(p: &Para, range: Range<usize>) -> Vec<Range<usize>> {
     let mut keep: HashSet<usize> = HashSet::new();
@@ -399,6 +418,10 @@ pub(crate) fn deletable(p: &Para, range: Range<usize>) -> Vec<Range<usize>> {
     for (at, r) in p.spans() {
         if !range.contains(&at) {
             continue;
+        }
+        // The number of a note stays as long as the note.
+        if r.obj.as_ref().is_some_and(|o| is_number(o.name())) {
+            keep.insert(at);
         }
         match r.obj.as_ref().and_then(half) {
             Some(Half::Open(k)) => open.push((k, at)),
@@ -437,6 +460,12 @@ pub struct Editor<'a> {
 }
 
 impl Editor<'_> {
+    /// Everything there is, to take a part of it to another place.
+    pub(crate) fn all_of_it(&self) -> Clip {
+        let near = self.snapshot().body().blocks.first().map_or(NodeId::NONE, Block::id);
+        Clip::nothing(self.doc, near)
+    }
+
     pub fn snapshot(&self) -> &Arc<Snapshot> {
         self.doc.snapshot()
     }
@@ -453,8 +482,8 @@ impl Editor<'_> {
         Ok(tree.get_meta(at)?)
     }
 
-    /// The paragraphs in a cell as they are right now.
-    pub(crate) fn paras_in(&mut self, id: NodeId) -> Result<Vec<NodeId>> {
+    /// The paragraphs in a cell or a note as they are right now.
+    pub fn paras_in(&mut self, id: NodeId) -> Result<Vec<NodeId>> {
         let mut out = Vec::new();
         for kid in self.kids_of(id)? {
             if self.text(kid).is_ok() { out.push(kid) } else { out.extend(self.paras_in(kid)?) }
@@ -784,10 +813,38 @@ impl Editor<'_> {
     pub(crate) fn copy_story(&mut self, part: &str, kind: &str) -> Result<(String, NodeId)> {
         self.doc.copy_story(part, kind)
     }
+    pub(crate) fn add_note(&mut self, kind: NoteKind, id: i64, content: &str) -> Result<NodeId> {
+        self.doc.add_note(kind, id, content)
+    }
+    pub(crate) fn free_note(&mut self, kind: NoteKind) -> Result<i64> {
+        self.doc.free_note(kind)
+    }
+
+    pub(crate) fn lines_above(&mut self, kind: NoteKind) -> Result<[NodeId; 2]> {
+        self.doc.lines_above(kind)
+    }
+
+    pub(crate) fn part_of(&self, id: NodeId) -> Option<String> {
+        self.doc.part_of(id)
+    }
+
+    /// Whether a node is in the text itself, and not in a header, a note or the like.
+    pub(crate) fn is_body(&self, id: NodeId) -> bool {
+        self.doc.part_of(id).is_some_and(|p| p == self.snapshot().body().part)
+    }
 
     pub fn remove(&mut self, id: NodeId) -> Result<()> {
         let (tree, at) = self.doc.node(id)?;
         Ok(tree.delete(at)?)
+    }
+
+    /// Whether a node is still in the document, and not only known from before this step.
+    pub(crate) fn is_there(&self, id: NodeId) -> bool {
+        let Ok((tree, mut at)) = self.doc.node(id) else { return false };
+        while let Some(TreeParentId::Node(parent)) = tree.parent(at) {
+            at = parent;
+        }
+        matches!(tree.parent(at), Some(TreeParentId::Root))
     }
 
     /// What a node holds, as it is right now.
@@ -827,8 +884,7 @@ impl Editor<'_> {
 
     /// Whether a node is a paragraph of the text itself: in no table, content control, header or note.
     pub(crate) fn in_text(&mut self, id: NodeId) -> Result<bool> {
-        let body = self.doc.part_of(id).is_some_and(|p| p == self.snapshot().body().part);
-        Ok(body && self.is_para(id)? && self.top(id)? == id)
+        Ok(self.is_body(id) && self.is_para(id)? && self.top(id)? == id)
     }
 
     /// The block of a story that a node is in.
@@ -953,24 +1009,37 @@ impl Editor<'_> {
     }
 }
 
+/// The runs of a paragraph, with where they begin and whether text beside them can take its looks from them: letters
+/// and what stands in the text like one do, but not the mark of a note.
+fn lookalikes(p: &Para) -> impl Iterator<Item = (usize, &Run, bool)> {
+    let marks = p.note_marks();
+    p.spans().map(move |(at, r)| {
+        (
+            at,
+            r,
+            r.obj.as_ref().is_none_or(Obj::is_letter) && !marks.iter().any(|m| m.start <= at && at + r.len <= m.end),
+        )
+    })
+}
+
 /// The formatting that text typed at `at` takes on: that of the text before it, else after it,
 /// else that of the paragraph mark.
 pub fn typing_props(p: &Para, at: usize) -> Props {
-    let wide = |r: &Run| r.obj.as_ref().is_none_or(Obj::is_letter);
     let mut left_link = false;
     let mut before = None;
-    for (_, r) in p.spans().take_while(|(s, _)| *s < at) {
-        if wide(r) {
+    for (_, r, wide) in lookalikes(p).take_while(|(s, ..)| *s < at) {
+        if wide {
             (before, left_link) = (Some(r), false);
         } else if r.obj.as_ref().is_some_and(|o| o.kind == ObjKind::Close && o.name() == "w:hyperlink") {
             left_link = true;
         }
     }
-    match before.or_else(|| p.spans().map(|(_, r)| r).find(|r| wide(r))) {
+    match before.or_else(|| lookalikes(p).find(|(.., wide)| *wide).map(|(_, r, _)| r)) {
         // Text after a link should not look like part of it, but like what follows.
         Some(r) if left_link => {
-            let next = p.spans().skip_while(|(s, r)| s + r.len <= at).map(|(_, r)| r);
-            let next = next.take_while(|r| r.obj.as_ref().is_none_or(|o| o.kind != ObjKind::Open)).find(|r| wide(r));
+            let next = lookalikes(p).skip_while(|(s, r, _)| s + r.len <= at);
+            let mut next = next.take_while(|(_, r, _)| r.obj.as_ref().is_none_or(|o| o.kind != ObjKind::Open));
+            let next = next.find(|(.., wide)| *wide).map(|(_, r, _)| r);
             next.map_or_else(|| r.props.with("rStyle", None).with("u", None).with("color", None), |n| n.props.clone())
         }
         Some(r) => r.props.clone(),

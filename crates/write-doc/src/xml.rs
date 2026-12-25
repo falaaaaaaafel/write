@@ -274,6 +274,9 @@ pub fn parse_fragment(text: &str) -> Result<El> {
     Ok(parse(text)?.0)
 }
 
+/// The prefixes of what came after the first version of these files, which not every program knows.
+const NEWER: [&str; 3] = ["w14", "w15", "wp14"];
+
 /// The start of a part, with a declaration for each of our prefixes that `body` uses and `head` does
 /// not know. Content that came from elsewhere may bring them.
 pub fn declare(head: &str, body: &str) -> String {
@@ -291,6 +294,18 @@ pub fn declare(head: &str, body: &str) -> String {
         let uri = next.filter(|_| strict).map_or(uri, |n| &n.1);
         let _ = write!(names, " xmlns:{p}=\"{uri}\"");
     }
+    // Programs that are older than such a part leave it out instead of refusing the file.
+    let new: Vec<&str> = NEWER.into_iter().filter(|p| names.contains(&format!(" xmlns:{p}="))).collect();
+    if !new.is_empty() && !head.contains(" mc:Ignorable=") {
+        if !names.contains(" xmlns:mc=") && !head.contains("xmlns:mc=") {
+            let _ = write!(names, " xmlns:mc=\"{}\"", namespace("mc").expect("we know it"));
+        }
+        let _ = write!(names, " mc:Ignorable=\"{}\"", new.join(" "));
+    }
+    let head = match head.split_once(" mc:Ignorable=\"") {
+        Some((a, z)) if !new.is_empty() => &format!("{a} mc:Ignorable=\"{} {z}", new.join(" ")),
+        _ => head,
+    };
     // The root element is the first tag that is not a remark or an instruction.
     let root = head.match_indices('<').find(|(i, _)| !head[i + 1..].starts_with(['?', '!'])).map_or(0, |(i, _)| i);
     let end = head[root..].find(|c: char| c.is_ascii_whitespace() || c == '>').map_or(head.len(), |i| root + i);
@@ -498,6 +513,15 @@ mod tests {
         assert!(new.contains("xmlns:a=\"http"), "{new}");
         assert_eq!(declare(head, "<w:t>as in a:b</w:t>"), head);
         assert!(declare(head, "<w:r r:id=\"1\"/>").contains("xmlns:r="));
+    }
+
+    #[test]
+    fn what_older_programs_do_not_know_can_be_left_out() {
+        let new = declare("<w:p xmlns:w=\"x\">", "<w15:a/>");
+        assert!(new.contains(" xmlns:mc=\"http") && new.contains(" mc:Ignorable=\"w15\""), "{new}");
+        let head = "<w:p xmlns:w=\"x\" xmlns:mc=\"y\" xmlns:w14=\"z\" mc:Ignorable=\"w14\">";
+        assert_eq!(declare(head, "<w14:a/>"), head);
+        assert!(declare(head, "<w15:a/>").contains(" mc:Ignorable=\"w15 w14\""));
     }
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";

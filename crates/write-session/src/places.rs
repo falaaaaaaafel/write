@@ -31,14 +31,21 @@ impl Session {
             self.go(Motion::Start, false);
             return Ok(true);
         }
-        let Some(b) = self.bookmarks().into_iter().find(|b| b.name.to_lowercase() == name) else { return Ok(false) };
-        self.go_to_place(b.range.start, b.range.end)?;
+        let find = |s: &Self| s.bookmarks().into_iter().find(|b| b.name.to_lowercase() == name);
+        if find(self).is_none() {
+            return Ok(false);
+        }
+        // An empty header that goes away now can move the bookmark.
+        self.leave_margin()?;
+        if let Some(b) = find(self) {
+            self.go_to_place(b.range.start, b.range.end)?;
+        }
         Ok(true)
     }
 
     /// What there is of a kind in the text that a reference can lead to.
     pub fn targets(&self, kind: &TargetKind) -> Vec<Target> {
-        self.snapshot().targets(&self.layout().formats, kind)
+        self.snapshot().targets(&self.layout().formats, kind, &|pos| self.layout().page_at(pos))
     }
 
     /// Puts a reference to something where the caret is, in place of what is selected.

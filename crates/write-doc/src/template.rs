@@ -73,7 +73,7 @@ pub const WITHOUT_STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr>\
 
 /// The styles of an empty document, one by one, and those that it gets once something needs them.
 pub fn styles() -> Vec<El> {
-    let all = format!("<x>{}{}</x>", sheet(), for_tables());
+    let all = format!("<x>{}{}</x>", sheet(), for_tables() + &for_notes());
     let all = parse_fragment(&all).expect("the built-in styles are valid");
     all.els().cloned().collect()
 }
@@ -92,6 +92,30 @@ fn for_tables() -> String {
                  <w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:unhideWhenUsed/><w:qFormat/>\
                  <w:pPr><w:outlineLvl w:val=\"9\"/></w:pPr></w:style>";
     (1..=9).map(level).collect::<String>() + &style("TableofFigures", "table of figures", "", 99, 0) + title
+}
+
+/// The styles for footnotes and endnotes, and for the marks that lead to them.
+fn for_notes() -> String {
+    let style = |kind: &str, id: &str, name: &str, base: &str, look: &str| {
+        format!(
+            "<w:style w:type=\"{kind}\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/><w:basedOn w:val=\"{base}\"/>\
+             <w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/>{look}</w:style>"
+        )
+    };
+    let small = "<w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>\
+                 <w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>";
+    let raised = "<w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>";
+    let of = |id: &str, name: &str| {
+        style("paragraph", &format!("{id}Text"), &format!("{name} text"), "Normal", small)
+            + &style(
+                "character",
+                &format!("{id}Reference"),
+                &format!("{name} reference"),
+                "DefaultParagraphFont",
+                raised,
+            )
+    };
+    of("Footnote", "footnote") + &of("Endnote", "endnote")
 }
 
 fn sheet() -> String {
