@@ -12,6 +12,7 @@ pub mod line;
 pub mod object;
 pub mod page;
 mod past;
+mod rtl;
 mod running;
 pub mod section;
 pub mod shape;

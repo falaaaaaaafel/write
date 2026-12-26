@@ -1,5 +1,8 @@
 //! Finds the font to use for each character and knows how tall its lines are.
-use crate::object::Step;
+use crate::{
+    object::Step,
+    rtl::{self, RtlScript},
+};
 use fontdb::{Database, Family, Query, Source, Stretch, Style, Weight};
 use skrifa::{
     FontRef, MetadataProvider,
@@ -253,6 +256,10 @@ const SERIFS: &[&str] = &[
     "traditional arabic",
 ];
 
+pub(crate) fn is_serif(name: &str) -> bool {
+    SERIFS.iter().any(|s| name.contains(s))
+}
+
 /// GB-06: the family of a font whose name also tells its weight or slant, such as Arial Bold, and whether it is bold and
 /// italic because of that.
 fn family(mut name: &str) -> (&str, bool, bool) {
@@ -275,6 +282,9 @@ fn family(mut name: &str) -> (&str, bool, bool) {
     }
 }
 
+/// A font that words of a script are to be in, and whether they are to be bold and italic.
+type Asked = (Arc<str>, RtlScript, bool, bool);
+
 /// All fonts on this computer and those that come with Write.
 #[derive(Clone, Default)]
 pub struct Fonts {
@@ -286,6 +296,8 @@ pub struct Fonts {
     files: HashMap<fontdb::ID, Arc<Vec<u8>>>,
     named: HashMap<(Arc<str>, bool, bool), FaceId>,
     fallback: HashMap<(char, bool, bool), Option<FaceId>>,
+    /// The faces to try for words of a right-to-left script, by the font asked for.
+    words: HashMap<Asked, Arc<[FaceId]>>,
     /// Fonts by the groups of 256 characters that they have any of.
     groups: Option<HashMap<u32, Vec<fontdb::ID>>>,
 }
@@ -294,7 +306,13 @@ impl Fonts {
     /// Loads the fonts in `bundled` and, if asked, those installed on this computer.
     pub fn new(bundled: &Path, system: bool) -> Self {
         let mut db = Database::new();
-        db.load_fonts_dir(bundled);
+        // Always in the same order, so that a letter that several of them have is drawn the same everywhere.
+        let mut files: Vec<_> = std::fs::read_dir(bundled).into_iter().flatten().flatten().map(|f| f.path()).collect();
+        files.sort();
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "ttf" || e == "otf")) {
+            // One that can't be read is as good as not there.
+            let _ = db.load_font_file(f);
+        }
         let own = db.faces().map(|f| f.id).collect();
         if system {
             db.load_system_fonts();
@@ -307,6 +325,7 @@ impl Fonts {
             files: HashMap::new(),
             named: HashMap::new(),
             fallback: HashMap::new(),
+            words: HashMap::new(),
             groups: None,
         }
     }
@@ -319,12 +338,13 @@ impl Fonts {
         &self.faces
     }
 
-    /// The fonts to choose from: those on this computer, and the familiar ones for which there is a
-    /// stand-in. The stand-ins are not offered, as other programs do not know them.
+    /// The fonts to choose from: those on this computer, the familiar ones for which there is a stand-in, and those of
+    /// Write for right-to-left text. The stand-ins are not offered, as other programs do not know them.
     pub fn families(&self) -> Vec<String> {
         let installed = self.db.faces().filter(|f| !self.own.contains(&f.id));
         let mut v: Vec<String> =
             installed.filter_map(|f| f.families.first().map(|f| f.0.clone())).filter(|n| !n.starts_with('.')).collect();
+        v.extend(rtl::OFFERED.iter().filter(|n| self.drawn_with(n).is_some()).map(|n| n.to_string()));
         for (name, _) in STAND_INS {
             let known = self.drawn_with(name).is_some_and(|f| f != SIGNS);
             if known && !v.iter().any(|f| f.eq_ignore_ascii_case(name)) {
@@ -360,13 +380,41 @@ impl Fonts {
         };
         let (family, bolder, slanted) = family(&lower);
         let (b, i) = (bold || bolder, italic || slanted);
-        let kind = if SERIFS.iter().any(|s| lower.contains(s)) { "Liberation Serif" } else { "Carlito" };
+        let kind = if is_serif(&lower) { "Liberation Serif" } else { "Carlito" };
         let found = like(name, bold, italic)
             .or_else(|| like(&name[..family.len()], b, i))
             .or_else(|| [kind, "Liberation Sans", "DejaVu Sans"].iter().find_map(|n| self.query(n, b, i)));
         let id = found.or_else(|| self.db.faces().next().map(|f| f.id)).and_then(|id| self.load(id))?;
         self.named.insert(key, id);
         Some(id)
+    }
+
+    /// The faces to try for words of a right-to-left script in this font, best first (RL-02).
+    pub fn for_words(&mut self, name: &Arc<str>, script: RtlScript, bold: bool, italic: bool) -> Arc<[FaceId]> {
+        let key = (name.clone(), script, bold, italic);
+        if let Some(faces) = self.words.get(&key) {
+            return faces.clone();
+        }
+        let lower = name.trim().to_ascii_lowercase();
+        let (family, bolder, slanted) = family(&lower);
+        let (b, i) = (bold || bolder, italic || slanted);
+        let mut names = vec![family];
+        match rtl::stand_in(family, script) {
+            Some(like) => names.push(like),
+            // Those for its other letters have the digits and signs that belong with them.
+            None => names.extend(STAND_INS.iter().filter(|(n, _)| *n == family).flat_map(|(_, s)| *s)),
+        }
+        names.extend_from_slice(&rtl::usual(family, script));
+        // Few slanted fonts have these letters, and the shape matters more than the slant.
+        let both = names.into_iter().flat_map(|n| [(n, i), (n, false)]);
+        let mut ids: Vec<_> = self.query(name.trim(), bold, italic).into_iter().collect();
+        ids.extend(both.filter_map(|(n, i)| self.query(n, b, i)));
+        let mut faces: Vec<FaceId> = ids.into_iter().filter_map(|id| self.load(id)).collect();
+        let mut seen = HashSet::new();
+        faces.retain(|f| seen.insert(*f));
+        let faces: Arc<[FaceId]> = faces.into();
+        self.words.insert(key, faces.clone());
+        faces
     }
 
     fn query(&self, family: &str, bold: bool, italic: bool) -> Option<fontdb::ID> {
@@ -426,11 +474,12 @@ impl Fonts {
                 .filter_map(|id| self.db.face(*id))
                 .map(|f| {
                     let styled = u8::from((f.weight.0 >= 600) != bold) + u8::from((f.style != Style::Normal) != italic);
+                    let foreign = RtlScript::of(c).is_none() && f.families.iter().any(|(n, _)| rtl::is_for_them(n));
                     // Text fonts before fonts for screens of code.
-                    (styled, f.monospaced, f.id)
+                    (foreign, styled, f.monospaced, f.id)
                 })
                 .collect();
-            ids.sort_by_key(|(s, m, _)| (*s, *m));
+            ids.sort_by_key(|(f, s, m, _)| (*f, *s, *m));
             let hit = ids.into_iter().map(|(.., id)| id).find(|id| self.draws(*id, c));
             found = hit.and_then(|id| self.load(id));
         }

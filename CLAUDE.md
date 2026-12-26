@@ -2,7 +2,7 @@
 
 Pengolah kata untuk dokumen panjang, format asli `.docx`. Rust + GPUI.
 
-- Keputusan produk: `docs/keputusan.md`. Yang sedang dibangun: `docs/gelombang-2.md`.
+- Keputusan produk: `docs/keputusan.md`. Yang sedang dibangun: `docs/gelombang-3.md`.
 - Aturan tata letak Word dan ukuran kecocokan: `docs/riset/03-aturan-tata-letak-word.md`.
 - Tampilan: maket D di `docs/desain/maket-ios/`, alasannya di `docs/keputusan.md`.
 

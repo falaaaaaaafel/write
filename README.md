@@ -50,6 +50,7 @@ tar xf target/packages/write-app-0.2.0-linux-x86_64.tar.gz && ./write-app-0.2.0-
 ## More
 
 - Decisions so far: [docs/keputusan.md](docs/keputusan.md) (Indonesian)
+- Third milestone, right-to-left text, under way: [docs/gelombang-3.md](docs/gelombang-3.md) (Indonesian)
 - Second milestone, long documents, done: [docs/gelombang-2.md](docs/gelombang-2.md), and [how it did](docs/hasil-gelombang-2.md) (Indonesian)
 - First milestone, done: [docs/gelombang-1.md](docs/gelombang-1.md), and [how it did](docs/hasil-gelombang-1.md) (Indonesian)
 - Research: [docs/riset](docs/riset) (Indonesian)

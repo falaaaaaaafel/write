@@ -21,7 +21,7 @@ Tanggal riset: 23 Desember 2026. Dokumen ini punya dua bagian: **Bagian A** beri
 | **U** | Saya ukur sendiri di sini |
 | **?** | Tidak diketahui atau sumber saling bertentangan |
 
-Ada 257 aturan ber-ID di Bagian A. Yang statusnya "D" saja (76 aturan) paling perlu diuji ulang sebelum dianggap pasti.
+Ada 281 aturan ber-ID di Bagian A. Yang statusnya "D" saja (76 aturan) paling perlu diuji ulang sebelum dianggap pasti.
 
 Bila S dan M berbeda, **ikuti M**: tujuannya cocok dengan Word, bukan dengan standar.
 
@@ -178,6 +178,21 @@ Word tidak memakai UAX 14 apa adanya. Aturan di bawah adalah penyimpangan yang s
 | KE-04 | `smallCaps`, 12 pt | Huruf kecil digambar sebagai kapital 80%, dibulatkan ke setengah poin. | DX | D |
 
 **Tidak diketahui:** kamus dan pola pemenggalan Word per bahasa, termasuk Indonesia. Tidak ada sumber terbuka yang memuatnya.
+
+### Teks dari kanan ke kiri
+
+Tidak ada PDF buatan Word dari dokumen kanan-ke-kiri di korpus. Baris yang bersumber "Write" adalah pilihan Write, bukan perilaku Word yang teramati.
+
+| ID | Masukan | Hasil yang diharapkan | Sumber | Status |
+|---|---|---|---|---|
+| RL-01 | Font yang tidak punya semua huruf sebuah kata (Urdu, Jawi, Pegon, harakat) | Seluruh kata digambar dengan satu font yang punya semuanya, supaya hurufnya tetap bersambung. | Write | ? |
+| RL-02 | Font Word yang tidak ada di komputer, untuk aksara Arab dan Ibrani | Digambar dengan pengganti menurut nama fontnya: selebar aslinya bila ada, selain itu yang bentuknya paling dekat. Untuk tanda lain font-font itu dipakai paling akhir. Font yang diminta tetap memberi yang ia punya, juga spasi dan angka. | Write | ? |
+| RL-03 | Arial 7.06, Times New Roman 7.12, Calibri 6.27, Courier New 6.95 | Lebar huruf Arab dan Ibrani sama dengan aslinya. | Compatifont @770afe0ccbc4 | D |
+| RL-04 | Satu kata Arab yang sebagian hurufnya berbeda warna atau tebalnya | Bentuk huruf tetap bersambung melewati batas run. Tab, akhir baris, gambar, dan label daftar memutusnya. | Unicode 9.2 | S |
+| RL-05 | Teks dengan aksara bersambung (Arab, Suryani) | Fitur `kern` dan `curs` font selalu dipakai, juga tanpa `w:kern`, karena di sejumlah font keduanya menyambung hurufnya. Angka dan tanda di sampingnya mengikuti KE-01. | Write | ? |
+| RL-06 | Daftar font | Font kanan-ke-kiri yang disertakan ditawarkan dengan namanya sendiri. Font pengganti tidak. | Write | ? |
+
+**Tidak diketahui:** tinggi baris Traditional Arabic, Simplified Arabic, Arabic Typesetting, Sakkal Majalla, David, dan font kanan-ke-kiri lain milik Word. Untuk font itu dipakai tinggi baris font Latin penggantinya.
 
 ## A.5 Paginasi paragraf
 
@@ -744,6 +759,7 @@ Lebar glyph saya ukur dari font yang tertanam di PDF buatan Word, lalu saya band
 | Arial Narrow | Arimo Narrow CF | OFL-1.1 | 162/162 | Semetrik |
 | Comic Sans MS | Comic Relief CF | OFL-1.1 | 94/94 | Semetrik |
 | Arial Black | Arimo Black CF | OFL-1.1 | belum dicek | Menurut pembuatnya |
+| Arial, Times New Roman, Calibri, Courier New: huruf Arab dan Ibrani | Arimo, Tinos, Celeborn, Curunir CF | OFL-1.1 | belum dicek sendiri | Semetrik menurut pembuatnya |
 | Aptos | Akasia ([codeberg.org/bloudraad/akasia](https://codeberg.org/bloudraad/akasia)) | OFL-1.1 (klaim) | Situsnya diblokir | Belum diperiksa |
 
 Font "CF" berasal dari [Compatifont](https://github.com/compatifont/compatifont) @770afe0ccbc4 (kode MIT, font OFL-1.1). Proyek ini **sangat muda** (berkasnya bertanggal akhir November 2026), jadi kunci versinya dan ulangi pengukuran sebelum memakainya. Intos asli ada di [muglug/intos](https://github.com/muglug/intos).
@@ -756,7 +772,7 @@ Yang harus dicocokkan bukan hanya lebar glyph:
 
 Dampak font semetrik pada LibreOffice: jumlah halaman naik sedikit (80,3% → 82,2%; 7 dokumen membaik, 2 memburuk), baris identik naik lebih jelas (83,8% → 88,9%).
 
-Yang disertakan Write: Carlito, Caladea CF, Liberation, Intos, dan sejak 0.2.0 juga Gelasio, Sindar, Varda, Tulkas, Arimo Narrow, Arimo Black, dan Comic Relief CF. Saran lain: tampilkan peringatan bila dokumen memakai font tanpa pengganti semetrik; **jangan pernah mengganti nama font di dalam berkas**.
+Yang disertakan Write: Carlito, Caladea CF, Liberation, Intos, dan sejak 0.2.0 juga Gelasio, Sindar, Varda, Tulkas, Arimo Narrow, Arimo Black, dan Comic Relief CF. Sejak 0.3.0 juga huruf kanan-ke-kiri dari Arimo, Tinos, Celeborn, dan Curunir CF; banyak hurufnya lebih lebar daripada tempatnya sehingga saling menimpa, jadi `tools/rtl_fonts.py` menyempitkan gambarnya tanpa mengubah tempatnya. Saran lain: tampilkan peringatan bila dokumen memakai font tanpa pengganti semetrik; **jangan pernah mengganti nama font di dalam berkas**.
 
 ## B.7 Yang tidak bisa diketahui tanpa Word asli
 

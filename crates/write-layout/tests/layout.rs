@@ -1817,8 +1817,13 @@ fn fonts_to_choose_from() {
     for known in ["Arial", "Calibri", "Cambria", "Courier New", "Times New Roman"] {
         assert!(names.iter().any(|n| n == known), "{known}: {names:?}");
     }
+    // RL-06
+    for known in ["Amiri", "Amiri Quran", "DigitalKhatt New Madina", "Scheherazade New", "Noto Nastaliq Urdu"] {
+        assert!(names.iter().any(|n| n == known), "{known}: {names:?}");
+        assert_eq!(fonts.drawn_with(known), Some(known));
+    }
     // Stand-ins do their work unseen, and signs are not for writing.
-    for hidden in ["Carlito", "Liberation Sans", "Symbol", "Wingdings", "Noto Symbols CF"] {
+    for hidden in ["Carlito", "Liberation Sans", "Symbol", "Wingdings", "Noto Symbols CF", "Arimo Rtl CF"] {
         assert!(!names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
     }
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()));

@@ -7,6 +7,7 @@ use crate::{
     fonts::{FaceId, Fonts, heights, symbol},
     leader::Leader,
     object::{Drawing, Place, read_drawing},
+    rtl::RtlScript,
     running::{Told, told},
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
@@ -692,12 +693,15 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     let mut looks = Looks { fonts, formats: &d.formats, made: HashMap::new(), other: HashMap::new(), list: vec![] };
     let mut chosen: Vec<(u16, char, Script)> = Vec::with_capacity(d.shown.len());
     let mut script = Script::Common;
-    for s in &d.shown {
+    let mut words = Words::new(&d);
+    for (i, s) in d.shown.iter().enumerate() {
         let f = &d.formats[usize::from(s.format)];
         let slot = slot(s.c, f.rtl);
         let mut look = looks.of(s.format, slot, s.small)?;
         let mut c = s.c;
-        if matches!(s.kind, Kind::Text | Kind::Space) {
+        if let Some(face) = words.face(i, looks.fonts) {
+            look = looks.with(look, face);
+        } else if matches!(s.kind, Kind::Text | Kind::Space) {
             let face = looks.list[usize::from(look)].face;
             let named = if slot == Slot::Ascii { &f.ascii } else { &f.hansi };
             if let Some(u) = symbol(named, c) {
@@ -814,7 +818,8 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
             end += 1;
         }
         let l = &looks.list[usize::from(look)];
-        let run = Piece { shown: &d.shown[i..end], chosen: &chosen[i..end], breaks: &breaks[i..end], level: levels[i] };
+        let run =
+            Piece { shown: &d.shown, chosen: &chosen, breaks: &breaks, at: i..end, label: label_len, level: levels[i] };
         shape_run(&run, l, looks.fonts, look, script, &mut buffer, &mut out);
         i = end;
     }
@@ -844,6 +849,69 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     out.leaders = leaders(&out, format, &mut looks);
     out.looks = looks.list;
     Some(out)
+}
+
+/// Finds the font for each word of a right-to-left script.
+struct Words<'a> {
+    d: &'a Display,
+    script: Option<RtlScript>,
+    /// The end of the word looked at last, and the face it got.
+    end: usize,
+    face: Option<FaceId>,
+    /// The faces to try, for this format and script.
+    tried: Option<(u16, RtlScript, Arc<[FaceId]>)>,
+}
+
+impl<'a> Words<'a> {
+    fn new(d: &'a Display) -> Self {
+        // What stands in front of the first word goes with it.
+        let script = d.shown.iter().find_map(|s| RtlScript::of(s.c));
+        Words { d, script, end: 0, face: None, tried: None }
+    }
+
+    /// The face for the character at `i`, if it stands in text that runs from right to left. To be asked for one after
+    /// the other.
+    fn face(&mut self, i: usize, fonts: &mut Fonts) -> Option<FaceId> {
+        let shown = &self.d.shown;
+        if i < self.end {
+            return self.face;
+        }
+        let first = shown[i];
+        let f = &self.d.formats[usize::from(first.format)];
+        let own = RtlScript::of(first.c);
+        if !matches!(first.kind, Kind::Text | Kind::Space) || (own.is_none() && !f.rtl) {
+            return None;
+        }
+        self.script = own.or(self.script);
+        let script = self.script?;
+        // A word goes on in another colour.
+        let alike = |s: &Shown| {
+            let g = &self.d.formats[usize::from(s.format)];
+            s.format == first.format
+                || (g.complex == f.complex
+                    && (g.bold_cs, g.italic_cs) == (f.bold_cs, f.italic_cs)
+                    && g.size_cs == f.size_cs)
+        };
+        let more = |s: &&Shown| s.kind == Kind::Text && s.small == first.small && goes_on(s.c, own) && alike(s);
+        self.end = i + 1 + if own.is_some() { shown[i + 1..].iter().take_while(more).count() } else { 0 };
+        let tried = self.tried.take().filter(|t| (t.0, t.1) == (first.format, script));
+        let (.., faces) =
+            self.tried.insert(tried.unwrap_or_else(|| {
+                (first.format, script, fonts.for_words(&f.complex, script, f.bold_cs, f.italic_cs))
+            }));
+        // Letters of two fonts do not join, so one of them has to have all of the word (RL-01).
+        let word = || shown[i..self.end].iter().map(|s| s.c).filter(|c| !is_ignorable(*c));
+        self.face = faces.iter().copied().find(|id| word().all(|c| fonts.face(*id).has(c)));
+        self.face
+    }
+}
+
+/// Whether a character belongs to a word of this script: its letters, their marks, and what joins them or keeps them
+/// apart.
+fn goes_on(c: char, script: Option<RtlScript>) -> bool {
+    // The signs for vowels and the line that makes a word longer are used with more than one of them.
+    let shared = matches!(c, '\u{640}' | '\u{64B}'..='\u{655}' | '\u{670}');
+    shared || RtlScript::of(c) == script || matches!(c, '\u{300}'..='\u{36F}' | '\u{200C}' | '\u{200D}')
 }
 
 /// The signs that may stand in front of the stops of a paragraph, in the look of each of its tabs.
@@ -898,23 +966,53 @@ fn stands(p: &Para, d: &Display, label: usize) -> Vec<(u32, String)> {
     out
 }
 
+/// Whether the letters of a script take other shapes next to each other.
+fn joins(s: Script) -> bool {
+    matches!(s, Script::Arabic | Script::Syriac)
+}
+
 fn is_ignorable(c: char) -> bool {
     matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF) || c.is_control()
 }
 
+/// A stretch of a paragraph with one look, script and direction.
 struct Piece<'a> {
     shown: &'a [Shown],
     chosen: &'a [(u16, char, Script)],
     breaks: &'a [bool],
+    at: Range<usize>,
+    /// Where the text begins, after its label.
+    label: usize,
     level: u8,
+}
+
+impl Piece<'_> {
+    /// The letters next to the stretch, which can matter for how it joins (RL-04). Those of the label are not part of
+    /// the text, and across a tab, the end of a line or a picture nothing joins.
+    fn context(&self, buffer: &mut Buffer) {
+        let text = |i: &usize| matches!(self.shown[*i].kind, Kind::Text | Kind::Space);
+        let first = if self.at.start < self.label { 0 } else { self.label };
+        let last = if self.at.start < self.label { self.label } else { self.shown.len() };
+        // Both begin with the nearest, and the library looks at no more than five.
+        let near = |all: &mut dyn Iterator<Item = usize>| -> Vec<u32> {
+            all.take_while(text).take(5).map(|i| self.chosen[i].1 as u32).collect()
+        };
+        buffer.set_pre_context_codepoints(&near(&mut (first..self.at.start).rev()));
+        buffer.set_post_context_codepoints(&near(&mut (self.at.end..last)));
+    }
 }
 
 fn shape_run(run: &Piece, l: &Look, fonts: &Fonts, look: u16, script: Script, buffer: &mut Buffer, out: &mut Shaped) {
     let face = fonts.face(l.face);
     let rtl = run.level % 2 == 1;
     buffer.clear();
-    for (i, (_, c, _)) in run.chosen.iter().enumerate() {
-        buffer.push(*c as u32, i as u32);
+    for i in run.at.clone() {
+        buffer.push(run.chosen[i].1 as u32, i as u32);
+    }
+    // Digits and signs between the letters go by the same script, but do not join.
+    let joined = joins(script) && run.at.clone().any(|i| joins(run.chosen[i].1.script()));
+    if joined {
+        run.context(buffer);
     }
     buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
     buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::from_be_bytes(script.as_iso15924_tag().to_be_bytes())));
@@ -923,7 +1021,8 @@ fn shape_run(run: &Piece, l: &Look, fonts: &Fonts, look: u16, script: Script, bu
     let off = |t: &[u8; 4]| Feature::new(Tag::new(t), 0, ..);
     // Word leaves kerning and ligatures off unless the document asks for them (KE-01, KE-03).
     let mut features = Vec::with_capacity(4);
-    if !f.kerning {
+    // RL-05: letters that join are always moved by it.
+    if !f.kerning && !joined {
         features.push(off(b"kern"));
     }
     if (!f.ligatures || f.spacing != 0.0) && !is_complex(script) {
@@ -951,7 +1050,7 @@ fn shape_run(run: &Piece, l: &Look, fonts: &Fonts, look: u16, script: Script, bu
     }
     for (n, g) in groups.iter().enumerate() {
         let from = infos[g.start].cluster as usize;
-        let to = groups.get(n + 1).map_or(run.shown.len(), |g| infos[g.start].cluster as usize).max(from + 1);
+        let to = groups.get(n + 1).map_or(run.at.end, |g| infos[g.start].cluster as usize).max(from + 1);
         let first = out.glyphs.len() as u32;
         let mut x = 0.0;
         for i in g.clone() {

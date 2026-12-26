@@ -10,7 +10,7 @@ yang mematahkannya, dan catat alasannya di sini.
 | Fitur milik layanan Microsoft | Dibuat padanannya, bukan tiruannya |
 | Lisensi | GPL-3.0-or-later |
 | Repo | Publik sejak 24 Desember 2026, setelah gelombang pertama lolos uji |
-| Rilis | Paket 0.1.0 diterbitkan setelah pemilik proyek mencobanya di komputernya sendiri |
+| Rilis | Rilis pertama di GitHub adalah 0.3.0, setelah dukungan kanan-ke-kiri selesai dan dicoba di komputer pemilik proyek. Semula 0.1.0, lalu 0.2.0; keduanya sudah terpasang dan dicoba, tetapi pemakaian pemilik proyek memerlukan teks Arab |
 | Platform | Diuji penuh di Linux dulu. Kode lintas platform sejak awal, Windows dan macOS menyusul lewat CI |
 | Pengguna pertama | Penulis dokumen panjang: style, penomoran bab, daftar isi, caption, sitasi, footnote, section |
 | Format asli | `.docx`. Bagian yang tidak dikenali disimpan kembali apa adanya |
@@ -27,6 +27,7 @@ yang mematahkannya, dan catat alasannya di sini.
 | Mesin tata letak | Ditulis sendiri. F-Office dan WordCraft tidak dipakai dan tidak dijalankan |
 | Gelombang 1 | Editor inti. Rinciannya di [gelombang-1.md](gelombang-1.md) |
 | Gelombang 2 | Dokumen panjang. Rinciannya di [gelombang-2.md](gelombang-2.md) |
+| Gelombang 3 | Kanan-ke-kiri. Rinciannya di [gelombang-3.md](gelombang-3.md) |
 | Cara kerja | Tangkapan layar aplikasi sungguhan dikirim di setiap tahap yang terlihat. Berhenti hanya jika butuh keputusan |
 
 ## Tampilan
@@ -52,6 +53,21 @@ Navigasi dengan tombol Alt dan isi halaman untuk pembaca layar masuk gelombang 1
 - Huruf untuk Alt sama dengan huruf di Word selama perintahnya ada di Word.
 - Pembaca layar mendapat teks sejauh enam halaman di depan dan di belakang kursor, ditambah halaman yang terlihat. Memberikan seluruh dokumen panjang pada setiap ketikan terlalu mahal. Bila halaman-halaman itu penuh sel tabel, lebih dari 600 paragraf, jumlah halamannya dikurangi dengan alasan yang sama.
 - Gambar dibacakan sebagai satu langkah kursor yang berisi teks alternatifnya.
+
+## Kanan-ke-kiri
+
+Diputuskan pada 26 Desember 2026.
+
+| Hal | Keputusan |
+|---|---|
+| Bahasa | Semua yang ditulis dari kanan: aksara Arab (Arab, Persia, Urdu, Jawi, Pegon), Ibrani, Thaana, Suryani |
+| Urutan | Kutipan di dokumen biasa dulu, lalu dokumen yang seluruhnya dari kanan. Keduanya dikerjakan |
+| Font | Paket lengkap sekitar 5 MB, termasuk khat mushaf |
+| Arah saat mengetik | Otomatis di paragraf kosong, menurut huruf pertama. Paragraf berisi tidak berubah sendiri |
+| Ayat Al-Qur'an | Dipilih menurut surah dan ayat atau dicari menurut kata, dalam rasm Utsmani dengan beberapa pilihan khat, lengkap dengan rujukannya. Tanpa internet dan tanpa terjemahan |
+| Transliterasi | Panel huruf menurut pedoman Arab-Latin Indonesia |
+| Ejaan | Arab, Persia, dan Ibrani di tahap akhir, diukur dulu |
+| Ukuran lolos | Aturan tertulis (`.docx` dan Unicode) dan perbandingan dengan LibreOffice. Tidak ada pembanding buatan Word, dan itu disebut di hasilnya |
 
 ## Ditetapkan tanpa ditanyakan
 
