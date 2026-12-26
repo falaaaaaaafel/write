@@ -33,10 +33,10 @@ fn every_blank_has_its_sign() {
     let b = s.layout().shown(s.snapshot().body().paras()[0].id).unwrap();
     let all = b.signs(0);
     assert!(all.windows(2).all(|w| w[0].to <= w[1].from + 0.01), "{all:?}");
-    assert_eq!((all[0].from, all[0].to), (b.caret_x(0, 1), b.caret_x(0, 2)));
-    assert_eq!((all[2].from, all[2].to), (b.caret_x(0, 5), b.caret_x(0, 6)));
+    assert_eq!((all[0].from, all[0].to), (b.caret_x(0, 1, false), b.caret_x(0, 2, false)));
+    assert_eq!((all[2].from, all[2].to), (b.caret_x(0, 5, false), b.caret_x(0, 6, false)));
     assert!((all[2].to - 36.0).abs() < 0.1, "the first tab stop is at half an inch: {all:?}");
-    assert_eq!(all[3].from, b.caret_x(0, 7));
+    assert_eq!(all[3].from, b.caret_x(0, 7, false));
     assert_eq!(all[0].size, 10.0);
 }
 
@@ -126,5 +126,5 @@ fn places_marked_for_the_index_have_a_sign() {
     // Another document that lists take in shows in no other way.
     assert_eq!(signs(&s, 1), [[Sign::Mark, Sign::Paragraph]]);
     let b = s.layout().shown(s.snapshot().body().paras()[0].id).unwrap().clone();
-    assert_eq!(b.signs(0)[0].from, b.caret_x(0, 3));
+    assert_eq!(b.signs(0)[0].from, b.caret_x(0, 3, false));
 }

@@ -61,6 +61,8 @@ pub enum CharChange {
     Highlight(Option<&'static str>),
     /// The language that they are in, as files name it.
     Language(Arc<str>),
+    /// They run from right to left.
+    FromRight(bool),
     /// Nobody looks for mistakes in them.
     Unchecked(bool),
     /// A character style by id, in place of formatting that was set by hand.
@@ -86,6 +88,8 @@ pub enum ParaChange {
     KeepLines(bool),
     PageBreakBefore(bool),
     WidowControl(bool),
+    /// Lines begin at the right, and so do indents, tab stops and lists.
+    FromRight(bool),
     Tabs(Vec<Tab>),
     /// The tab stop at a distance moved, taken away or new, while all others stay. Nothing happens
     /// without one there.
@@ -204,7 +208,13 @@ fn aim_at(p: &Props, key: &str, drop: &[&str], sets: &[&[(&str, String)]], there
 impl Formats {
     /// The properties of a run after a change. It stands in a paragraph with this style.
     pub fn change_run(&self, style: &str, cell: Option<&CellText>, run: &Props, change: &CharChange) -> Props {
-        let look = |p: &Props| self.run(style, cell, p);
+        // How it looks, and how it would if it ran from left to right or from right to left. Files have a font, a size
+        // and a weight for both, and what is typed next may run the other way.
+        let ways = |p: &Props| {
+            ["<w:rtl w:val=\"0\"/>", "<w:rtl/>"]
+                .map(|way| self.run(style, cell, &p.with("cs", Some("<w:cs w:val=\"0\"/>")).with("rtl", Some(way))))
+        };
+        let look = |p: &Props| (self.run(style, cell, p), ways(p));
         let aim = |p: &Props, key: &str, xml: &str| {
             let without = p.with(key, None);
             let with = p.with(key, Some(xml));
@@ -220,11 +230,17 @@ impl Formats {
         let flag = |p: &Props, key: &str, on: bool| aim(p, key, &format!("<w:{key}{}/>", off(on)));
         let number = |key: &str, n: f32| aim(run, key, &format!("<w:{key} w:val=\"{n:.0}\"/>"));
         // The line below the letters, wherever it comes from.
-        let line = || self.letters(style, cell, run).remove("u").filter(|_| look(run).underline.is_some());
+        let line =
+            || self.letters(style, cell, run).remove("u").filter(|_| self.run(style, cell, run).underline.is_some());
         const INK: [&str; 4] = ["w:color", "w:themeColor", "w:themeTint", "w:themeShade"];
-        let sized = |size: f32| {
-            let half = (size.clamp(SIZE_RANGE.0, SIZE_RANGE.1) * 2.0).round();
-            both("sz", "szCs", &format!(" w:val=\"{half}\""))
+        let sized = |size: &dyn Fn(f32) -> f32| {
+            let half = |f: CharFormat| (size(f.size).clamp(SIZE_RANGE.0, SIZE_RANGE.1) * 2.0).round();
+            match ways(run).map(half) {
+                [a, b] if a == b => both("sz", "szCs", &format!(" w:val=\"{a}\"")),
+                [a, b] => {
+                    aim(&aim(run, "sz", &format!("<w:sz w:val=\"{a}\"/>")), "szCs", &format!("<w:szCs w:val=\"{b}\"/>"))
+                }
+            }
         };
         match change {
             CharChange::Bold(on) => both("b", "bCs", off(*on)),
@@ -249,9 +265,20 @@ impl Formats {
                 flag(&small, "caps", *form == Capitals::All)
             }
             CharChange::Hidden(on) => flag(run, "vanish", *on),
-            CharChange::Language(tag) => aim_at(run, "lang", &["w:val"], &[&[("w:val", tag.to_string())]], |p| {
-                self.proofing(style, cell, p).language.as_ref() == Some(tag)
-            }),
+            CharChange::Language(tag) => {
+                let key = lang_key(&self.letters(style, cell, run));
+                aim_at(run, "lang", &[key], &[&[(key, tag.to_string())]], |p| {
+                    self.proofing(style, cell, p).language.as_ref() == Some(tag)
+                })
+            }
+            // What was set by hand holds this way too.
+            CharChange::FromRight(true) => [("b", "bCs"), ("i", "iCs"), ("sz", "szCs")]
+                .into_iter()
+                .filter_map(|(key, twin)| Some((twin, run.get(key).filter(|_| !run.has(twin))?, key)))
+                .fold(flag(run, "rtl", true), |p, (twin, xml, key)| {
+                    p.with(twin, Some(&xml.replacen(&format!("<w:{key}"), &format!("<w:{twin}"), 1)))
+                }),
+            CharChange::FromRight(false) => flag(&run.with("cs", None), "rtl", false),
             CharChange::Unchecked(on) => {
                 let without = run.with("noProof", None);
                 let there = self.proofing(style, cell, &without).skip == *on;
@@ -275,20 +302,24 @@ impl Formats {
                 aim(run, "vertAlign", &format!("<w:vertAlign w:val=\"{name}\"/>"))
             }
             CharChange::Font(name) => {
-                let old = ["w:ascii", "w:hAnsi", "w:cs", "w:asciiTheme", "w:hAnsiTheme", "w:cstheme", "w:hint"];
-                let set = ["w:ascii", "w:hAnsi", "w:cs"].map(|a| (a, name.to_string()));
-                aim_at(run, "rFonts", &old, &[&set], |p| {
-                    let l = look(p);
+                let old = ["w:ascii", "w:hAnsi", "w:asciiTheme", "w:hAnsiTheme", "w:hint"];
+                let set = ["w:ascii", "w:hAnsi"].map(|a| (a, name.to_string()));
+                let out = aim_at(run, "rFonts", &old, &[&set], |p| {
+                    let [l, _] = ways(p);
                     l.ascii == *name && l.hansi == *name
-                })
+                });
+                // It goes along with the others, or stands alone where only that for right-to-left text differs.
+                let along = out.el("rFonts").is_some_and(|e| e.attr("w:ascii").is_some());
+                let set = [("w:cs", name.to_string())];
+                aim_at(&out, "rFonts", &["w:cs", "w:cstheme"], &[&set], |p| !along && ways(p)[1].complex == *name)
             }
             CharChange::EastFont(name) => {
                 let set = [("w:eastAsia", name.to_string())];
-                aim_at(run, "rFonts", &["w:eastAsia", "w:eastAsiaTheme"], &[&set], |p| look(p).east == *name)
+                aim_at(run, "rFonts", &["w:eastAsia", "w:eastAsiaTheme"], &[&set], |p| ways(p)[0].east == *name)
             }
-            CharChange::Size(size) => sized(*size),
-            CharChange::Grow(up) => sized(next_size(look(run).size, *up)),
-            CharChange::Nudge(up) => sized(look(run).size + if *up { 1.0 } else { -1.0 }),
+            CharChange::Size(size) => sized(&|_| *size),
+            CharChange::Grow(up) => sized(&|size| next_size(size, *up)),
+            CharChange::Nudge(up) => sized(&|size| size + if *up { 1.0 } else { -1.0 }),
             CharChange::Color(paint) => {
                 let auto = || El::new("w:color").with("w:val", "auto");
                 aim(run, "color", &paint.as_ref().map_or_else(auto, |p| p.element("w:color", "w:val")).to_string())
@@ -404,6 +435,7 @@ impl Formats {
             ParaChange::KeepLines(on) => flag("keepLines", *on),
             ParaChange::PageBreakBefore(on) => flag("pageBreakBefore", *on),
             ParaChange::WidowControl(on) => flag("widowControl", *on),
+            ParaChange::FromRight(on) => flag("bidi", *on),
             ParaChange::Tabs(tabs) => self.set_tabs(style, cell, p, tabs),
             ParaChange::Stop(from, to) => {
                 let mut tabs = look(p).tabs;

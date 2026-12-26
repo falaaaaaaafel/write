@@ -10,6 +10,8 @@ use std::{collections::HashMap, sync::Arc};
 pub struct Theme {
     /// By name as used in run properties, such as `minorHAnsi`.
     fonts: HashMap<&'static str, Arc<str>>,
+    /// The same for one kind of letters, such as `Arab`.
+    scripts: Vec<(&'static str, String, Arc<str>)>,
     colors: HashMap<String, Rgb>,
     /// Ways to fill shapes, ways to fill what is behind them, and lines. Shapes name them by number.
     fills: Vec<El>,
@@ -30,6 +32,11 @@ impl Theme {
             for (name, kind) in names.into_iter().zip(["a:latin", "a:latin", "a:ea", "a:cs"]) {
                 if let Some(f) = g.get(kind).and_then(|e| e.attr("typeface")).filter(|f| !f.is_empty()) {
                     t.fonts.insert(name, f.into());
+                }
+            }
+            for e in g.els().filter(|e| e.name == "a:font") {
+                if let (Some(script), Some(f)) = (e.attr("script"), e.attr("typeface").filter(|f| !f.is_empty())) {
+                    t.scripts.push((names[3], script.into(), f.into()));
                 }
             }
         }
@@ -63,8 +70,10 @@ impl Theme {
         own.or_else(|| OFFICE.iter().find(|(n, _)| *n == slot(name)).map(|(_, rgb)| *rgb))
     }
 
-    pub fn font(&self, name: &str) -> Option<Arc<str>> {
-        self.fonts.get(name).cloned()
+    /// The font with a name such as `minorHAnsi`. The one for complex text depends on its language (RL-11).
+    pub fn font(&self, name: &str, script: &str) -> Option<Arc<str>> {
+        let own = self.scripts.iter().find(|(n, s, _)| *n == name && s == script).map(|(.., f)| f);
+        own.or_else(|| self.fonts.get(name)).cloned()
     }
 
     /// A theme colour made lighter by `tint` or darker by `shade`, both hexadecimal out of FF.

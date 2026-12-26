@@ -281,6 +281,28 @@ fn the_gallery_of_styles(cx: &mut TestAppContext) {
     assert_eq!(app.xml(), para("", "Ebb") + &para("", "Flow"));
 }
 
+#[gpui::test]
+fn buttons_for_the_direction_of_text(cx: &mut TestAppContext) {
+    let (ltr, rtl) = ("Left-to-Right Text Direction", "Right-to-Left Text Direction");
+    let mut app = written(&["Ebb", "Flow"], cx);
+    let both = |props: &str| para(props, "Ebb") + &para(props, "Flow");
+    app.tap(rtl);
+    assert_eq!(app.xml(), both("<bidi/><rPr><rtl/></rPr>"));
+    // The buttons for the sides say what is to be seen, and the file says where lines begin.
+    app.tap("Align Left");
+    assert!(app.xml().contains("<bidi/><jc val=\"right\"/>"), "{}", app.xml());
+    app.tap("Align Left");
+    assert!(!app.xml().contains("<jc"), "pressed again, it goes back to where lines begin: {}", app.xml());
+    app.tap(ltr);
+    assert_eq!(app.xml(), both(""));
+    app.tap(ltr);
+    assert_eq!(app.xml(), both(""));
+    app.keys("ctrl-shift-r");
+    assert!(app.xml().contains("<bidi/>"));
+    app.keys("ctrl-shift-r");
+    assert_eq!(app.xml(), both(""));
+}
+
 /// The islands of the tab fill the window, and none of them is cut off by its edge.
 #[gpui::test]
 fn the_ribbon_fits_in_the_window(cx: &mut TestAppContext) {

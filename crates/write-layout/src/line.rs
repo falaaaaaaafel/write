@@ -724,13 +724,13 @@ impl ParaBox {
             });
         }
         for at in self.marks().into_iter().filter(|at| self.line_of(*at, false) == line) {
-            let x = self.caret_x(line, at);
+            let x = self.caret_x(line, at, false);
             if !out.iter().any(|s| s.sign == Sign::Mark && s.from == x) {
                 out.push(SignAt { sign: Sign::Mark, from: x, to: x, size: s.mark.size });
             }
         }
         if line + 1 == self.lines.len() {
-            let at = self.caret_x(line, s.len);
+            let at = self.edges(line).1;
             out.push(SignAt { sign: Sign::Paragraph, from: at, to: at, size: s.mark.size });
         }
         out
@@ -743,11 +743,13 @@ impl ParaBox {
         (if shown { c.width } else { 0.0 }) + if c.stretch { item.gap } else { 0.0 }
     }
 
-    /// Where the caret stands on `line` before character `at`.
-    pub fn caret_x(&self, line: usize, at: u32) -> f32 {
+    /// Where the caret stands on `line` before character `at`, or with `end` after the one that comes before that.
+    /// Those are two places where text begins to run the other way (RL-12). The paragraph itself counts as text
+    /// around all of it.
+    pub fn caret_x(&self, line: usize, at: u32, end: bool) -> f32 {
         let l = &self.lines[line];
         let (mut best, mut found): (Option<(u32, f32)>, Option<f32>) = (None, None);
-        let mut end: Option<(u32, f32)> = None;
+        let mut after = (at == 0).then(|| self.edges(line).0);
         for item in l.pieces.iter().flat_map(|p| &p.items) {
             self.each(item, |c, a, z| {
                 if c.len == 0 {
@@ -758,20 +760,17 @@ impl ParaBox {
                 if (from..to).contains(&at) {
                     found = Some(lead + (trail - lead) * (at - from) as f32 / (to - from) as f32);
                 }
+                if to == at && !matches!(c.kind, Kind::Break(_)) {
+                    after = Some(trail);
+                }
                 // Text that is not shown has no place; the caret goes to what follows.
                 if from >= at && best.is_none_or(|(b, _)| from < b) {
                     best = Some((from, lead));
                 }
-                if to <= at && end.is_none_or(|(e, _)| to >= e) {
-                    end = Some((to, trail));
-                }
             });
         }
-        found.or(best.map(|b| b.1)).or(end.map(|e| e.1)).unwrap_or_else(|| match (self.label(line), self.format.bidi) {
-            (Some((left, _)), true) => left,
-            (Some((_, right)), false) => right,
-            (None, bidi) => l.pieces.first().map_or(0.0, |p| if bidi { p.x + p.width } else { p.x }),
-        })
+        let before = found.or(best.map(|b| b.1));
+        after.filter(|_| end).or(before).unwrap_or_else(|| self.edges(line).1)
     }
 
     /// From where to where the list label is with what follows it, when the line has one.
@@ -781,27 +780,86 @@ impl ParaBox {
         own.map(|i| (i.x, i.x + i.width)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
-    /// The character boundary on `line` nearest to `x`, and whether it is the end of the line.
+    /// Where the text of a line begins and where it ends, the way that the paragraph runs. What runs the other way begins
+    /// and ends elsewhere.
+    pub fn edges(&self, line: usize) -> (f32, f32) {
+        let pieces = &self.lines[line].pieces;
+        let items = pieces.iter().flat_map(|p| &p.items).filter(|i| i.clusters.start >= self.shaped.label);
+        let all = items.map(|i| (i.x, i.x + i.width)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let (left, right) = all.unwrap_or_else(|| match (self.label(line), pieces.first()) {
+            (Some((left, right)), _) => {
+                if self.format.bidi {
+                    (left, left)
+                } else {
+                    (right, right)
+                }
+            }
+            (None, Some(p)) => {
+                if self.format.bidi {
+                    (p.x + p.width, p.x + p.width)
+                } else {
+                    (p.x, p.x)
+                }
+            }
+            (None, None) => (0.0, 0.0),
+        });
+        if self.format.bidi { (right, left) } else { (left, right) }
+    }
+
+    /// The character boundary on `line` nearest to `x`, and whether the caret belongs to what comes before it: at the
+    /// end of a full line, and where text begins to run the other way.
     pub fn hit(&self, line: usize, x: f32) -> (u32, bool) {
+        /// A boundary beside the point.
+        struct Edge {
+            far: f32,
+            /// The point is on the character.
+            on: bool,
+            at: u32,
+            /// The place is the end of the character before it.
+            end: bool,
+            x: f32,
+        }
         let l = &self.lines[line];
-        let mut best: Option<(f32, u32)> = None;
+        let mut best: Option<Edge> = None;
+        // The first and the last character that show.
+        let mut shown: Option<(u32, u32)> = None;
         for item in l.pieces.iter().flat_map(|p| &p.items) {
             self.each(item, |c, a, z| {
                 if c.len == 0 || matches!(c.kind, Kind::Break(_)) {
                     return;
                 }
+                let (from, to) = shown.unwrap_or((c.at, c.at));
+                shown = Some((from.min(c.at), to.max(c.at + u32::from(c.len))));
                 let (lead, trail) = if item.rtl { (z, a) } else { (a, z) };
                 for k in 0..=u32::from(c.len) {
                     let p = lead + (trail - lead) * k as f32 / f32::from(c.len);
-                    let d = (p - x).abs();
-                    if best.is_none_or(|(b, _)| d < b) {
-                        best = Some((d, c.at + k));
+                    let new = Edge {
+                        far: (p - x).abs(),
+                        on: (a..z).contains(&x),
+                        at: c.at + k,
+                        end: k == u32::from(c.len),
+                        x: p,
+                    };
+                    // Two characters far apart in the text can meet on the line. Then the one below the point counts.
+                    let nearer = |b: &Edge| new.far < b.far - 0.01 || (new.far < b.far + 0.01 && new.on && !b.on);
+                    if best.as_ref().is_none_or(nearer) {
+                        best = Some(new);
                     }
                 }
             });
         }
-        let at = best.map_or(l.chars.start, |(_, at)| at).clamp(l.chars.start, l.chars.end);
-        (at, at == l.chars.end && line + 1 < self.lines.len())
+        let last = line + 1 == self.lines.len();
+        let (Some(best), Some((from, to))) = (best, shown) else { return (l.chars.start, false) };
+        // Beside the text is before or after all of it, also when its first or last word runs the other way.
+        let (start, stop) = self.edges(line);
+        let back = |a: f32, b: f32| if self.format.bidi { a >= b } else { a <= b };
+        let (at, end) = match x {
+            _ if back(x, start) => (from, from == 0 && (self.caret_x(line, 0, false) - start).abs() > 0.05),
+            _ if back(stop, x) => (to, false),
+            _ => (best.at, best.end && (self.caret_x(line, best.at, false) - best.x).abs() > 0.05),
+        };
+        let at = at.clamp(l.chars.start, l.chars.end);
+        (at, end || (at == l.chars.end && !last))
     }
 
     /// The stretches of `line` that show the characters of `range`, from left to right.

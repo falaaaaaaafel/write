@@ -376,8 +376,8 @@ impl Canvas for Screen<'_, '_> {
             let mut spans = para.spans(n, r);
             // The paragraph mark shows as selected too, so that empty lines do.
             if r.end > shaped.len && n + 1 == para.lines.len() {
-                let end = spans.last().map_or_else(|| para.caret_x(n, shaped.len), |s| s.1);
-                spans.push((end, end + shaped.mark.size * 0.35));
+                let (end, wide) = (para.edges(n).1, shaped.mark.size * 0.35);
+                spans.push(if para.format.bidi { (end - wide, end) } else { (end, end + wide) });
             }
             for (a, z) in spans {
                 self.w.paint_quad(fill(v.rect(Rect::new(x + a, y, z - a, l.height)), tint(ground)));

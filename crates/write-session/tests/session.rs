@@ -1897,15 +1897,17 @@ proptest! {
         all_of(ops)?;
     }
 
-    /// From one end to the other and back, the caret stops at the same places.
+    /// From one end to the other and back, the caret stops at the same places. The keys follow the lines, so the one
+    /// that goes on in the text points left where that runs from right to left.
     #[test]
     fn there_and_back(words in "[a-z\u{5d0}\u{5d1} ,.é👩\n]{0,40}") {
         let mut s = open("<w:p/>");
         s.paste_text(&words).unwrap();
+        let key = |s: &Session, on: bool| if s.look().para(|f| f.bidi) == Some(on) { Left } else { Right };
         s.go(Start, false);
         let mut there = vec![s.selection().head];
         for _ in 0..200 {
-            s.go(Right, false);
+            s.go(key(&s, true), false);
             if there.last() == Some(&s.selection().head) { break; }
             there.push(s.selection().head);
         }
@@ -1913,7 +1915,7 @@ proptest! {
         prop_assert_eq!(there.last(), Some(&s.selection().head));
         let mut back = vec![s.selection().head];
         while back.len() < there.len() {
-            s.go(Left, false);
+            s.go(key(&s, false), false);
             back.push(s.selection().head);
         }
         back.reverse();

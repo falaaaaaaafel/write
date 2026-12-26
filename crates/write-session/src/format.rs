@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 use write_doc::{
-    CharChange, Editor, Like, ParaChange, Selection, StyleDraft,
+    CharChange, Editor, Like, ParaChange, Selection, Setting, StyleDraft,
     format::*,
     lists::{ListKind, list_props},
     model::*,
@@ -195,18 +195,25 @@ impl Session {
     pub fn format_paras(&mut self, changes: &[ParaChange]) -> Result<(), Error> {
         let formats = self.layout().formats.clone();
         let parts = self.parts();
+        // Text goes along with the paragraph that it is in.
+        let way = changes.iter().find_map(|c| if let ParaChange::FromRight(on) = c { Some(*on) } else { None });
         self.dress(|e| {
             for p in &parts {
-                let step = |now: Props, c: &ParaChange| {
-                    formats.change_para(&formats.style_of(&now), p.cell.as_deref(), &now, c)
-                };
-                let new = changes.iter().fold(p.para.props.clone(), step);
-                if new != p.para.props {
+                let by = Setting { formats: &formats, cell: p.cell.as_deref() };
+                way.map_or(Ok(()), |on| e.turn(p.para.id, on, by))?;
+                let was = e.para(p.para.id)?.props.clone();
+                let step = |now: Props, c: &ParaChange| formats.change_para(&formats.style_of(&now), by.cell, &now, c);
+                let new = changes.iter().fold(was.clone(), step);
+                if new != was {
                     e.set_props(p.para.id, &new)?;
                 }
             }
             Ok(())
-        })
+        })?;
+        if let Some(on) = way {
+            self.led.extend(parts.iter().map(|p| (p.para.id, on)));
+        }
+        Ok(())
     }
 
     /// Takes away what was set by hand. Whole paragraphs also go back to the usual style.

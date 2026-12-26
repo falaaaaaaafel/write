@@ -241,11 +241,12 @@ enum Fits {
     Editing,
     /// The large button to paste is all that has a name.
     Paste,
+    /// Nothing has, and the pictures are closer together.
     Pictures,
 }
 
 /// How wide the tab is in each way without its cards for styles, and how many of those there have to be.
-const WAYS: [(Fits, f32, usize); 3] = [(Fits::All, 1145.0, 5), (Fits::Editing, 1021.0, 3), (Fits::Paste, 948.0, 2)];
+const WAYS: [(Fits, f32, usize); 3] = [(Fits::All, 1177.0, 5), (Fits::Editing, 1053.0, 3), (Fits::Paste, 980.0, 2)];
 
 impl Home {
     pub fn new(w: &mut Window, cx: &mut Context<Shell>) -> Home {
@@ -307,7 +308,7 @@ impl Shell {
                 let cards = ((room - rest) / (CARD + 6.0)).floor().max(0.0) as usize;
                 (cards >= *least).then_some((*fits, cards))
             })
-            .unwrap_or((if room >= 997.0 { Fits::Paste } else { Fits::Pictures }, 0));
+            .unwrap_or((if room >= 1029.0 { Fits::Paste } else { Fits::Pictures }, 0));
 
         let column = || div().flex().flex_col().justify_center();
         let undo = column()
@@ -341,7 +342,8 @@ impl Shell {
             div().flex().items_center().gap(px(4.0)).child(paste).child(rest)
         };
 
-        let row = || div().flex().items_center().gap(px(2.0));
+        let (between, wide) = if fits == Fits::Pictures { (0.0, 128.0) } else { (2.0, 148.0) };
+        let row = || div().flex().items_center().gap(px(between));
         let on = |t: Toggle| look.has(t);
         let turn = |image, name, what| mark(image, t.text, name, Act::Turn(what), on(what));
         let step = |name: &'static str, up: bool| {
@@ -372,7 +374,7 @@ impl Shell {
             .child(
                 row()
                     .gap(px(4.0))
-                    .child(div().w(px(148.0)).child(self.home.font.clone()))
+                    .child(div().w(px(wide)).child(self.home.font.clone()))
                     .child(div().w(px(62.0)).child(self.home.size.clone()))
                     .child(step("Increase Font Size", true))
                     .child(step("Decrease Font Size", false))
@@ -412,6 +414,8 @@ impl Shell {
         let list = look.list();
         let align = look.para(|p| p.align);
         let side = |image, name, a: Align| mark(image, t.text, name, Act::Align(a), align == Some(a));
+        let from_right = look.para(|p| p.bidi);
+        let way = |image, name, back| mark(image, t.text, name, Act::FromRight(back), from_right == Some(back));
         let deeper = |more| Act::Paras(vec![ParaChange::Deeper(more)]);
         let bulleted = matches!(list, Some(ListKind::Bullet { .. }));
         let numbered = matches!(list, Some(ListKind::Number { .. }));
@@ -437,7 +441,8 @@ impl Shell {
                     .child(mark("text-outdent", t.green, "Decrease Indent", deeper(false), false))
                     .child(mark("text-indent", t.green, "Increase Indent", deeper(true), false))
                     .child(mark("sort-ascending", t.green, "Sort…", Act::Sort, false))
-                    .child(mark("paragraph", t.text, "Formatting Marks", Act::Signs, settings(cx).signs)),
+                    .child(mark("paragraph", t.text, "Formatting Marks", Act::Signs, settings(cx).signs))
+                    .child(way("paragraph-ltr", "Left-to-Right Text Direction", false)),
             )
             .child(
                 row()
@@ -459,7 +464,8 @@ impl Shell {
                             self.home.ground.map(|p| p.rgb),
                         ),
                     ))
-                    .child(split(Drop::ParaBorders, self.border_button(&s))),
+                    .child(split(Drop::ParaBorders, self.border_button(&s)))
+                    .child(way("paragraph-rtl", "Right-to-Left Text Direction", true)),
             );
         let styles = self.gallery(&s, cards);
         let edit = |image, name, act| match matches!(fits, Fits::All | Fits::Editing) {

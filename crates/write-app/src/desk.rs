@@ -850,9 +850,19 @@ impl Desk {
             Act::Turn(what) => drop(self.edit(cx, |s| s.toggle(*what))),
             Act::Letters(change) => drop(self.edit(cx, |s| s.format(change))),
             Act::Align(to) => {
-                let same = self.session.borrow().look().para(|p| p.align) == Some(*to);
-                let to = if same { Align::Left } else { *to };
+                let (now, back) = {
+                    let s = self.session.borrow();
+                    let look = s.look();
+                    (look.para(|p| p.align), look.para(|p| p.bidi) == Some(true))
+                };
+                // Pressed again, it goes back to the side where lines begin.
+                let usual = if back { Align::Right } else { Align::Left };
+                let to = if now == Some(*to) { usual } else { *to };
                 self.edit(cx, |s| s.format_paras(&[ParaChange::Align(to)]));
+            }
+            Act::FromRight(on) => {
+                let on = *on && self.session.borrow().look().para(|p| p.bidi) != Some(true);
+                self.edit(cx, |s| s.format_paras(&[ParaChange::FromRight(on)]));
             }
             Act::Paras(changes) => drop(self.edit(cx, |s| s.format_paras(changes))),
             Act::LevelParas(deeper) => drop(self.edit(cx, |s| s.level_paras(*deeper))),

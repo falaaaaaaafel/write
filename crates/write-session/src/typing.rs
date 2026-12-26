@@ -5,7 +5,9 @@ use crate::{
     sections::{Crossing, put_on, styled},
 };
 use std::{ops::Range, sync::Arc};
-use write_doc::{Clip, Editor, Keep, Moved, ParaChange, Pos, Selection, field::Field, model::*, table::Reach};
+use write_doc::{
+    Clip, Editor, Keep, Moved, ParaChange, Pos, Selection, field::Field, is_vowel_sign, model::*, table::Reach,
+};
 
 /// What a change is for undo. Steps of one kind that follow each other can be taken back together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,9 +45,16 @@ impl Session {
         }
         self.last = step;
         let crossing = self.crossing(selection);
+        // What the paragraph says before something is taken out of it.
+        let was =
+            (!over && !selection.is_caret()).then(|| self.snapshot().para(selection.head.para).cloned()).flatten();
+        let pen = self.pen_at(selection.head.para);
         let mut put = None;
         let run = |e: &mut Editor| -> write_doc::Result<Option<Selection>> {
             let at = crossing.delete(e, selection)?;
+            if let Some(was) = &was {
+                pen.erased(e, at, &was.text)?;
+            }
             let to = f(e, at)?;
             put = (to != at).then_some(to);
             Ok(Some(Selection::caret(to)))
@@ -65,6 +74,9 @@ impl Session {
         }
         self.show(after);
         self.writing = step != Step::Other;
+        if step == Step::Typing {
+            self.stay();
+        }
         Ok(())
     }
 
@@ -186,17 +198,20 @@ impl Session {
 
     /// Types text where the caret is, in place of what is selected.
     pub fn input(&mut self, text: &str) -> Result<(), Error> {
-        self.begin_input(text).map(drop)
+        let end = self.begin_input(text)?;
+        self.follow_letter(Pos { at: end.at.saturating_sub(text.chars().count()), ..end })
     }
 
     fn begin_input(&mut self, text: &str) -> Result<Pos, Error> {
-        let before = self.selection;
+        let (before, going) = (self.selection, self.writing);
         self.let_go();
         self.spare_mark();
         if self.any_selected() {
             self.doc.break_typing();
         }
-        self.type_over(text, before)
+        let end = self.type_over(text, before)?;
+        self.note_beginning(Pos { at: end.at.saturating_sub(text.chars().count()), ..end }, going);
+        Ok(end)
     }
 
     /// Puts text in place of the selection, as part of what is being typed. Returns where it ends.
@@ -211,9 +226,9 @@ impl Session {
         self.was_space = space;
         let selection = self.selection;
         self.spare_names();
-        let mut end = self.selection.head;
+        let (mut end, pen) = (self.selection.head, self.pen());
         let done = self.step(Step::Typing, before, |e, at| {
-            end = e.insert_text(at, text, letters.as_ref())?;
+            end = pen.write(e, at, text, letters.as_ref())?;
             Ok(end)
         });
         if done.is_err() {
@@ -238,6 +253,7 @@ impl Session {
         if len > 0 {
             let at = Pos { at: from.at + caret.min(len), ..to };
             self.stand(at, at, false);
+            self.stay();
             self.composed = Some((from, to));
             self.writing = true;
         }
@@ -251,8 +267,11 @@ impl Session {
 
     /// The input method is done with its text, which stays as it is.
     pub fn end_composing(&mut self) {
-        if let Some((_, to)) = self.composed.take() {
+        if let Some((from, to)) = self.composed.take() {
             self.stand(to, to, false);
+            self.stay();
+            // Without that the text still stands.
+            let _ = self.follow_letter(from);
         }
     }
 
@@ -274,8 +293,9 @@ impl Session {
         }
         let letters = self.pending.clone();
         let next = lone.then_some(last && !first).filter(|n| *n).and_then(|_| self.next_style(here.para));
+        let pen = self.pen();
         self.change(|e, at| {
-            let new = e.split(at)?;
+            let new = pen.split(e, at)?;
             put_on(e, new, next.as_deref().map(styled))?;
             // What was chosen for the next letters holds in the new paragraph too.
             if let Some(l) = letters.filter(|_| next.is_none() && last) {
@@ -313,8 +333,8 @@ impl Session {
     pub fn line_break(&mut self) -> Result<(), Error> {
         self.let_go();
         self.spare_mark();
-        let letters = self.letters();
-        self.change(|e, at| e.insert_text(at, "\n", letters.as_ref()))
+        let (letters, pen) = (self.letters(), self.pen());
+        self.change(|e, at| pen.write(e, at, "\n", letters.as_ref()))
     }
 
     /// A tab, or in a table a step to the next cell. At the start of an item, and with several
@@ -354,6 +374,7 @@ impl Session {
         }
         let here = self.selection.head;
         let (first, last) = self.edges(here);
+        // Backspace and Delete go by the text, whichever way that runs.
         let back = matches!(motion, Motion::Left | Motion::WordLeft | Motion::LineStart);
         if (back && first) || (!back && last) {
             if back && self.in_list(here.para) {
@@ -380,7 +401,7 @@ impl Session {
             let before = std::mem::replace(&mut self.selection, Selection { anchor: a, head: z });
             return self.step(Step::Other, before, |_, at| Ok(at));
         }
-        let Some((to, _)) = self.target(motion) else { return Ok(()) };
+        let Some(to) = self.vowel_sign(motion).or_else(|| self.toward(motion).map(|t| t.0)) else { return Ok(()) };
         // What Write keeps up to date goes as a whole. One sees first what that is.
         if let Some(f) = [here, to].into_iter().find_map(|p| self.kept(p)) {
             if f.range.start.para != f.range.end.para {
@@ -405,10 +426,19 @@ impl Session {
         }
         let before = std::mem::replace(&mut self.selection, Selection { anchor: here, head: to });
         let done = self.step(step, before, |_, at| Ok(at));
-        if done.is_err() {
-            self.selection = before;
+        match done {
+            Ok(()) if back => self.stay(),
+            Ok(()) => {}
+            Err(_) => self.selection = before,
         }
         done
+    }
+
+    /// The last sign on a letter such as an Arabic one. Backspace takes the signs for vowels one by one.
+    fn vowel_sign(&self, motion: Motion) -> Option<Pos> {
+        let here = self.selection.head;
+        let last = self.snapshot().para(here.para)?.text.chars().take(here.at).last()?;
+        (motion == Motion::Left && is_vowel_sign(last)).then(|| Pos { at: here.at - 1, ..here })
     }
 
     fn end_of(&self, id: NodeId) -> Pos {
@@ -442,9 +472,10 @@ impl Session {
     pub fn paste(&mut self, clip: &Clip) -> Result<(), Error> {
         self.let_go();
         let cells = clip.table().and_then(|_| self.cells());
+        let pen = self.pen();
         let paste = |s: &mut Session| match cells {
             Some(range) => s.paste_cells(&range, clip),
-            None => s.change(|e, at| e.paste(at, clip)),
+            None => s.change(|e, at| pen.fill(e, at, |e| e.paste(at, clip))),
         };
         if !clip.may_cite() {
             return paste(self);
@@ -498,15 +529,15 @@ impl Session {
     /// Pastes plain text. Each line becomes a paragraph.
     pub fn paste_text(&mut self, text: &str) -> Result<(), Error> {
         self.let_go();
-        let letters = self.letters();
+        let (letters, pen) = (self.letters(), self.pen());
         // Other programs have more ways to end a line.
         let text = text.replace("\r\n", "\n").replace(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
         self.change(|e, mut at| {
             for (i, line) in text.split('\n').enumerate() {
                 if i > 0 {
-                    at = e.split(at)?;
+                    at = pen.split(e, at)?;
                 }
-                at = e.insert_text(at, line, letters.as_ref())?;
+                at = pen.fill(e, at, |e| pen.write(e, at, line, letters.as_ref()))?;
             }
             Ok(at)
         })

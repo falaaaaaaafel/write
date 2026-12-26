@@ -53,6 +53,79 @@ fn width(body: &str) -> f32 {
     first(&l).shaped.clusters.iter().map(|c| c.width).sum()
 }
 
+/// Between text that runs one way and text that runs the other, the caret has two places.
+#[test]
+fn rl12_the_caret_stays_with_one_of_two_letters() {
+    let plain = |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+    let body = format!("<w:p>{}{}{}</w:p>", plain("ab"), rtl("Arial", "", "אבג"), plain("cd"));
+    let l = lay(&open(&body));
+    let p = first(&l);
+    let at = |at, end| p.caret_x(0, at, end);
+    // On the line that is: a b ג ב א c d.
+    let (left, right) = (at(2, true), at(5, false));
+    assert!(right > left + 10.0);
+    near(at(2, false), right);
+    near(at(5, true), left);
+    assert!(at(3, false) < right && at(3, false) > at(4, false) && at(4, false) > left);
+    near(at(3, true), at(3, false));
+    // A click on either side of a letter puts the caret there.
+    for (x, want) in [
+        (left - 1.0, (2, true)),
+        (left + 1.0, (5, true)),
+        (right - 1.0, (2, false)),
+        (right + 1.0, (5, false)),
+        (at(3, false) + 0.5, (3, false)),
+    ] {
+        let (n, end) = p.hit(0, x);
+        assert_eq!((n, end), want, "at {x} of {left} to {right}");
+        assert!((at(n, end) - x).abs() < 1.5, "the caret goes to where the click was");
+    }
+    near(p.edges(0).1, at(7, false));
+    // The paragraph ends on its own side, also after text that runs the other way.
+    let l = lay(&open(&format!("<w:p>{}{}</w:p>", plain("ab"), rtl("Arial", "", "אבג"))));
+    let p = first(&l);
+    let (begin, end) = p.edges(0);
+    near(end, p.caret_x(0, 2, false));
+    near(end, p.caret_x(0, 5, false));
+    near(p.caret_x(0, 5, true), p.caret_x(0, 2, true));
+    assert_eq!((p.hit(0, begin - 9.0), p.hit(0, end + 9.0)), ((0, false), (5, false)));
+}
+
+/// Beside a line is before or after all of its text, also where the first or the last word runs the other way.
+#[test]
+fn rl12_a_click_beside_the_text() {
+    let latin = "<w:r><w:t xml:space=\"preserve\">ab</w:t></w:r>";
+    let l = lay(&open(&right(&[latin, &rtl("Arial", "", "אבג"), latin].concat())));
+    let p = first(&l);
+    let (begin, end) = p.edges(0);
+    assert!(begin > end);
+    assert_eq!((p.hit(0, begin + 9.0), p.hit(0, end - 9.0)), ((0, true), (7, false)));
+    near(p.caret_x(0, 0, true), begin);
+    near(p.caret_x(0, 7, false), end);
+    // The place before the first letter is on its left, in the midst of the line.
+    assert!(p.caret_x(0, 0, false) < begin - 5.0);
+    // A line break is not text.
+    let breaks = [&rtl("Arial", "", "אבג"), "<w:r><w:br/></w:r>", latin].concat();
+    let l = lay(&open(&format!("<w:p>{breaks}</w:p>")));
+    let p = first(&l);
+    let (begin, end) = p.edges(0);
+    assert_eq!((p.hit(0, begin - 9.0), p.hit(0, end + 9.0)), ((0, true), (3, false)));
+    near(p.caret_x(0, 0, true), begin);
+}
+
+/// Which font holds is said by the run. Letters that nobody marked have the one for other text.
+#[test]
+fn st13_unmarked_letters_have_the_first_font() {
+    let run = |text: &str, more: &str| {
+        let fonts = "<w:rFonts w:ascii=\"Amiri\" w:hAnsi=\"Scheherazade New\" w:cs=\"Arial\"/>";
+        families(&right(&format!("<w:r><w:rPr>{fonts}{more}</w:rPr><w:t>{text}</w:t></w:r>")))
+    };
+    assert_eq!(run("محمد", ""), ["Amiri"]);
+    assert_eq!(run("ﷺ", ""), ["Amiri"]);
+    assert_eq!(run("محمد", "<w:rtl/>"), ["Arimo Rtl CF"]);
+    assert_eq!(run("محمد", "<w:cs/>"), ["Arimo Rtl CF"]);
+}
+
 #[test]
 fn rl01_a_word_is_drawn_with_one_font() {
     // Not every font for Arabic has the letters of Urdu, Malay and Javanese.
@@ -116,14 +189,14 @@ fn rl02_fonts_of_word_have_stand_ins_for_arabic_and_hebrew() {
     assert_eq!(of("Amiri", "שלום כן"), "Arimo Rtl CF, Amiri, Arimo Rtl CF");
 }
 
-/// Widths in 1/2048 em that Arial 7.06, Times New Roman 7.12, Calibri 6.27 and Courier New 6.95 have, as the
-/// Compatifont project measured them.
 /// A line separator is in few fonts. One of those for Arabic would make its line higher.
 #[test]
 fn rl02_fonts_for_arabic_do_not_stand_in_for_other_signs() {
     assert_eq!(families("<w:p><w:r><w:t>a\u{2028}</w:t></w:r></w:p>"), ["Liberation Sans", "Sindar CF"]);
 }
 
+/// Widths in 1/2048 em that Arial 7.06, Times New Roman 7.12, Calibri 6.27 and Courier New 6.95 have, as the
+/// Compatifont project measured them.
 #[test]
 fn rl03_arabic_and_hebrew_take_the_space_they_have_in_word() {
     let of = |font: &str, text: &str| width(&right(&rtl(font, "<w:szCs w:val=\"200\"/>", text)));
@@ -205,4 +278,54 @@ fn rl05_letters_that_join_are_kerned_whatever_the_document_says() {
     let after = format!("<w:r><w:t xml:space=\"preserve\">{more}</w:t></w:r>");
     let apart: f32 = more.chars().map(|c| width(&p("", &c.to_string()))).sum();
     near(width(&format!("<w:p>{word}{after}</w:p>")) - width(&format!("<w:p>{word}</w:p>")), apart);
+}
+
+/// The characters of the first line from left to right.
+fn order(body: &str) -> String {
+    let l = lay(&open(body));
+    let b = first(&l);
+    let text: Vec<char> = b.para.text.chars().collect();
+    let mut all: Vec<(f32, char)> = Vec::new();
+    for item in b.lines[0].pieces.iter().flat_map(|p| &p.items) {
+        b.each(item, |c, from, _| all.push((from, text[c.at as usize])));
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.into_iter().map(|c| c.1).collect()
+}
+
+fn plain(text: &str) -> String {
+    format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
+}
+
+/// By 17.3.2.30 of the standard, what has no direction of its own takes that of a run from right to left, and
+/// numbers stay as they are.
+#[test]
+fn rl07_signs_run_from_right_to_left_with_their_run() {
+    let left = |runs: &str| order(&format!("<w:p>{runs}</w:p>"));
+    let mark = |text: &str| rtl("Arial", "", text);
+    assert_eq!(left(&plain("אבג!")), "גבא!");
+    assert_eq!(left(&mark("אבג!")), "!גבא");
+    // With the space, the sentence goes on to the left.
+    assert_eq!(left(&(plain("a ") + &mark("אב. ") + &mark("גד") + &plain(" b"))), "a דג .בא b");
+    assert_eq!(order(&right(&mark("אב (xy) גד"))), "דג )xy( בא");
+    // Numbers with what belongs to them.
+    assert_eq!(left(&mark("אב 12.5% גד")), "דג 12.5% בא");
+    assert_eq!(left(&mark("אב 1/2/2026, 3-4")), "3-4 ,1/2/2026 בא");
+    assert_eq!(left(&mark("با 1/2/2026")), "1/2/2026 اب");
+    assert_eq!(left(&mark("با 3-4!")), "!4-3 اب");
+    // Nothing goes to the other side of a tab.
+    assert_eq!(left(&(mark("אב") + "<w:r><w:rPr><w:rtl/></w:rPr><w:tab/></w:r>" + &mark("גד"))), "בא\tדג");
+}
+
+/// `w:cs` only says which font, size and weight to take.
+#[test]
+fn rl07_complex_formatting_does_not_turn_text_around() {
+    let run = "<w:r><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"40\"/><w:cs/></w:rPr><w:t>אבג!</w:t></w:r>";
+    assert_eq!(order(&format!("<w:p>{run}</w:p>")), "גבא!");
+    let size = |more: &str| {
+        let run = format!("<w:r><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"40\"/>{more}</w:rPr><w:t>12</w:t></w:r>");
+        width(&format!("<w:p>{run}</w:p>"))
+    };
+    near(size("<w:cs/>"), 2.0 * size(""));
+    near(size("<w:rtl/>"), 2.0 * size(""));
 }

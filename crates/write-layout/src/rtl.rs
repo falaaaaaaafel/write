@@ -1,29 +1,6 @@
 //! Scripts that are written from right to left, and the fonts for them.
 use crate::fonts::is_serif;
-
-/// A script that is written from right to left and has letters of its own.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum RtlScript {
-    Hebrew,
-    Arabic,
-    Syriac,
-    Thaana,
-}
-
-impl RtlScript {
-    /// The script of a letter, or of a mark or sign that is used only with it.
-    pub fn of(c: char) -> Option<RtlScript> {
-        match c as u32 {
-            0x590..=0x5FF | 0xFB1D..=0xFB4F => Some(RtlScript::Hebrew),
-            0x600..=0x6FF | 0x750..=0x77F | 0x870..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC => {
-                Some(RtlScript::Arabic)
-            }
-            0x700..=0x74F | 0x860..=0x86F => Some(RtlScript::Syriac),
-            0x780..=0x7BF => Some(RtlScript::Thaana),
-            _ => None,
-        }
-    }
-}
+use write_doc::RtlScript;
 
 /// The fonts of Write for right-to-left text that anyone can get under the same name, so they can be chosen (RL-06).
 pub const OFFERED: &[&str] = &[

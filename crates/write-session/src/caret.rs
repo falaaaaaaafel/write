@@ -218,6 +218,11 @@ impl Session {
         self.at_end
     }
 
+    /// Whether text begins to run the other way there.
+    pub(crate) fn turns(&self, at: Pos) -> bool {
+        self.layout.turns(at.para, at.at, self.near)
+    }
+
     pub fn caret(&self) -> Option<Caret> {
         let Pos { para, at } = self.selection.head;
         self.layout.caret(para, at, self.at_end, self.near)
@@ -295,17 +300,17 @@ impl Session {
             && matches!(motion, Motion::Left | Motion::Right)
             && let Some((from, to)) = self.snapshot().ordered(self.selection)
         {
-            let at = if motion == Motion::Left { from } else { to };
+            let at = if self.pointed(motion) == Motion::Left { from } else { to };
             return self.stand(at, at, false);
         }
         if !extend {
             self.let_go();
         }
-        let (goal, near) = (self.goal, self.near);
+        let (goal, near, end) = (self.goal, self.near, self.at_end);
         let Some((to, at_end)) = self.target(motion) else { return };
         self.stand(if extend { self.selection.anchor } else { to }, to, at_end);
         if matches!(motion, Motion::Up | Motion::Down) {
-            self.goal = goal.or_else(|| self.layout.caret(here.para, here.at, false, near).map(|c| c.x));
+            self.goal = goal.or_else(|| self.layout.caret(here.para, here.at, end, near).map(|c| c.x));
         }
     }
 
@@ -330,6 +335,11 @@ impl Session {
 
     /// Where a motion leads from the caret, and whether it is at the end of a wrapped line there.
     pub(crate) fn target(&self, motion: Motion) -> Option<(Pos, bool)> {
+        self.toward(self.pointed(motion))
+    }
+
+    /// Like [`Self::target`], but left always goes back in the text and right goes on.
+    pub(crate) fn toward(&self, motion: Motion) -> Option<(Pos, bool)> {
         let here = self.selection.head;
         let a = self.around(here.para)?;
         let at = a.stops.snap(here.at);
@@ -338,17 +348,11 @@ impl Session {
             Some(if after { n.first() } else { n.last() })
         };
         let next = |p: Option<Pos>| p.map(|p| (p, false));
-        // In text from right to left, the key that points left goes on in the text.
-        let motion = match motion {
-            Motion::Left if a.shown.format.bidi => Motion::Right,
-            Motion::Right if a.shown.format.bidi => Motion::Left,
-            Motion::WordLeft if a.shown.format.bidi => Motion::WordRight,
-            Motion::WordRight if a.shown.format.bidi => Motion::WordLeft,
-            m => m,
-        };
+        // The caret stays with what it went past, and at the very start it is where the line begins.
+        let past = |p: Option<Pos>| p.map(|p| (p, self.turns(p)));
         match motion {
             Motion::Left => next(a.stops.before(at).map(|i| a.at(i)).or_else(|| beside(false))),
-            Motion::Right => next(a.stops.after(at).map(|i| a.at(i)).or_else(|| beside(true))),
+            Motion::Right => past(a.stops.after(at).map(|i| a.at(i)).or_else(|| beside(true))),
             Motion::WordLeft => {
                 let words = a.pieces(Unit::Word);
                 let to = words.iter().rev().filter(|w| !w.1).map(|w| w.0.start).find(|s| *s < at);
@@ -359,11 +363,14 @@ impl Session {
                 let words = a.pieces(Unit::Word);
                 let to = words.iter().filter(|w| !w.1).map(|w| w.0.start).find(|s| *s > at);
                 let to = to.or((at < a.stops.last()).then(|| a.stops.last()));
-                next(to.map(|i| a.at(i)).or_else(|| beside(true)))
+                past(to.map(|i| a.at(i)).or_else(|| beside(true)))
             }
             Motion::LineStart | Motion::LineEnd => {
                 let n = a.shown.line_of(at as u32, self.at_end);
-                Some(line_edge(&a, n, motion == Motion::LineEnd))
+                match line_edge(&a, n, motion == Motion::LineEnd) {
+                    (to, false) if n == 0 && motion == Motion::LineStart => past(Some(to)),
+                    edge => Some(edge),
+                }
             }
             Motion::ParaUp if at > a.stops.first() => Some((a.first(), false)),
             Motion::ParaUp => {
@@ -376,7 +383,7 @@ impl Session {
                 let shows = |p: &&Arc<Para>| self.layout.shown(p.id).is_some();
                 let p = if motion == Motion::Start { flow.iter().find(shows) } else { flow.iter().rev().find(shows) };
                 let n = self.around(p?.id)?;
-                Some((if motion == Motion::Start { n.first() } else { n.last() }, false))
+                if motion == Motion::Start { past(Some(n.first())) } else { next(Some(n.last())) }
             }
             Motion::Up | Motion::Down => self.vertical(&a, at, motion == Motion::Down),
         }
@@ -704,7 +711,7 @@ fn settle(a: &Around, n: usize, at: usize, end: bool) -> (Pos, bool) {
     let l = &a.shown.lines[n];
     let to = a.stops.snap(at);
     if at < l.chars.end as usize || (n + 1 == a.shown.lines.len() && l.force.is_none()) {
-        return (a.at(to), false);
+        return (a.at(to), end && to == at);
     }
     // After a line break is already on the next line.
     match l.force {

@@ -156,6 +156,8 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Kinds of Multilevel Lists", "M"),
             ("Decrease Indent", "AO"),
             ("Increase Indent", "AI"),
+            ("Left-to-Right Text Direction", "TL"),
+            ("Right-to-Left Text Direction", "TR"),
             ("Align Left", "AL"),
             ("Center", "AC"),
             ("Align Right", "AR"),

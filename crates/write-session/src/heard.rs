@@ -304,7 +304,7 @@ fn lines_told(a: &Around, lines: &[usize], page: usize, (x, y): (f32, f32)) -> V
         if n + 1 == b.lines.len() {
             let at = a.stops.last();
             steps.retain(|s| s.at < at || s.text != "\n");
-            let x = b.caret_x(n, at as u32);
+            let x = b.caret_x(n, at as u32, false);
             steps.push(Step { text: "\n".into(), at, x, width: 0.0, word: false });
         }
         let rect = Rect::new(x, y + l.top, b.width, l.height);

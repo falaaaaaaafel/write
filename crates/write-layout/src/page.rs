@@ -328,7 +328,16 @@ impl Layout {
         out
     }
 
-    /// Where the caret before character `at` is. `end` keeps it at the end of a wrapped line.
+    /// Whether the caret has two places on one line at `at`: before that character, and after the last one, which runs
+    /// the other way.
+    pub fn turns(&self, id: NodeId, at: usize, near: usize) -> bool {
+        let place = |end| self.caret(id, at, end, near);
+        let apart = |a: Caret, b: Caret| a.page == b.page && a.top == b.top && (a.x - b.x).abs() > 0.05;
+        place(false).zip(place(true)).is_some_and(|(a, b)| apart(a, b))
+    }
+
+    /// Where the caret before character `at` is. `end` keeps it with the character that comes before that, at the end
+    /// of a wrapped line and where text begins to run the other way.
     pub fn caret(&self, id: NodeId, at: usize, end: bool, near: usize) -> Option<Caret> {
         let at = at as u32;
         let places = self.places(id, near);
@@ -357,7 +366,7 @@ impl Layout {
             .last()
             .map_or(&para.shaped.mark, |c| &para.shaped.looks[usize::from(c.look)]);
         let base = y + l.top + l.base;
-        Some(Caret { page, x: x + para.caret_x(line, at), top: base - look.up, height: look.up + look.down })
+        Some(Caret { page, x: x + para.caret_x(line, at, end), top: base - look.up, height: look.up + look.down })
     }
 
     /// The place in the text closest to a point on a page: in the cell that the point is in or beside,

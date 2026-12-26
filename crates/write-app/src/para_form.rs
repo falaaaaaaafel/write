@@ -49,6 +49,12 @@ const ALIGNS: [(&str, &str, Align); 4] = [
     ("text-align-justify", "Justified", Align::Justify),
 ];
 
+const WAYS: [(&str, &str, bool); 2] =
+    [("paragraph-ltr", "Left-to-right", false), ("paragraph-rtl", "Right-to-left", true)];
+
+/// What the indents are called where lines begin on the right.
+const BACK: (&str, &str) = ("Before text", "After text");
+
 const FIRST: [&str; 3] = ["None", "First line", "Hanging"];
 const LINES: [&str; 6] = ["Single", "1.5 lines", "Double", "At least", "Exactly", "Multiple"];
 const TAB_ALIGNS: [(&str, TabAlign); 5] = [
@@ -68,6 +74,8 @@ const SPACE: (f32, f32) = (0.0, 1584.0);
 pub struct ParaForm {
     part: Part,
     was: Was,
+    /// Whether text runs from right to left.
+    back: Option<bool>,
     align: Option<Align>,
     left: Entity<Amount>,
     right: Entity<Amount>,
@@ -88,6 +96,7 @@ pub struct ParaForm {
 
 /// What there was when the form was opened. What differs among paragraphs is not known.
 struct Was {
+    back: Option<bool>,
     align: Option<Align>,
     /// Where the lines after the first one begin.
     left: Option<f32>,
@@ -121,6 +130,7 @@ fn line_name(line: LineHeight) -> (&'static str, Option<(Measure, f32)>) {
 impl ParaForm {
     pub fn new(look: &Look, measure: Measure, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let was = Was {
+            back: look.para(|p| p.bidi),
             align: look.para(|p| p.align),
             left: look.para(|p| p.left),
             first: look.para(|p| p.first),
@@ -167,8 +177,9 @@ impl ParaForm {
         for c in [&tab_align, &tab_leader] {
             watch.push(cx.subscribe(c, |f, _, _: &Confirmed, cx| f.add_tab(cx)));
         }
-        ParaForm {
+        let form = ParaForm {
             part: Part::Spacing,
+            back: was.back,
             align: was.align,
             flags: was.flags,
             tabs: was.tabs.clone().unwrap_or_default(),
@@ -185,7 +196,9 @@ impl ParaForm {
             tab_leader,
             said: None,
             _watch: watch,
-        }
+        };
+        form.name_sides(cx);
+        form
     }
 
     pub fn turn_to(&mut self, part: Part, cx: &mut Context<Self>) {
@@ -226,7 +239,10 @@ impl ParaForm {
     /// What the user changed, or what is wrong with it.
     pub fn changes(&self, cx: &App) -> Result<Vec<ParaChange>, SharedString> {
         let mut out = Vec::new();
-        if let Some(a) = self.align.filter(|_| self.align != self.was.align) {
+        let turned = self.back != self.was.back;
+        out.extend(self.back.filter(|_| turned).map(ParaChange::FromRight));
+        let was = if turned { self.was.align.map(across) } else { self.was.align };
+        if let Some(a) = self.align.filter(|_| self.align != was) {
             out.push(ParaChange::Align(a));
         }
 
@@ -282,6 +298,22 @@ impl ParaForm {
         cx.notify();
     }
 
+    fn name_sides(&self, cx: &mut Context<Self>) {
+        let (begin, end) = if self.back == Some(true) { BACK } else { ("Left", "Right") };
+        self.left.update(cx, |a, cx| a.call(begin, cx));
+        self.right.update(cx, |a, cx| a.call(end, cx));
+    }
+
+    /// Lines that begin on the other side end on the other side, too.
+    fn turn(&mut self, back: bool, cx: &mut Context<Self>) {
+        if self.back != Some(back) {
+            self.back = Some(back);
+            self.align = self.align.map(across);
+            self.name_sides(cx);
+            cx.notify();
+        }
+    }
+
     // --- Drawing --------------------------------------------------------------------------------
 
     fn spacing(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -299,6 +331,17 @@ impl ParaForm {
         });
         let at = ALIGNS.iter().position(|a| self.align == Some(a.2));
         let aligns = segments("aligns", at, aligns.into(), w, cx).role(Role::RadioGroup).aria_label("Alignment");
+        let ways = WAYS.map(|(image, name, back)| {
+            let on = self.back == Some(back);
+            radio(name, on)
+                .w(px(44.0))
+                .h(px(26.0))
+                .on_click(cx.listener(move |f, _, _, cx| f.turn(back, cx)))
+                .child(icon(image, 18.0, if on { t.accent } else { t.text }))
+        });
+        let at = WAYS.iter().position(|a| self.back == Some(a.2));
+        let ways = segments("ways", at, ways.into(), w, cx).role(Role::RadioGroup).aria_label("Direction");
+        let (begin, end) = if self.back == Some(true) { BACK } else { ("Left indent", "Right indent") };
         let by = self.first.is_on(cx).then(|| self.first.by.clone());
         let kind = self.line.read(cx).value(cx);
         let at_ = ["Multiple", "At least", "Exactly"].contains(&&*kind).then(|| self.at.clone());
@@ -310,11 +353,11 @@ impl ParaForm {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(card(None, vec![line("Alignment", aligns).into_any_element()]))
+            .child(card(None, vec![pair(line("Direction", ways), line("Alignment", aligns)).into_any_element()]))
             .child(card(
                 Some("Indentation"),
                 vec![
-                    pair(amount("Left indent", &self.left), amount("Right indent", &self.right)).into_any_element(),
+                    pair(amount(begin, &self.left), amount(end, &self.right)).into_any_element(),
                     pair(choice("First line", &self.first.kind), maybe("By", by)).into_any_element(),
                 ],
             ))
@@ -356,17 +399,19 @@ impl ParaForm {
             Some(LineHeight::AtLeast(n)) => n.max(13.5),
             None => 13.5,
         };
-        let align = self.align.unwrap_or_default();
+        let (align, back) = (self.align.unwrap_or_default(), self.back == Some(true));
         let draw = move |b: Bounds<gpui::Pixels>, w: &mut Window| {
             // As wide as the text of a page of A4 with margins of an inch.
             let scale = (usual(b.size.width) - 32.0) / 451.0;
             let mut y = usual(b.top()) + 10.0;
             let mut line = |from: f32, to: f32, part: f32, high: f32, dark: bool| {
+                let (from, to) = if back { (451.0 - to, 451.0 - from) } else { (from, to) };
                 let long = (to - from).max(0.0) * part;
                 let x = match align {
-                    _ if !dark => from,
-                    Align::Center => from + (to - from - long) / 2.0,
-                    Align::Right => to - long,
+                    Align::Center if dark => from + (to - from - long) / 2.0,
+                    Align::Right if dark => to - long,
+                    Align::Left if dark => from,
+                    _ if back => to - long,
                     _ => from,
                 };
                 let at = point(b.left() + px(16.0 + x * scale), px(y + (high * scale - 4.0) / 2.0));
@@ -487,6 +532,15 @@ impl ParaForm {
             .children(none.map(|n| div().px(px(14.0)).text_color(t.quiet).child(n)))
             .when(!rows.is_empty(), |d| d.child(card(None, rows)))
             .into_any_element()
+    }
+}
+
+/// The same side seen from the other one.
+fn across(a: Align) -> Align {
+    match a {
+        Align::Left => Align::Right,
+        Align::Right => Align::Left,
+        a => a,
     }
 }
 

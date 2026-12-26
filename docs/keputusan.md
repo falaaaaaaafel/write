@@ -81,4 +81,6 @@ Pilihan wajar yang diambil selama perencanaan. Semuanya mudah diubah.
 - Salinan pemulihan disimpan otomatis di komputer.
 - Font pengganti yang sama lebar disertakan. Nama font di dalam file tidak pernah diganti.
 - Mode gelap mengikuti desktop, atau dipilih sendiri. Halaman tetap putih seperti di kertas, kecuali "Dark Page" dipilih. Itu hanya cara menampilkan: berkas dan PDF tidak berubah.
+- Arah paragraf berganti dengan tombol di Home atau Ctrl+Shift+R. Di Word pintasannya Ctrl dengan Shift kiri atau kanan, tetapi di banyak komputer Linux kombinasi itu mengganti tata letak keyboard.
+- Angka atau tanda yang diketik tepat sebelum huruf pertama tidak menahan arah otomatis: "12 " lalu huruf Arab tetap membuat paragrafnya dari kanan. Paragraf yang sudah berisi angka sebelumnya, seperti sel "25.000", tidak berubah.
 - Ukuran antarmuka mengikuti desktop, atau 100 sampai 200 persen. Di jendela kecil ukurannya dibatasi supaya semua tombol tetap terjangkau.

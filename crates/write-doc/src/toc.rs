@@ -3,11 +3,12 @@ use crate::{
     Pos,
     caption::counts,
     code::Code,
-    format::{Formats, StyleKind},
+    format::{self, Formats, StyleKind},
     model::{Obj, Para, Props, Run},
     numbering::Suffix,
     refs::Refs,
     rich::Rich,
+    xml::El,
 };
 use std::{
     collections::HashMap,
@@ -51,10 +52,11 @@ pub struct Plan {
 
 /// What tells letters of a paragraph apart from its others, such as the slant of a name.
 pub(crate) fn apart(formats: &Formats, p: &Para) -> impl Fn(&Props) -> Props + use<> {
-    let style = formats.run(&formats.style_of(&p.props), None, &Props::default());
+    let on = |e: Option<&El>| format::on(e) == Some(true);
+    let style = formats.letters(&formats.style_of(&p.props), None, &Props::default());
+    let usual = SLANTS.map(|k| on(style.get(k)));
     move |run| {
-        let on = |k: &str| run.el(k).is_some_and(|e| !matches!(e.val(), Some("0" | "false" | "off")));
-        let usual = [style.bold, style.bold_cs, style.italic, style.italic_cs];
+        let on = |k: &str| on(run.el(k).as_ref());
         let slants = SLANTS.into_iter().zip(usual).filter(|(k, usual)| !usual && on(k)).map(|s| s.0);
         let all = SIGNS.into_iter().chain(slants);
         all.filter_map(|k| Some((k.to_string(), run.get(k)?.to_string()))).collect()

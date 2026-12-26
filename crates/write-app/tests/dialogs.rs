@@ -219,6 +219,29 @@ fn a_dialog_keeps_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_direction_of_a_paragraph(cx: &mut TestAppContext) {
+    let mut app = written(&["Tide"], cx);
+    app.run(Act::Paragraph);
+    assert!(app.shows("Left") && !app.shows("Before text"));
+    app.tap("Right-to-left");
+    assert!(app.shows("Before text") && app.shows("After text") && !app.shows("Left"));
+    app.tap("Done");
+    // What was on the left is on the right now, where lines begin.
+    assert!(app.xml().contains("<bidi/>") && !app.xml().contains("<jc"), "{}", app.xml());
+    app.run(Act::Paragraph);
+    app.tap("Left aligned");
+    app.tap("Left-to-right");
+    app.tap("Left aligned");
+    app.tap("Done");
+    assert_eq!(app.xml(), para("", "Tide"));
+    app.run(Act::Paragraph);
+    app.tap("Right-to-left");
+    app.tap("Left aligned");
+    app.tap("Done");
+    assert!(app.xml().contains("<bidi/><jc val=\"right\"/>"), "{}", app.xml());
+}
+
+#[gpui::test]
 fn a_new_style(cx: &mut TestAppContext) {
     let mut app = written(&["Ebb", "Flow"], cx);
     app.keys("ctrl-home ctrl-e");

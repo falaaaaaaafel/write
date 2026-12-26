@@ -1,6 +1,7 @@
 use crate::file::{Saved, Saving, Stamp};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::Arc,
@@ -178,6 +179,11 @@ pub struct Session {
     pub(crate) composed: Option<(Pos, Pos)>,
     /// The formatting for what is typed next, when it was chosen without selecting anything.
     pub(crate) pending: Option<Props>,
+    /// The paragraphs that somebody turned, and whether they run from right to left since. Letters typed in them do not
+    /// change that.
+    pub(crate) led: HashMap<write_doc::model::NodeId, bool>,
+    /// The paragraph that was empty when typing began in it.
+    pub(crate) begun: Option<write_doc::model::NodeId>,
     /// Characters typed since the last step for undo began.
     pub(crate) typed: usize,
     pub(crate) was_space: bool,
@@ -289,6 +295,8 @@ impl Session {
             composed: None,
             pending: None,
             typed: 0,
+            led: HashMap::new(),
+            begun: None,
             was_space: false,
             writing: false,
             last: crate::typing::Step::Other,

@@ -1,6 +1,6 @@
 //! Links: words that lead to an address, or to another place in the document.
 use crate::{
-    Editor, Moved, Pos, Result, Selection, Snapshot, Target,
+    Editor, Moved, Pos, Result, Selection, Setting, Snapshot, Target,
     field::{Field, Link, LinkTo, leads},
     format::Formats,
     model::{NodeId, Obj, ObjKind, Para, Props},
@@ -121,12 +121,14 @@ impl Snapshot {
 
 impl Editor<'_> {
     /// Makes what is selected a link, or changes the one that is there. `text` is what it says from then on. At a
-    /// caret it is put in, and what cannot be told as text stays. Returns where the link ends.
+    /// caret it is put in, and what cannot be told as text stays. `by` tells what the paragraph looks like. Returns
+    /// where the link ends.
     pub fn set_link(
         &mut self,
         s: Selection,
         goal: &LinkGoal,
         text: Option<&str>,
+        by: Setting,
         moved: &mut Vec<Moved>,
     ) -> Result<Option<Pos>> {
         let Some((from, to)) = self.snapshot().ordered(s) else { return Ok(None) };
@@ -147,7 +149,7 @@ impl Editor<'_> {
         let around = |h: &Held| h.outer.start <= from.at && to.at <= h.outer.end && from.at < h.outer.end;
         if let Some(h) = held(&snap, &part, &p).into_iter().find(around) {
             let grown = match text.filter(|t| *t != p.plain_in(h.link.range.clone())) {
-                Some(t) => self.reword(id, &h.link.range, &t, moved)?.at as isize - h.link.range.end as isize,
+                Some(t) => self.reword(id, &h.link.range, &t, by, moved)?.at as isize - h.link.range.end as isize,
                 None => 0,
             };
             let before = moved.len();
@@ -159,22 +161,29 @@ impl Editor<'_> {
             _ if from == to => {
                 let text = text.unwrap_or(usual);
                 let look = self.typing_props(from)?;
-                let end = self.insert_text(from, &text, Some(&look))?;
+                let end = self.write(from, from.at, &text, Some(&look), by)?;
                 moved.push(Moved::Text { at: from, old: 0, new: end.at - from.at });
                 end
             }
-            Some(t) if t != p.plain_in(from.at..to.at) => self.reword(id, &(from.at..to.at), &t, moved)?,
+            Some(t) if t != p.plain_in(from.at..to.at) => self.reword(id, &(from.at..to.at), &t, by, moved)?,
             _ => to,
         };
         self.link_words(id, from.at..end.at, &part, &lead, moved).map(Some)
     }
 
     /// Puts other words in the place of those in a part of a paragraph. They look like the first one.
-    fn reword(&mut self, id: NodeId, part: &Range<usize>, text: &str, moved: &mut Vec<Moved>) -> Result<Pos> {
+    fn reword(
+        &mut self,
+        id: NodeId,
+        part: &Range<usize>,
+        text: &str,
+        by: Setting,
+        moved: &mut Vec<Moved>,
+    ) -> Result<Pos> {
         let p = self.para(id)?;
         let from = Pos { para: id, at: part.start };
         let look = p.seen_in(part.clone()).first().and_then(|s| p.run_at(s.0)).map(|r| r.props.clone());
-        let end = self.replace_text(from, part.end, text, look.as_ref())?;
+        let end = self.write(from, part.end, text, look.as_ref(), by)?;
         moved.push(Moved::Text { at: from, old: part.len(), new: end.at.saturating_sub(from.at) });
         Ok(end)
     }

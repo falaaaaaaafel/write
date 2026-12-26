@@ -21,7 +21,8 @@ dokumen yang seluruhnya berbahasa Arab, Persia, Urdu, Jawi, atau Ibrani bisa dit
 - **Nama font di berkas tidak pernah diganti.** Font Microsoft tidak boleh disertakan, jadi teksnya
   digambar dengan pengganti yang selebar aslinya bila ada.
 - **Arah hanya berubah sendiri di paragraf kosong.** Huruf pertama yang diketik menentukannya, dan satu
-  Undo mengembalikannya. Paragraf yang sudah berisi tidak pernah berubah sendiri.
+  Undo mengembalikannya. Paragraf yang sudah berisi, dan paragraf yang arahnya dipilih orang, tidak pernah
+  berubah sendiri.
 - **Ayat disalin utuh**, tidak pernah disunting oleh Write, dan bekerja tanpa internet. Terjemahan tidak
   disertakan.
 - Kamus yang terlalu banyak menandai kata yang benar tidak dinyalakan.
@@ -48,8 +49,8 @@ Cara kerjanya sama dengan gelombang 2: uji lebih dulu, dua peninjau terpisah, la
 tangkapan layar. Hasil pemeriksaannya di `pemeriksaan-4.md`.
 
 1. **Font dan sambungan huruf.** Selesai.
-2. **Mengetik dan menyunting.** Sedang dikerjakan.
-3. **Kutipan.**
+2. **Mengetik dan menyunting.** Selesai.
+3. **Kutipan.** Sedang dikerjakan.
 4. **Dokumen penuh.**
 5. **Khas Arab di Word.**
 6. **Ejaan.**

@@ -1,6 +1,6 @@
 //! Finding text, and replacing it.
 use crate::{Error, Session, look::shows};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use write_doc::{Pos, Selection, Snapshot, model::*};
 use write_layout::Area;
 
@@ -200,13 +200,15 @@ impl Session {
         self.end_composing();
         self.settle_typing();
         let (snap, before) = (self.snapshot().clone(), self.selection);
+        let pens: HashMap<_, _> = hits.iter().map(|(a, _)| (a.para, self.pen_at(a.para))).collect();
         let after = self.doc.edit(Some(before), |e| {
             let mut end = before.head;
             // From the back, so that the places before stay where they are.
             for (n, (a, z)) in hits.iter().enumerate().rev() {
                 let Some(p) = snap.para(a.para) else { continue };
                 let letters = p.spans().find(|(at, r)| at + r.len > a.at && shows(r)).map(|(_, r)| r.props.clone());
-                end = e.replace_text(*a, z.at, &with(n), letters.as_ref())?;
+                let new = with(n);
+                end = e.write(*a, z.at, &new, letters.as_ref(), pens[&a.para].setting())?;
             }
             Ok(Some(Selection::caret(if follow { end } else { before.head })))
         });

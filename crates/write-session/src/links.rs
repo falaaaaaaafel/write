@@ -35,7 +35,8 @@ impl Session {
         }
         self.check_told(&[self.selection.anchor, self.selection.head])?;
         let text = text.filter(|_| self.link_text().is_some());
-        self.around_text(|e, s, moved| Ok(e.set_link(s, to, text, moved)?.map(Selection::caret)))
+        let pen = self.pen();
+        self.around_text(|e, s, moved| Ok(e.set_link(s, to, text, pen.setting(), moved)?.map(Selection::caret)))
     }
 
     /// Takes the links off what is selected, or the one at the caret. The words stay.

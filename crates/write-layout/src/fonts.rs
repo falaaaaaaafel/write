@@ -1,8 +1,5 @@
 //! Finds the font to use for each character and knows how tall its lines are.
-use crate::{
-    object::Step,
-    rtl::{self, RtlScript},
-};
+use crate::{object::Step, rtl};
 use fontdb::{Database, Family, Query, Source, Stretch, Style, Weight};
 use skrifa::{
     FontRef, MetadataProvider,
@@ -15,6 +12,7 @@ use std::{
     path::Path,
     sync::{Arc, OnceLock},
 };
+use write_doc::RtlScript;
 
 /// An index into [`Fonts`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

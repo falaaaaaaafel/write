@@ -7,15 +7,16 @@ use crate::{
     fonts::{FaceId, Fonts, heights, symbol},
     leader::Leader,
     object::{Drawing, Place, read_drawing},
-    rtl::RtlScript,
     running::{Told, told},
 };
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
 use std::{collections::HashMap, ops::Range, sync::Arc};
+use unicode_bidi::{BidiClass, bidi_class};
 use unicode_script::{Script, UnicodeScript};
 use write_doc::{
-    NoteRef, Snapshot,
+    NoteRef, RtlScript, Snapshot,
     code::Code,
+    depths,
     field::{self, Field, LinkTo},
     format::{Baseline, CellText, CharFormat, Formats, ParaFormat, Rgb, TabAlign, leader},
     model::{NodeId, OBJECT, Obj, ObjKind, Para, Props},
@@ -541,21 +542,14 @@ enum Slot {
     Complex,
 }
 
-fn slot(c: char, rtl: bool) -> Slot {
-    let n = c as u32;
-    if rtl {
-        return Slot::Complex;
-    }
-    match n {
+fn slot(c: char) -> Slot {
+    match c as u32 {
         0..=0x7F => Slot::Ascii,
         0x80..=0x58F => Slot::HAnsi,
-        0x590..=0x8FF
-        | 0x900..=0xDFF
-        | 0xE00..=0xEFF
-        | 0x1000..=0x109F
-        | 0x1780..=0x17FF
-        | 0xFB1D..=0xFDFF
-        | 0xFE70..=0xFEFF => Slot::Complex,
+        // The font for right-to-left text is for what a file says is such text, and not for its letters. Then all four
+        // are that one.
+        0x590..=0x7BF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE => Slot::Ascii,
+        0x900..=0xEFF | 0x1000..=0x109F | 0x1780..=0x17FF => Slot::Complex,
         0x1100..=0x11FF
         | 0x2E80..=0xA4CF
         | 0xA960..=0xA97F
@@ -607,15 +601,14 @@ impl Looks<'_> {
 }
 
 fn look(fonts: &mut Fonts, f: &Arc<CharFormat>, slot: Slot, small: bool) -> Option<Look> {
-    let complex = slot == Slot::Complex;
     let name = match slot {
         Slot::Ascii => &f.ascii,
         Slot::HAnsi => &f.hansi,
         Slot::East => &f.east,
         Slot::Complex => &f.complex,
     };
-    let (bold, italic, size) = if complex { (f.bold_cs, f.italic_cs, f.size_cs) } else { (f.bold, f.italic, f.size) };
-    let id = fonts.named(name, bold, italic)?;
+    let size = f.size;
+    let id = fonts.named(name, f.bold, f.italic)?;
     let face = fonts.face(id);
     // Raised and lowered text does not make the line taller, but moved text does (LH-11).
     let own = face.family.eq_ignore_ascii_case(name.trim());
@@ -687,7 +680,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
 
     let text: String = d.shown.iter().map(|s| s.c).collect();
     let breaks = break_places(&d.shown, &text, a.formats.mode);
-    let levels = levels(&d.shown, &text, format.bidi);
+    let levels = levels(&d, &text, format.bidi);
 
     // Pick a look for every character, then shape stretches that share one.
     let mut looks = Looks { fonts, formats: &d.formats, made: HashMap::new(), other: HashMap::new(), list: vec![] };
@@ -696,7 +689,7 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
     let mut words = Words::new(&d);
     for (i, s) in d.shown.iter().enumerate() {
         let f = &d.formats[usize::from(s.format)];
-        let slot = slot(s.c, f.rtl);
+        let slot = slot(s.c);
         let mut look = looks.of(s.format, slot, s.small)?;
         let mut c = s.c;
         if let Some(face) = words.face(i, looks.fonts) {
@@ -716,10 +709,9 @@ pub fn shape(p: &Para, format: &ParaFormat, a: &Around, fonts: &mut Fonts) -> Op
                 } else if matches!(c, '\u{A0}' | '\u{202F}' | '\u{2007}') {
                     c = ' ';
                 }
-                let (bold, italic) = if slot == Slot::Complex { (f.bold_cs, f.italic_cs) } else { (f.bold, f.italic) };
                 if !looks.fonts.face(face).has(c)
                     && !is_ignorable(c)
-                    && let Some(other) = looks.fonts.fallback(c, bold, italic)
+                    && let Some(other) = looks.fonts.fallback(c, f.bold, f.italic)
                 {
                     look = looks.with(look, other);
                 }
@@ -888,17 +880,14 @@ impl<'a> Words<'a> {
         let alike = |s: &Shown| {
             let g = &self.d.formats[usize::from(s.format)];
             s.format == first.format
-                || (g.complex == f.complex
-                    && (g.bold_cs, g.italic_cs) == (f.bold_cs, f.italic_cs)
-                    && g.size_cs == f.size_cs)
+                || (g.ascii == f.ascii && (g.bold, g.italic) == (f.bold, f.italic) && g.size == f.size)
         };
         let more = |s: &&Shown| s.kind == Kind::Text && s.small == first.small && goes_on(s.c, own) && alike(s);
         self.end = i + 1 + if own.is_some() { shown[i + 1..].iter().take_while(more).count() } else { 0 };
         let tried = self.tried.take().filter(|t| (t.0, t.1) == (first.format, script));
-        let (.., faces) =
-            self.tried.insert(tried.unwrap_or_else(|| {
-                (first.format, script, fonts.for_words(&f.complex, script, f.bold_cs, f.italic_cs))
-            }));
+        let (.., faces) = self.tried.insert(
+            tried.unwrap_or_else(|| (first.format, script, fonts.for_words(&f.ascii, script, f.bold, f.italic))),
+        );
         // Letters of two fonts do not join, so one of them has to have all of the word (RL-01).
         let word = || shown[i..self.end].iter().map(|s| s.c).filter(|c| !is_ignorable(*c));
         self.face = faces.iter().copied().find(|id| word().all(|c| fonts.face(*id).has(c)));
@@ -1117,14 +1106,47 @@ fn break_places(shown: &[Shown], text: &str, mode: u32) -> Vec<bool> {
     out
 }
 
-fn levels(shown: &[Shown], text: &str, rtl: bool) -> Vec<u8> {
-    let plain = !rtl && text.chars().all(|c| !matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF));
+/// How deep each character is in text that runs the other way: even from left to right, and odd from right to left.
+fn levels(d: &Display, text: &str, bidi: bool) -> Vec<u8> {
+    let turned = d.formats.iter().any(|f| f.rtl);
+    let plain = !bidi && !turned && text.chars().all(|c| !matches!(c as u32, 0x590..=0x8FF | 0x200F | 0x202B | 0x202E | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF));
     if plain {
-        return vec![0; shown.len()];
+        return vec![0; d.shown.len()];
     }
-    let base = if rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
-    // Line breaks would start a new paragraph for the algorithm.
-    let text = text.replace('\n', " ");
-    let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(base));
-    text.char_indices().map(|(b, _)| info.levels[b].number()).collect()
+    let mut line: Vec<char> = text.chars().collect();
+    if turned {
+        turn_signs(&mut line, |i| d.formats[usize::from(d.shown[i].format)].rtl);
+    }
+    depths(&line, bidi)
+}
+
+/// RL-07: puts a mark that runs from right to left in the place of each sign and space that is in such a run, so that
+/// it goes the same way. Numbers keep what belongs to them.
+fn turn_signs(line: &mut [char], rtl: impl Fn(usize) -> bool) {
+    use BidiClass::{AL, AN, CS, EN, ES, ET, L, ON, R, WS};
+    let class: Vec<BidiClass> = line.iter().map(|c| bidi_class(*c)).collect();
+    // The last letter so far, which numbers go by.
+    let mut last = L;
+    // Where the signs such as % end that stand side by side here, and whether a number is next to them.
+    let mut signs = (0, false);
+    for (i, own) in class.iter().copied().enumerate() {
+        if matches!(own, L | R | AL) {
+            last = own;
+        }
+        if own == ET && i >= signs.0 {
+            let end = i + class[i..].iter().take_while(|c| **c == ET).count();
+            signs = (end, class.get(end) == Some(&EN) || (i > 0 && class[i - 1] == EN));
+        }
+        let beside = || Some((*class.get(i.checked_sub(1)?)?, *class.get(i + 1)?));
+        let of_number = match own {
+            ES => last != AL && beside() == Some((EN, EN)),
+            CS => matches!(beside(), Some((EN, EN) | (AN, AN))),
+            ET => last != AL && signs.1,
+            WS | ON => false,
+            _ => true,
+        };
+        if !of_number && rtl(i) {
+            line[i] = if last == AL { '\u{61C}' } else { '\u{200F}' };
+        }
+    }
 }

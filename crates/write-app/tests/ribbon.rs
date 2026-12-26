@@ -310,6 +310,8 @@ const PARAGRAPHS: &[Case] = &[
     ("Justify", "<jc val=\"both\"/>"),
     ("Increase Indent", "<ind left=\"720\"/>"),
     ("Increase Indent; Decrease Indent", "!<ind"),
+    ("Right-to-Left Text Direction", "<bidi/>"),
+    ("Right-to-Left Text Direction; Left-to-Right Text Direction", "!<bidi/>"),
     ("Line and Paragraph Spacing > 1.0", "line=\"240\""),
     ("Line and Paragraph Spacing > 1.15", "line=\"276\""),
     ("Line and Paragraph Spacing > 1.5", "line=\"360\""),

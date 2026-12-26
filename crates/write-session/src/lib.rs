@@ -5,6 +5,7 @@ mod caret;
 mod case;
 mod chapters;
 mod citations;
+mod direction;
 mod file;
 mod find;
 mod format;

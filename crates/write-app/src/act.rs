@@ -277,8 +277,10 @@ pub enum Act {
     Ground(Option<Paint>),
     /// A line from one side of the text to the other.
     Rule,
-    /// Aligns paragraphs, or back to the left when they are so already.
+    /// Aligns paragraphs, or back to the side where lines begin when they are so already.
     Align(Align),
+    /// Lets paragraphs run from right to left, or back when they do so already.
+    FromRight(bool),
     /// Moves the selected headings and items of lists one level down, or else up. Other text becomes a heading.
     LevelParas(bool),
     /// Moves the selected paragraphs past the one after them, or else past the one before.
@@ -618,6 +620,8 @@ fn keys() -> Vec<(&'static str, Act, Place)> {
         ("ctrl-e", Align(self::Align::Center), None),
         ("ctrl-r", Align(self::Align::Right), None),
         ("ctrl-j", Align(self::Align::Justify), None),
+        // Word has Ctrl with one of the two Shift keys, which look the same to a window here.
+        ("ctrl-shift-r", FromRight(true), None),
         ("ctrl-m", Paras(vec![ParaChange::Deeper(true)]), None),
         ("ctrl-shift-m", Paras(vec![ParaChange::Deeper(false)]), None),
         ("alt-shift-left", LevelParas(false), None),

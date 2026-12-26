@@ -3,6 +3,7 @@
 //!
 //! Rule numbers such as ST-05 refer to `docs/riset/03-aturan-tata-letak-word.md`.
 use crate::{
+    direction::theme_script,
     document::Snapshot,
     model::{Block, Group, GroupKind, IdMap, NodeId, Para, Props, Story, key_of},
     numbering::{Counters, Label, Numbering},
@@ -139,17 +140,17 @@ pub enum Baseline {
 /// Fully resolved character formatting. Sizes are in points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharFormat {
-    /// Fonts for basic Latin, other European, East Asian and right-to-left text.
+    /// Fonts for basic Latin, other European, East Asian and right-to-left text. In a run that says it is of the last
+    /// kind, all of them are the font for that.
     pub ascii: Arc<str>,
     pub hansi: Arc<str>,
     pub east: Arc<str>,
     pub complex: Arc<str>,
+    /// Files have the size, the weight, the slant and the language twice, once more for right-to-left text. Those are
+    /// here that go with what the run says it is, whatever its letters are (RL-08).
     pub size: f32,
-    pub size_cs: f32,
     pub bold: bool,
     pub italic: bool,
-    pub bold_cs: bool,
-    pub italic_cs: bool,
     pub caps: bool,
     pub small_caps: bool,
     pub strike: bool,
@@ -172,7 +173,7 @@ pub struct CharFormat {
     pub kern_from: Option<f32>,
     pub ligatures: bool,
     pub hidden: bool,
-    /// Treat as right-to-left or complex script whatever the characters are.
+    /// Runs from right to left, with all that has no direction of its own.
     pub rtl: bool,
     pub lang: Arc<str>,
     /// The character style, by id.
@@ -453,6 +454,8 @@ pub struct Formats {
     default_table: Option<Arc<str>>,
     pub numbering: Numbering,
     theme: Arc<Theme>,
+    /// The letters that the fonts of the theme for complex text are for.
+    complex_script: &'static str,
     /// Word's compatibility mode. 15 is current; lower means an older layout.
     pub mode: u32,
     pub default_tab: f32,
@@ -533,6 +536,20 @@ pub fn twips(s: &str) -> Option<f32> {
         return s[..s.len() - u.len()].trim().parse::<f32>().ok().map(|n| n * f);
     }
     s.trim().parse::<f32>().ok().map(|n| n / 20.0)
+}
+
+/// Whether text takes its look from the settings for right-to-left text: what is said twice in files (RL-08).
+pub(crate) fn is_twin(m: &BTreeMap<String, El>) -> bool {
+    ["rtl", "cs"].iter().any(|k| on(m.get(*k)) == Some(true))
+}
+
+/// Where a file says which language letters are in.
+pub(crate) fn lang_key(m: &BTreeMap<String, El>) -> &'static str {
+    if is_twin(m) { "w:bidi" } else { "w:val" }
+}
+
+pub(crate) fn language(m: &BTreeMap<String, El>) -> Option<&str> {
+    m.get("lang")?.attr(lang_key(m)).filter(|l| !l.is_empty())
 }
 
 pub(crate) fn on(e: Option<&El>) -> Option<bool> {
@@ -721,6 +738,9 @@ impl Formats {
             default_table: default_of("table"),
             numbering: Numbering::new(snap),
             theme: snap.theme.clone(),
+            complex_script: theme_script(
+                snap.settings.get("themeFontLang").as_ref().and_then(|e| e.attr("w:bidi")).unwrap_or(""),
+            ),
             mode,
             default_tab: snap
                 .settings
@@ -740,8 +760,8 @@ impl Formats {
     /// What text looks different with than it did with the definitions from before. `None` when that can be
     /// all of it.
     pub fn changed_since(&self, old: &Formats) -> Option<Changed> {
-        let all =
-            |f: &Formats| (f.default_para.clone(), f.default_table.clone(), f.mode, f.default_tab, f.auto_hyphenate);
+        let names = |f: &Formats| (f.default_para.clone(), f.default_table.clone(), f.complex_script);
+        let all = |f: &Formats| (names(f), f.mode, f.default_tab, f.auto_hyphenate);
         if self.defaults != old.defaults || all(self) != all(old) || !Arc::ptr_eq(&self.theme, &old.theme) {
             return None;
         }
@@ -1045,12 +1065,21 @@ impl Formats {
         let font = |theme: &str, plain: &str| -> Option<Arc<str>> {
             let f = fonts?;
             f.attr(theme)
-                .and_then(|t| self.theme.font(t))
+                .and_then(|t| self.theme.font(t, self.complex_script))
                 .or_else(|| f.attr(plain).filter(|n| !n.is_empty()).map(Arc::from))
         };
         let ascii = font("w:asciiTheme", "w:ascii")
             .or_else(|| font("w:hAnsiTheme", "w:hAnsi"))
             .unwrap_or_else(|| "Times New Roman".into());
+        let complex = font("w:cstheme", "w:cs").unwrap_or_else(|| ascii.clone());
+        let twin = is_twin(&m);
+        let [ascii, hansi, east] = if twin {
+            [(); 3].map(|()| complex.clone())
+        } else {
+            let hansi = font("w:hAnsiTheme", "w:hAnsi").unwrap_or_else(|| ascii.clone());
+            let east = font("w:eastAsiaTheme", "w:eastAsia").unwrap_or_else(|| ascii.clone());
+            [ascii, hansi, east]
+        };
         let u = m.get("u");
         let underline = match u.and_then(El::val) {
             None | Some("none") => None,
@@ -1066,18 +1095,16 @@ impl Formats {
             Some(v) => Some((LineStyle::Single, v == "thick")),
         };
         let size = half("sz").filter(|s| *s > 0.0).unwrap_or(10.0);
+        let size = half("szCs").filter(|s| twin && *s > 0.0).unwrap_or(size);
         let kern_from = half("kern").filter(|k| *k > 0.0);
         CharFormat {
-            hansi: font("w:hAnsiTheme", "w:hAnsi").unwrap_or_else(|| ascii.clone()),
-            east: font("w:eastAsiaTheme", "w:eastAsia").unwrap_or_else(|| ascii.clone()),
-            complex: font("w:cstheme", "w:cs").unwrap_or_else(|| ascii.clone()),
             ascii,
+            hansi,
+            east,
+            complex,
             size,
-            size_cs: half("szCs").filter(|s| *s > 0.0).unwrap_or(size),
-            bold: flag("b"),
-            italic: flag("i"),
-            bold_cs: flag("bCs"),
-            italic_cs: flag("iCs"),
+            bold: flag(if twin { "bCs" } else { "b" }),
+            italic: flag(if twin { "iCs" } else { "i" }),
             caps: flag("caps"),
             small_caps: flag("smallCaps"),
             strike: flag("strike"),
@@ -1107,8 +1134,8 @@ impl Formats {
             kern_from,
             ligatures: m.get("w14_ligatures").and_then(|e| e.attr("w14:val")).is_some_and(|v| v != "none"),
             hidden: flag("vanish"),
-            rtl: flag("rtl") || flag("cs"),
-            lang: m.get("lang").and_then(El::val).unwrap_or("en-US").into(),
+            rtl: flag("rtl"),
+            lang: language(&m).or_else(|| m.get("lang")?.val()).unwrap_or("en-US").into(),
             style: m.get("rStyle").and_then(El::val).map(Arc::from),
         }
     }

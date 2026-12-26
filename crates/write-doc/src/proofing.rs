@@ -2,9 +2,8 @@
 use crate::{
     Editor, Result, Snapshot,
     field::{Field, Mark, pass},
-    format::{CellText, Formats, on},
+    format::{CellText, Formats, language, on},
     model::{IdMap, Para, Props},
-    xml::El,
 };
 use std::{ops::Range, sync::Arc};
 
@@ -20,7 +19,7 @@ pub struct Proofing {
 }
 
 /// What [`Proofing`] is made of.
-const PARTS: [&str; 4] = ["lang", "noProof", "i", "vanish"];
+const PARTS: [&str; 6] = ["lang", "rtl", "cs", "noProof", "i", "vanish"];
 
 /// The setting that keeps the marks of mistakes out of sight.
 const HIDES: &str = "hideSpellingErrors";
@@ -30,12 +29,7 @@ impl Formats {
     pub fn proofing(&self, style: &str, cell: Option<&CellText>, run: &Props) -> Proofing {
         let all = self.letters(style, cell, run);
         let is = |key: &str| on(all.get(key)).unwrap_or(false);
-        Proofing {
-            language: all.get("lang").and_then(El::val).filter(|l| !l.is_empty()).map(Arc::from),
-            skip: is("noProof"),
-            italic: is("i"),
-            hidden: is("vanish"),
-        }
+        Proofing { language: language(&all).map(Arc::from), skip: is("noProof"), italic: is("i"), hidden: is("vanish") }
     }
 
     /// Whether all letters are read as they were with the definitions from before, whatever else changed.

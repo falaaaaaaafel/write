@@ -166,6 +166,11 @@ impl Amount {
         self.show(&self.was, cx);
     }
 
+    /// Gives it another name, as when it is about something else now.
+    pub fn call(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        self.field.update(cx, |f, cx| f.call(name.into(), cx));
+    }
+
     pub fn measure(&self) -> Measure {
         self.measure
     }
