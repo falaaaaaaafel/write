@@ -16,6 +16,8 @@ APART = {"tests", "test", "examples", "benches", "fuzz", "target"}
 # Most libraries say "MIT OR Apache-2.0" and leave the files in the folder above, which is not part of what is
 # published. These are the texts to go by then, from `anyhow`, which does come with them.
 COMMON = {"MIT": "LICENSE-MIT", "Apache-2.0": "LICENSE-APACHE"}
+# For the others that come without one: `<name of the library>.txt`, copied from where the library is made.
+COPIED = pathlib.Path(__file__).parent / "licences"
 
 
 def cargo(*args):
@@ -43,12 +45,20 @@ def main():
     folder = {(p["name"], p["version"]): pathlib.Path(p["manifest_path"]).parent for p in found}
     anyhow = next(f for (name, _), f in folder.items() if name == "anyhow")
     common = {licence: (anyhow / file).read_text().strip() for licence, file in COMMON.items()}
+    # Two libraries that are made in one place have the licence of that place.
+    beside = {}
+    for p in found:
+        if p["repository"]:
+            beside.setdefault(p["repository"], []).extend(texts(folder[p["name"], p["version"]]))
     shared, bare = {}, []
     for p in found:
         name = f"{p['name']} {p['version']}"
         own = texts(folder[p["name"], p["version"]])
         if not own:
+            copied = COPIED / f"{p['name']}.txt"
             own = [text for k, text in common.items() if k in (p["license"] or "")][:1]
+            own = own or beside.get(p["repository"], [])[:1]
+            own = own or ([copied.read_text("utf-8").strip()] if copied.is_file() else [])
             if not own:
                 bare.append(name)
         for text in own:
