@@ -449,6 +449,9 @@ fn nothing_else_happens_while_zotero_works(cx: &mut TestAppContext) {
     assert_eq!(app.text(), "Birds \n");
     go.send(()).unwrap();
     wait(&mut app, "it asks", |app| app.question().is_some());
+    // Only an answer takes the question away: Zotero waits for one.
+    app.keys("ctrl-s ctrl-b ctrl-z");
+    assert!(app.question().is_some());
     app.tap("Yes");
     wait(&mut app, "it tells", |app| app.shows("OK"));
     app.keys("escape");

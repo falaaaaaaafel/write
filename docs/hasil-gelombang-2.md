@@ -15,6 +15,9 @@ peninjau di [pemeriksaan-3.md](pemeriksaan-3.md).
 | Gagal buka atau macet: 0 | **Lolos.** Tidak ada, juga pada berkas yang sengaja dirusak |
 | Setiap perintah di ribbon punya uji | **Lolos.** `crates/write-app/tests/ribbon.rs` gagal bila ada tombol yang belum diuji |
 
+Selain itu, 12.000 rangkaian perintah acak dijalankan pada kode akhir. Setiap kali kursornya tetap terlihat, isi berkas
+sama dengan isi jendela, dan "Undo" kembali ke awal.
+
 Kecepatan diukur di mesin virtual dengan 4 inti, tanpa kartu grafis, dan versi teroptimasi. Tabel panjang sembilan halaman
 juga di bawah batas pada nilai tengahnya (18 ms, dan 25 ms dengan pembaca layar), tetapi yang paling lambat 50 dan 56 ms.
 
@@ -104,7 +107,7 @@ Dicoba dengan Zotero 9.0.6 di komputer yang sama:
   sampai huruf miringnya.
 - Sitasi yang ada terbuka di dialog Zotero dengan sumber yang benar, dan membatalkannya tidak mengubah dokumen.
 
-Percobaan ini menemukan dua kesalahan yang tidak terlihat dengan tiruan; keduanya sudah diperbaiki dan punya uji.
+Percobaan ini menemukan tiga kesalahan yang tidak terlihat dengan tiruan; ketiganya sudah diperbaiki dan punya uji.
 
 ## Yang masih berbeda
 

@@ -37,7 +37,9 @@ fn why(fault: Fault) -> &'static str {
             "Zotero is not open. Start it on this computer, and try again. If it is open, check that \
              Settings, Advanced allows other programs on this computer to communicate with it."
         }
-        Fault::Busy => "Zotero is still busy with another document. Close its open windows, and try again.",
+        Fault::Busy => {
+            "Zotero is still busy with another document. Close its open windows and try again. If that does not help, restart Zotero."
+        }
         _ => "Zotero stopped answering, so the document stays as it was. Try again, or start Zotero anew.",
     }
 }
@@ -113,6 +115,7 @@ impl Shell {
 
     /// Gives Zotero the answer to its question.
     pub(crate) fn tell_zotero(&mut self, answer: i64, w: &mut Window, cx: &mut Context<Self>) {
+        self.question = None;
         if let Some(z) = &self.zotero {
             let _ = z.say.try_send(Some(json!(answer)));
             w.focus(&z.focus, cx);

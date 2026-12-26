@@ -303,9 +303,10 @@ impl Shell {
         }
         // The document waits until Zotero is through.
         if self.zotero.is_some() {
-            let asked = self.question.take().is_some();
+            // It waits for an answer to what it asked, so nothing else takes the question away.
+            let asked = self.question.is_some();
             match act {
-                Act::TellZotero(answer) => self.tell_zotero(*answer, w, cx),
+                Act::TellZotero(answer) if asked => self.tell_zotero(*answer, w, cx),
                 // To close a question of Zotero is to say no, or that it was read.
                 Act::Escape if asked => self.tell_zotero(0, w, cx),
                 Act::Escape | Act::LeaveZotero => self.leave_zotero(w, cx),

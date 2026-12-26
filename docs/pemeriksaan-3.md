@@ -372,6 +372,7 @@ ditemukan oleh Zotero sungguhan.
 | Isi sel gabungan menimpa garis baris terakhirnya bila sel-selnya berjarak | Berhenti di atasnya |
 | Daftar pustaka baru dari Zotero langsung lenyap, karena Zotero diberi tahu bahwa daftarnya kosong | Tetap ada |
 | Menyegarkan dari Zotero menandai dokumen "berubah" walaupun tidak ada yang berubah | Hanya bila ada isi yang berubah |
+| Menekan pintasan seperti Ctrl+S saat Zotero bertanya membuang pertanyaannya, lalu Write dan Zotero saling menunggu | Hanya jawaban yang menutup pertanyaan |
 
 ### Belum
 
