@@ -6,7 +6,8 @@
 Needs fontTools. The originals, with the commit they came from, are listed in SOURCES. Nothing is
 drawn anew: fonts with axes are fixed at the weights that Write uses, the stand-ins for Microsoft's
 fonts keep only what right-to-left text needs and have their widest letters drawn narrower, and
-the Madina font gets the curves that every system can draw.
+the Madina font gets the curves that every system can draw, a space for text whose lines are not
+filled, and two signs under the numbers that other texts of the Qur'an have for them.
 """
 
 import copy
@@ -220,6 +221,20 @@ def with_simple_curves(font):
     return font
 
 
+def for_any_text(font):
+    """Makes the Madina font fit for text that is not set line by line as in a printed mushaf."""
+    # Its own space is as narrow as it can get in a full line. This is that of the font of the King Fahd Complex, whose
+    # letters are as wide.
+    font["hmtx"].metrics["space"] = (220, 0)
+    # The mushaf of Madinah has a filled dot for both, under a letter that leans and over one that is said with the lips
+    # only. The Tanzil text has the signs with an empty one, once each.
+    for table in font["cmap"].tables:
+        if table.isUnicode():
+            table.cmap[0x6EA] = table.cmap[0x65C]
+            table.cmap[0x6EB] = table.cmap[0x6EC]
+            table.cmap[0xA0] = table.cmap[0x20]
+
+
 def main():
     old, new = Path(sys.argv[1]), Path(sys.argv[2])
     made = []
@@ -250,6 +265,7 @@ def main():
             keep(font, f"{family}RtlCF-{style}.ttf")
     font = instancer.instantiateVariableFont(TTFont(old / "madina.otf"), {"SCLX": 100})
     font = with_simple_curves(font)
+    for_any_text(font)
     cut(font, None)
     keep(font, "DigitalKhattNewMadina-Regular.ttf")
     for name in made:
