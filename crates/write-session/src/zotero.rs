@@ -25,10 +25,15 @@ impl Session {
         if !talk.has_news() {
             return Ok(());
         }
+        let before = self.snapshot().clone();
         self.as_one(|s| {
             s.beside_text(|e, _, moved| Ok(e.heed_zotero(talk, moved)?.map(Selection::caret)))?;
             s.beside_text(|e, _, moved| e.say_for_zotero(talk, moved).map(|()| None))?;
-            s.around_text(|e, _, moved| e.move_for_zotero(talk, moved).map(|()| None))
+            s.around_text(|e, _, moved| e.move_for_zotero(talk, moved).map(|()| None))?;
+            if s.snapshot().same(&before) {
+                return Ok(());
+            }
+            s.beside_text(|e, _, _| e.keep_zotero_session(talk).map(|()| None))
         })
     }
 }

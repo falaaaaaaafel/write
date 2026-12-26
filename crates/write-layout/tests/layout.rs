@@ -62,6 +62,28 @@ fn lh16_only_letters_make_a_line_higher() {
     // Without letters they are all there is.
     near(height(""), 27.6);
     near(height(&tab), 27.6);
+    // At the end of a paragraph that is the mark, however large the tab before it is.
+    near(body(&lay(&open(&format!("<w:p>{tab}</w:p>"))))[0].height, 11.5);
+}
+
+/// Measured in Word: a line of the grid is 18 points, and the text is in the middle of all the room that its line has.
+#[test]
+fn lh12_text_is_in_the_middle_of_whole_steps_of_the_grid() {
+    let seen = |line: u32, grid: &str| {
+        let ppr = format!("<w:spacing w:line=\"{line}\" w:lineRule=\"auto\"/>");
+        let l = lay(&open(&format!("{}{}<w:sectPr>{grid}</w:sectPr>", p(&ppr, "one"), p(&ppr, "two"))));
+        let b = body(&l);
+        (b[1].top - b[0].top, b[0].base)
+    };
+    let (free, base) = seen(240, "");
+    near(free, 11.5);
+    for (line, step) in [(240, 18.0), (360, 27.0), (480, 36.0)] {
+        let (pitch, low) = seen(line, "<w:docGrid w:type=\"lines\" w:linePitch=\"360\"/>");
+        near(pitch, step);
+        near(low - base, (step - free) / 2.0);
+    }
+    // Without a type there is no grid.
+    near(seen(240, "<w:docGrid w:linePitch=\"360\"/>").0, 11.5);
 }
 
 /// Measured in Word: scraped italian_project_proposal.
@@ -204,6 +226,20 @@ fn sp13_space_above_and_below_a_table() {
     let plain = body(&lay(&open(&format!("{}{}", table("", &[("", vec![p("", "auto")])]), p("", "auto")))));
     near(b[0].top, plain[0].top);
     near(b[1].top, plain[1].top + 14.0);
+    // It is also so where a paragraph stays with a table: on the first page there is room for both without that space.
+    let last = |props: &str| p(&format!("<w:keepNext/><w:spacing w:after=\"600\"/>{props}"), "last");
+    let on = |props: &str| {
+        let text = some("line", 57) + &last(props) + &table("", &[("", vec![p("", "cell")])]);
+        body(&lay(&open(&text))).into_iter().find(|l| l.text == "last").unwrap().page
+    };
+    assert_eq!((on(""), on("<w:contextualSpacing/>")), (1, 0));
+    // The line below a paragraph keeps its room.
+    let line = "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"10\"/></w:pBdr>";
+    let top = |props: &str| {
+        let text = p(&format!("{props}<w:contextualSpacing/>"), "above") + &table("", &[("", vec![p("", "cell")])]);
+        body(&lay(&open(&text)))[1].top
+    };
+    near(top(line) - top(""), 11.0);
 }
 
 /// Measured in three documents of Word 2010: after a page break there is nothing left of the space before, and
@@ -308,7 +344,14 @@ fn sc13_a_break_before_the_end_of_a_section_starts_no_page_of_its_own() {
     assert_eq!(pages(&format!("<w:p>{page}</w:p>{mark}</w:p>"), "continuous"), (2, 1));
     // Two breaks still leave an empty page.
     assert_eq!(pages(&format!("<w:p>{page}{page}</w:p>{mark}</w:p>"), "nextPage"), (3, 2));
+    // Word leaves a bookmark where one stopped, and that is nothing to see.
+    assert_eq!(pages(&format!("<w:p>{page}</w:p>{mark}{GO_BACK}</w:p>"), "nextPage"), (2, 1));
+    assert_eq!(pages(&format!("<w:p>{page}</w:p>{mark}{STRAY}</w:p>"), "nextPage"), (2, 1));
 }
+
+/// What the converters of some companies write there.
+const STRAY: &str = "<w:rPr/>";
+const GO_BACK: &str = "<w:bookmarkStart w:id=\"0\" w:name=\"_GoBack\"/><w:bookmarkEnd w:id=\"0\"/>";
 
 /// The settings of a document made for a version of Word: 14 is Word 2010, and 15 what came after.
 fn made_for(mode: u32) -> String {
@@ -337,9 +380,13 @@ fn pg16_a_page_break_needs_room_only_when_it_is_all_there_is_in_a_paragraph() {
 /// Measured in Word in a law of 167 pages, where paragraphs that stay with the next one come before it.
 #[test]
 fn sc14_the_empty_end_of_a_section_needs_no_room() {
-    let end = "<w:p><w:pPr><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:pPr></w:p>";
-    assert_eq!(after_a_full_page(15, "", end), 1);
-    assert_eq!(after_a_full_page(14, "<w:keepNext/>", end), 1);
+    let end = |inside: &str| {
+        format!("<w:p><w:pPr><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:pPr>{inside}</w:p>")
+    };
+    assert_eq!(after_a_full_page(15, "", &end("")), 1);
+    assert_eq!(after_a_full_page(14, "<w:keepNext/>", &end("")), 1);
+    assert_eq!(after_a_full_page(15, "", &end(GO_BACK)), 1);
+    assert_eq!(after_a_full_page(15, "", &end(STRAY)), 1);
 }
 
 #[test]
@@ -544,6 +591,8 @@ fn tl30_lines_that_belong_together_have_widths_of_their_own() {
     same(line("thinThickSmallGap", 24), 4.5, &[(0.0, 3.0), (3.75, 0.75)]);
     same(line("thickThinSmallGap", 12), 3.0, &[(0.0, 0.75), (1.5, 1.5)]);
     same(line("thinThickMediumGap", 24), 6.0, &[(0.0, 3.0), (4.5, 1.5)]);
+    same(line("thinThickThinSmallGap", 24), 6.0, &[(0.0, 0.75), (1.5, 3.0), (5.25, 0.75)]);
+    same(line("thinThickThinMediumGap", 24), 9.0, &[(0.0, 1.5), (3.0, 3.0), (7.5, 1.5)]);
 }
 
 /// Measured in Word in the document persian_isfahan_livestock_statistics.
@@ -896,6 +945,42 @@ fn hd12_text_in_a_header_goes_around_what_floats_in_it() {
     near(text.1, 36.0 + 43.0);
 }
 
+/// Not measured: there is no place on the page beside or below it, so the text stays where it is.
+#[test]
+fn hd12_a_picture_as_large_as_the_page_does_not_push_the_header_off_it() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    for wrap in ["<wp:wrapSquare wrapText=\"bothSides\"/>", "<wp:wrapTopAndBottom/>"] {
+        let object = float(wrap, 0, 0, 596, 842);
+        let header = format!("<w:hdr><w:p>{object}<w:r><w:t>head</w:t></w:r></w:p></w:hdr>");
+        let l = lay(&open_with(&[("header1.xml", "header", header)], &format!("{}{sect}", some("line", 30))));
+        near(lines(&l).iter().find(|l| l.text == "head").unwrap().top, 36.0);
+        assert_eq!(whole(&l, "line", 30), [30], "{wrap}");
+    }
+}
+
+/// It takes more lines beside a picture than without it, and all of them are drawn.
+#[test]
+fn hd12_no_words_are_lost_beside_a_picture_in_a_header() {
+    let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let object = float("<wp:wrapSquare wrapText=\"bothSides\"/>", 72, 36, 300, 30);
+    let words = (0..30).map(|n| format!("word{n}")).collect::<Vec<_>>().join(" ");
+    let long = format!("<w:p>{object}<w:r><w:t>{words}</w:t></w:r></w:p>");
+    let cells = table("", &[("", vec![p("", "cell"), p("", "cell")])]);
+    let header = format!("<w:hdr>{long}{}{cells}{}</w:hdr>", p("", "between"), p("", "last"));
+    let l = lay(&open_with(&[("header1.xml", "header", header)], &format!("{}{sect}", p("", "text"))));
+    let all = lines(&l);
+    let of = |name: &str| all.iter().find(|l| l.text == name).unwrap_or_else(|| panic!("no {name} in {all:?}")).top;
+    let said: Vec<_> = all.iter().filter(|l| l.text.starts_with("word")).collect();
+    assert_eq!(said.iter().map(|l| l.text.trim_end()).collect::<Vec<_>>().join(" "), words);
+    // What comes after it is below it, also a table.
+    let end = said.iter().map(|l| l.top + l.height).fold(0.0, f32::max);
+    assert!(end > 60.0 && said[0].top < 40.0);
+    near(of("between"), end);
+    let border = 1.0;
+    near(of("cell"), end + 11.5 + border);
+    assert!(of("last") > of("cell") + 11.4 && of("text") > of("last") + 11.4);
+}
+
 #[test]
 fn hd08_a_table_in_a_header_goes_below_a_frame_and_text_beside_it() {
     let sect = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdT0\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
@@ -1228,7 +1313,18 @@ fn frame(l: &Layout, page: usize) -> Vec<[f32; 4]> {
 /// A page of a file from a set that docx4j measured in Word: A4 with margins of 72 points, headers at 35.4 points
 /// and thin lines on all sides at 24 points from the text.
 fn framed(attrs: &str, sides: &[&str], more: &str, parts: &[(&str, &str, String)], settings: &str) -> Layout {
-    let line = |s: &&str| format!("<w:{s} w:val=\"single\" w:sz=\"4\" w:space=\"24\" w:color=\"000000\"/>");
+    framed_by(("single", 4), attrs, sides, more, parts, settings)
+}
+
+fn framed_by(
+    (style, size): (&str, u32),
+    attrs: &str,
+    sides: &[&str],
+    more: &str,
+    parts: &[(&str, &str, String)],
+    settings: &str,
+) -> Layout {
+    let line = |s: &&str| format!("<w:{s} w:val=\"{style}\" w:sz=\"{size}\" w:space=\"24\" w:color=\"000000\"/>");
     let borders: String = sides.iter().map(line).collect();
     let refs: String =
         (0..parts.len()).map(|n| format!("<w:{}Reference w:type=\"default\" r:id=\"rIdT{n}\"/>", parts[n].1)).collect();
@@ -1263,6 +1359,20 @@ fn pb01_lines_around_pages_are_where_word_draws_them() {
     assert!(two("").iter().all(|r| (r[0] - 72.0).abs() < 0.3 && (r[2] - 523.4).abs() < 0.3), "{:?}", two(""));
     let page = two(" w:offsetFrom=\"page\"");
     assert!(page.iter().all(|r| r[0].abs() < 0.3 && (r[2] - 595.3).abs() < 0.3), "{page:?}");
+}
+
+/// Measured in Word in the document 046eaac0a6: the thick line is at the top and at the left on every side.
+#[test]
+fn tl30_lines_around_pages_can_be_of_two_widths() {
+    let l = framed_by(("thinThickMediumGap", 24), "", &["top", "bottom"], "", &[], "");
+    let all: Vec<_> = frame(&l, 0).into_iter().map(|r| (r[1], r[3])).collect();
+    // The inner edge is 24 points from the text.
+    let (top, bottom) = (72.0 - 24.0, 841.9 - 72.0 + 24.0);
+    let want = [(top - 6.0, top - 3.0), (top - 1.5, top), (bottom, bottom + 3.0), (bottom + 4.5, bottom + 6.0)];
+    for (from, to) in want {
+        assert!(all.iter().any(|r| (r.0 - from).abs() < 0.1 && (r.1 - to).abs() < 0.1), "{from} to {to}: {all:?}");
+    }
+    assert_eq!(all.len(), want.len());
 }
 
 #[test]
@@ -1990,6 +2100,68 @@ fn tl23_cells_that_are_apart_have_lines_of_their_own() {
     near(at("a").top, 72.0 + line + line);
     near(at("c").top - at("a").top, 11.5 + line + space + line);
     near(at("after").top - at("c").top, 11.5 + line + 2.0 * space + line);
+}
+
+/// A table that runs from right to left is the same one in a mirror, also with lines of different widths.
+#[test]
+fn tl23_tables_from_right_to_left_are_mirrored() {
+    let cell = |text: &str| {
+        let lines =
+            "<w:tcBorders><w:left w:val=\"single\" w:sz=\"48\"/><w:right w:val=\"single\" w:sz=\"8\"/></w:tcBorders>";
+        format!("<w:tc><w:tcPr>{lines}</w:tcPr>{}</w:tc>", p("", text))
+    };
+    let upright = |way: &str| {
+        let props = format!(
+            "{way}<w:tblW w:w=\"4000\" w:type=\"dxa\"/><w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/>"
+        );
+        let grid = "<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>";
+        let l = lay(&open(&format!(
+            "<w:tbl><w:tblPr>{props}</w:tblPr>{grid}<w:tr>{}{}</w:tr></w:tbl>",
+            cell("a"),
+            cell("b")
+        )));
+        let mut all: Vec<_> = l.pages[0]
+            .items
+            .iter()
+            .filter_map(|i| match &i.what {
+                What::Rule { from, to, border } if from.0 == to.0 => Some((from.0, border.width)),
+                _ => None,
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all
+    };
+    let (right, left) = (upright(""), upright("<w:bidiVisual/>"));
+    assert_eq!((right.len(), left.len()), (4, 4));
+    // `left` in the file is where a line of text begins, and that is at the right here.
+    assert_eq!(right.iter().map(|r| r.1).collect::<Vec<_>>(), [6.0, 1.0, 6.0, 1.0]);
+    assert_eq!(left.iter().map(|r| r.1).collect::<Vec<_>>(), [1.0, 6.0, 1.0, 6.0]);
+    let steps = |all: &[(f32, f32)]| all.windows(2).map(|w| w[1].0 - w[0].0).collect::<Vec<_>>();
+    steps(&right).iter().zip(steps(&left).iter().rev()).for_each(|(a, b)| near(*a, *b));
+}
+
+/// The line below a merged cell is that of the last cell in it, and the text is above that line.
+#[test]
+fn tl23_merged_cells_end_above_the_line_of_the_last_one() {
+    let low = |last: &str| {
+        let cell = |merge: &str, more: &str, text: &str| {
+            format!("<w:tc><w:tcPr>{merge}{more}<w:vAlign w:val=\"bottom\"/></w:tcPr>{}</w:tc>", p("", text))
+        };
+        let row = |merged: String, n: &str| format!("<w:tr>{merged}{}</w:tr>", cell("", "", n));
+        let first = row(cell("<w:vMerge w:val=\"restart\"/>", "", "merged"), "one");
+        let second = row(cell("<w:vMerge/>", last, ""), "two");
+        let props = "<w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/><w:tblW w:w=\"4000\" w:type=\"dxa\"/>";
+        let grid = "<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>";
+        let l = lay(&open(&format!("<w:tbl><w:tblPr>{props}</w:tblPr>{grid}{first}{second}</w:tbl>")));
+        let at = |text: &str| body(&l).into_iter().find(|l| l.text == text).unwrap().top;
+        (at("merged"), at("two"))
+    };
+    let thick = "<w:tcBorders><w:bottom w:val=\"single\" w:sz=\"96\"/></w:tcBorders>";
+    let ((plain, beside), (raised, two)) = (low(""), low(thick));
+    // There is room enough in two rows, so these do not grow.
+    near(plain, beside);
+    near(two, beside);
+    near(raised, plain - 12.0);
 }
 
 #[test]

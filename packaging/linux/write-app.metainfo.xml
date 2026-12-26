@@ -15,6 +15,11 @@
       ribbon that people already know, and shows the parts of a document that are usually hidden: where
       sections begin, what a picture hangs from, and which headers belong together.
     </p>
+    <p>
+      Chapter numbers, captions, cross-references, footnotes, tables of contents, indexes and bibliographies stay up to
+      date while one writes. Citations work with Zotero. Spelling is checked in English and Indonesian, without the
+      internet.
+    </p>
     <p>What Write does not know yet stays in the file as it was.</p>
   </description>
   <url type="homepage">https://github.com/falaaaaaaafel/write</url>

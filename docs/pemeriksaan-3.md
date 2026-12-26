@@ -355,3 +355,30 @@ memuat semua bentukannya. Semuanya disertakan di aplikasi dan tidak perlu intern
 - Teks Inggris di dalam teks yang mengaku berbahasa lain dibaca sebagai Inggris Amerika.
 - Kata yang dihapus dari kamus pribadi oleh Write lain yang sedang terbuka tetap dikenal sampai aplikasi dibuka ulang.
 - Tata bahasa tidak diperiksa.
+
+## Tahap 9: ukur dan kemas
+
+Hasil pengukurannya di [hasil-gelombang-2.md](hasil-gelombang-2.md). Tabel ini memuat temuan kedua peninjau dan yang
+ditemukan oleh Zotero sungguhan.
+
+| Temuan | Sekarang |
+| --- | --- |
+| Teks header di samping gambar kehilangan baris (16 dari 30 kata pada satu contoh) | Semua barisnya tergambar |
+| Gambar sebesar halaman di header melempar teks header keluar halaman, dan isi dokumen tinggal satu baris per halaman | Teks header dan isi halaman tetap di tempatnya |
+| Spasi di kotak teks hilang bila berkasnya menyatakan spasi berlaku di elemen akar, dan ikut hilang saat disimpan | Tetap ada, di layar dan di berkas |
+| Tabel menimpa garis bawah paragraf di atasnya bila keduanya bergaya sama tanpa jarak | Garisnya punya tempat |
+| Halaman kosong tersisa bila akhir bagian memuat bookmark `_GoBack` dari Word | Tidak ada |
+| Garis tiga lapis tipis-tebal-tipis digambar setebal lima kali ukurannya | Tebal dan celahnya mengikuti jenis garisnya |
+| Isi sel gabungan menimpa garis baris terakhirnya bila sel-selnya berjarak | Berhenti di atasnya |
+| Daftar pustaka baru dari Zotero langsung lenyap, karena Zotero diberi tahu bahwa daftarnya kosong | Tetap ada |
+| Menyegarkan dari Zotero menandai dokumen "berubah" walaupun tidak ada yang berubah | Hanya bila ada isi yang berubah |
+
+### Belum
+
+- Aturan yang ditandai "belum diukur" di `riset/03-aturan-tata-letak-word.md`, terutama teks header dan footer di balik
+  gambar yang menempel ke halaman.
+- Bila judul terakhir yang ditunjuk sebuah daftar isi diubah menjadi teks biasa, baris lamanya tetap ada sampai daftar
+  itu diperbarui sendiri dengan "Update". Ini disengaja, supaya daftar buatan program lain tidak kosong karena suntingan
+  di tempat lain.
+- Daftar isi yang hanya menyebut nama style yang tidak ada di dokumen (misalnya nama dari Word berbahasa lain) dibiarkan
+  seperti semula, juga saat "Update" ditekan, dan belum ada pesan yang mengatakannya.

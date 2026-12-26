@@ -16,7 +16,7 @@ use crate::{
     stack::{
         Filled, Joint, LOST, ParaPart, Part, Stack, before, below, frame_space, notes_on, own_space, space_between,
     },
-    table::{TableBox, stronger},
+    table::{TableBox, stronger, thick},
 };
 use notes::{Fit, Notes, Quest, Queue};
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -768,6 +768,11 @@ impl<'a> Flow<'a> {
             self.above_footer(&f, &sec, &values, &mut body, &mut holes);
         }
         body.h = body.h.max(20.0);
+        // The text can not go around what leaves it no place on any page.
+        holes.retain(|h| {
+            let sides = h.wrap == Wrap::TopBottom || h.rect.x <= body.x && h.rect.right() >= body.right();
+            !(sides && h.rect.y <= body.y && h.rect.bottom() >= body.bottom())
+        });
         if !std::mem::replace(&mut self.e.paged, paged) {
             self.rooms.insert(key, (body, holes.clone()));
         }
@@ -935,7 +940,7 @@ impl<'a> Flow<'a> {
         let left = &self.items[item..self.end()];
         let ends = |i: &Item| {
             let Block::Para(p) = &i.block else { return false };
-            p.props.has("sectPr") && p.is_empty()
+            p.props.has("sectPr") && p.shows_nothing()
         };
         let n = self.s.stretch + 1;
         (left.is_empty() || left.len() == 1 && ends(&left[0]))
@@ -1440,7 +1445,7 @@ impl<'a> Flow<'a> {
                 }
                 Block::Group(g) => {
                     let t = self.e.table(g, width, &setting, false);
-                    height += prev.as_ref().map_or(0.0, |p| p.after + frame_space(p.borders.bottom));
+                    height += prev.as_ref().map_or(0.0, |p| below(p, t.first()));
                     let rows = t.headers() + 1;
                     height += t
                         .rows
@@ -2125,22 +2130,17 @@ impl<'a> Flow<'a> {
         };
         // The lines around something, of which these are the outer edges.
         let mut around = |r: Rect, b: Edges<Option<Border>>| {
-            let half = |b: Option<Border>| b.map_or(0.0, |b| b.thickness() / 2.0);
-            let (top, bottom) = (r.y + half(b.top), r.bottom() - half(b.bottom));
-            let (left, right) = (r.x + half(b.left), r.right() - half(b.right));
+            let (top, bottom) = (r.y + thick(b.top) / 2.0, r.bottom() - thick(b.bottom) / 2.0);
+            let (left, right) = (r.x + thick(b.left) / 2.0, r.right() - thick(b.right) / 2.0);
             rule((r.x, top), (r.right(), top), b.top);
             rule((r.x, bottom), (r.right(), bottom), b.bottom);
             rule((left, r.y), (left, r.bottom()), b.left);
             rule((right, r.y), (right, r.bottom()), b.right);
         };
-        let turned = |b: Edges<Option<Border>>| {
-            if t.format.bidi { Edges { left: b.right, right: b.left, ..b } } else { b }
-        };
-        boxes.into_iter().for_each(|(r, borders)| around(r, turned(borders)));
+        boxes.into_iter().for_each(|(r, borders)| around(r, borders.turned(t.format.bidi)));
         if let (Some(frame), Some(first), Some(last)) = (t.frame(), rows.first(), rows.last()) {
-            let frame = turned(frame);
-            let half = |b: Option<Border>| b.map_or(0.0, |b| b.thickness() / 2.0);
-            let (left, right) = (x + t.x - half(frame.left), x + t.x + t.width() + half(frame.right));
+            let frame = frame.turned(t.format.bidi);
+            let (left, right) = (x + t.x - thick(frame.left) / 2.0, x + t.x + t.width() + thick(frame.right) / 2.0);
             let below = last.y + last.height + t.bottom_line();
             around(Rect::new(left, first.y, right - left, below - first.y), frame);
             return;

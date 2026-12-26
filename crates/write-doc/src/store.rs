@@ -99,10 +99,15 @@ pub fn read_items(p: &El, src: &Parsed) -> Vec<Item> {
 }
 
 fn read_inline(parent: &El, src: &Parsed, deleted: bool, out: &mut Vec<Item>) {
-    let obj = |kind, xml: &str, props: &Props| Item {
-        ch: OBJECT,
-        props: props.clone(),
-        obj: Some(Obj { kind, xml: xml.into() }),
+    let all_space = src.root.attr("xml:space") == Some("preserve");
+    let obj = |kind, xml: &str, props: &Props| {
+        // Text in a box is read without the part around it, so it says there itself that its space counts.
+        let xml = if all_space && xml.contains("<w:txbxContent") {
+            xml.replace("<w:t>", "<w:t xml:space=\"preserve\">").into()
+        } else {
+            xml.into()
+        };
+        Item { ch: OBJECT, props: props.clone(), obj: Some(Obj { kind, xml }) }
     };
     let none = Props::default();
     for e in parent.els() {

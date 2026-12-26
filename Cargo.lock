@@ -8000,7 +8000,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "write-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
@@ -8025,7 +8025,7 @@ dependencies = [
 
 [[package]]
 name = "write-cite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "biblatex",
  "brotli",
@@ -8039,7 +8039,7 @@ dependencies = [
 
 [[package]]
 name = "write-doc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "icu_collator",
  "icu_locale_core",
@@ -8068,7 +8068,7 @@ dependencies = [
 
 [[package]]
 name = "write-layout"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdb 0.24.0",
  "harfrust 0.16.2",
@@ -8082,7 +8082,7 @@ dependencies = [
 
 [[package]]
 name = "write-pdf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "krilla",
  "thiserror 2.0.24",
@@ -8092,7 +8092,7 @@ dependencies = [
 
 [[package]]
 name = "write-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "icu_collator",
@@ -8113,7 +8113,7 @@ dependencies = [
 
 [[package]]
 name = "write-spell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "spellbook",
 ]

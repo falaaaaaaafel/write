@@ -55,7 +55,8 @@ dan tangkapan layar.
 6. **Sitasi dan daftar pustaka.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 7. **Indeks dan rujukan hukum.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
 8. **Ejaan.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`.
-9. **Ukur dan kemas.** Kecocokan halaman ditingkatkan dan diukur, lalu paket 0.2.0.
+9. **Ukur dan kemas.** Selesai; hasil pemeriksaannya di `pemeriksaan-3.md`, dan ukurannya di
+   [hasil-gelombang-2.md](hasil-gelombang-2.md).
 
 ## Syarat lolos
 

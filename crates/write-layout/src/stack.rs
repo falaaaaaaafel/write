@@ -2,7 +2,7 @@
 //! text box. It can be cut between any two lines that are allowed to part.
 use crate::{
     engine::{Engine, Setting},
-    line::ParaBox,
+    line::{Line, ParaBox},
     object::{Full, TextBox},
     shape::PageValues,
     table::TableBox,
@@ -184,7 +184,7 @@ pub fn before(f: &ParaFormat) -> f32 {
 /// The room below the text of a paragraph at the end of a column or a section. `next` comes after that.
 pub fn below(f: &ParaFormat, next: Option<&ParaFormat>) -> f32 {
     let quiet = f.contextual && next.is_some_and(|n| n.style == f.style);
-    if quiet { 0.0 } else { after(f, false) + frame_space(f.borders.bottom) }
+    frame_space(f.borders.bottom) + if quiet { 0.0 } else { after(f, false) }
 }
 
 fn after(a: &ParaFormat, same_list: bool) -> f32 {
@@ -264,7 +264,7 @@ impl Engine {
                     // (TL-29) neither does any other at the end.
                     let after_table = i > 0 && matches!(&blocks[i - 1], Block::Group(g) if g.kind == GroupKind::Table);
                     let without_room = after_table && at.cell.is_some() || at.hides_mark;
-                    if without_room && i + 1 == blocks.len() && p.is_empty() {
+                    if without_room && i + 1 == blocks.len() && p.shows_nothing() {
                         let flat = Arc::new(para.flat());
                         if !flat.lines.is_empty() {
                             let part = s.parts.len();
@@ -293,23 +293,8 @@ impl Engine {
                         p.below = true;
                     }
                     *y += space;
-                    let n = para.lines.len();
-                    for (l, line) in para.lines.iter().enumerate() {
-                        let bottom = *y + line.top + line.height;
-                        // TL-15: two lines stay together on either side.
-                        let whole = f.keep_lines || (f.widow_control && at.modern && (l == 1 || l + 1 == n));
-                        let kept = at.modern && last.as_ref().is_some_and(|p| p.keep_next);
-                        s.atoms.push(Atom {
-                            part: s.parts.len(),
-                            line: l,
-                            top: *y + line.top,
-                            bottom,
-                            // TL-16: a paragraph is not done without the space after it.
-                            need: if l + 1 == n { bottom + f.after } else { bottom },
-                            free: if l == 0 { !kept } else { !whole },
-                            notes: notes_on(&para, l..l + 1),
-                        });
-                    }
+                    let kept = at.modern && last.as_ref().is_some_and(|p| p.keep_next);
+                    s.atoms.extend(line_atoms(&para, s.parts.len(), *y, !kept, at.modern));
                     s.parts.push(Part::Para(ParaPart {
                         para: para.clone(),
                         y: *y,
@@ -361,7 +346,24 @@ impl Stack {
     /// Moves the table with this name, and all that is below it, down.
     pub fn push_down(&mut self, table: NodeId, by: f32) {
         let own = |p: &Part| matches!(p, Part::Row { table: t, .. } if t.id == table);
-        let Some(first) = self.parts.iter().position(own) else { return };
+        if let Some(first) = self.parts.iter().position(own) {
+            self.shift(first, by);
+        }
+    }
+
+    /// Gives the paragraph that is this part other lines, and moves all that is below it.
+    pub fn set_again(&mut self, part: usize, para: ParaBox, modern: bool) {
+        let Some(Part::Para(p)) = self.parts.get_mut(part) else { return };
+        let more = para.height - p.para.height;
+        let own = self.atoms.partition_point(|a| a.part < part)..self.atoms.partition_point(|a| a.part <= part);
+        let free = self.atoms[own.clone()].first().is_none_or(|a| a.free);
+        self.atoms.splice(own, line_atoms(&para, part, p.y, free, modern));
+        p.para = Arc::new(para);
+        self.shift(part + 1, more);
+    }
+
+    /// Moves everything from this part on down.
+    fn shift(&mut self, first: usize, by: f32) {
         for p in &mut self.parts[first..] {
             let (Part::Para(ParaPart { y, .. }) | Part::Row { y, .. }) = p;
             *y += by;
@@ -369,9 +371,31 @@ impl Stack {
         for a in self.atoms.iter_mut().filter(|a| a.part >= first) {
             a.top += by;
             a.bottom += by;
+            a.need += by;
         }
         self.height += by;
     }
+}
+
+/// The lines of the paragraph that is this part and begins at `y`. `free` tells whether a cut may come right before it.
+fn line_atoms(para: &ParaBox, part: usize, y: f32, free: bool, modern: bool) -> Vec<Atom> {
+    let (f, n) = (&para.format, para.lines.len());
+    let atom = |(l, line): (usize, &Line)| {
+        let bottom = y + line.top + line.height;
+        // TL-15: two lines stay together on either side.
+        let whole = f.keep_lines || (f.widow_control && modern && (l == 1 || l + 1 == n));
+        Atom {
+            part,
+            line: l,
+            top: y + line.top,
+            bottom,
+            // TL-16: a paragraph is not done without the space after it.
+            need: if l + 1 == n { bottom + f.after } else { bottom },
+            free: if l == 0 { free } else { !whole },
+            notes: notes_on(para, l..l + 1),
+        }
+    };
+    para.lines.iter().enumerate().map(atom).collect()
 }
 
 pub fn notes_on(p: &ParaBox, lines: std::ops::Range<usize>) -> Vec<NoteRef> {

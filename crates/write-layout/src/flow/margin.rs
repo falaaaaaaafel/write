@@ -128,27 +128,19 @@ impl Flow<'_> {
         let body = sec.body();
         let rules = self.e.rules(body.w, at);
         let mut holes: Vec<Hole> = Vec::new();
-        // How much further down everything is that comes after such text.
-        let mut down = 0.0;
-        for part in &mut stack.parts {
-            let p = match part {
-                Part::Row { y, .. } => {
-                    *y += down;
-                    continue;
-                }
-                Part::Para(p) => p,
-            };
-            p.y += down;
+        for n in 0..stack.parts.len() {
+            let Part::Para(p) = &stack.parts[n] else { continue };
             holes.extend(self.holes_of(p, (body.x, top), sec, at.values));
             let y = top + p.y;
             if !holes.iter().any(|h| h.rect.bottom() > y && h.rect.y < y + p.para.height) {
                 continue;
             }
             let around = p.para.around(rules, 0, &mut |from, h| room(&holes, (body.x, body.w), y, from, h));
-            down += around.height - p.para.height;
-            p.para = Arc::new(around);
+            // With no place for it beside or below what floats there, it stays where it is.
+            if y + around.height <= sec.size.1 {
+                stack.set_again(n, around, at.modern);
+            }
         }
-        stack.height += down;
     }
 
     /// What text has to go around because it hangs from the paragraph.

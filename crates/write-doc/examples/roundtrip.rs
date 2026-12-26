@@ -87,7 +87,7 @@ fn inline(p: &El, spaced: bool, out: &mut Vec<String>) {
                             let t = if spaced || self::spaced(k) { &t } else { t.trim_matches(' ') };
                             out.extend(t.chars().map(|c| format!("{n} {c} {f}")));
                         }
-                        _ => out.push(format!("{k} {f}")),
+                        _ => out.push(format!("{} {f}", whole(k, spaced))),
                     }
                 }
             }
@@ -102,9 +102,15 @@ fn inline(p: &El, spaced: bool, out: &mut Vec<String>) {
                 }
                 out.push(format!("/{n}"));
             }
-            _ => out.push(e.to_string()),
+            _ => out.push(whole(e, spaced)),
         }
     }
+}
+
+/// An object as it is. Text in it may say for itself what the part says for all of it.
+fn whole(e: &El, spaced: bool) -> String {
+    let xml = e.to_string();
+    if spaced { xml.replace(" xml:space=\"preserve\"", "") } else { xml }
 }
 
 fn check(path: &Path) -> Result<bool, String> {

@@ -3,9 +3,12 @@
 An open-source word processor in Rust that opens and saves `.docx` natively, keeps the
 ribbon people already know, and shows the parts of a document that are usually hidden.
 
-![A page with a selected picture in Write, and the pages of each section on the left](docs/gambar/tahap-5-tampilan.png)
+![A chapter of a handbook in Write, with the References tab open and the headings with their numbers on the left](docs/gambar/gelombang-2-tampilan.png)
 
 > **Status: early.** Write opens, shows, edits, formats and saves `.docx` files, and keeps what it does not know yet. Pictures, tables, sections, chapter numbers, captions, cross-references, footnotes, tables of contents, indexes, citations, spelling (Indonesian and English) and PDF export work too.
+
+On 436 documents that were set aside for this measurement, Write 0.2.0 has as many pages as Word on 93.6%, and LibreOffice
+on 88.8%. [How that was measured](docs/hasil-gelombang-2.md) (Indonesian).
 
 Citations are kept as [Zotero](https://www.zotero.org) keeps them in Word. Write works with a Zotero that is open on the
 same computer, and without one it has its own sources, from BibTeX, RIS and CSL-JSON files or typed in. It goes on the
@@ -39,7 +42,7 @@ sudo apt install ./target/packages/write-app_*.deb
 Anywhere else, for one user, without `sudo`. `install.sh --remove` takes it away again:
 
 ```bash
-tar xf target/packages/write-app-0.1.0-linux-x86_64.tar.gz && ./write-app-0.1.0-linux-x86_64/install.sh
+tar xf target/packages/write-app-0.2.0-linux-x86_64.tar.gz && ./write-app-0.2.0-linux-x86_64/install.sh
 ```
 
 `packaging/linux/try.sh` tries all of them in a clean Ubuntu, with Docker.
@@ -47,7 +50,7 @@ tar xf target/packages/write-app-0.1.0-linux-x86_64.tar.gz && ./write-app-0.1.0-
 ## More
 
 - Decisions so far: [docs/keputusan.md](docs/keputusan.md) (Indonesian)
-- Now being built: [docs/gelombang-2.md](docs/gelombang-2.md) (Indonesian)
+- Second milestone, long documents, done: [docs/gelombang-2.md](docs/gelombang-2.md), and [how it did](docs/hasil-gelombang-2.md) (Indonesian)
 - First milestone, done: [docs/gelombang-1.md](docs/gelombang-1.md), and [how it did](docs/hasil-gelombang-1.md) (Indonesian)
 - Research: [docs/riset](docs/riset) (Indonesian)
 

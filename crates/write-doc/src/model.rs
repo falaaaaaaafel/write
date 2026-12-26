@@ -192,9 +192,9 @@ impl Para {
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
     }
-    /// Whether it holds no more than bookmarks and the like.
+    /// Whether it holds no more than bookmarks and the like. Some programs leave a look of letters without any letters.
     pub fn shows_nothing(&self) -> bool {
-        let nothing = |o: &Obj| o.is_mark() || o.name() == "w:lastRenderedPageBreak";
+        let nothing = |o: &Obj| o.is_mark() || matches!(o.name(), "w:lastRenderedPageBreak" | "w:rPr");
         self.runs.iter().all(|r| r.obj.as_ref().is_some_and(nothing))
     }
     /// Runs with the character position where each one starts.

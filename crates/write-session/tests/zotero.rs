@@ -304,7 +304,7 @@ fn fields_that_go_leave_their_text_or_not() {
 
 #[test]
 fn zotero_knows_a_document_again() {
-    let mut s = open(&p("Birds fly ."));
+    let mut s = open(&(p("Birds fly .") + &p("") + &p("End")));
     go(&mut s, 0, 10);
     let cite = |s: &mut Session, name: &str| {
         let shown = format!("({name}, 1845)");
@@ -323,6 +323,18 @@ fn zotero_knows_a_document_again() {
         // It tells all codes again, also when they are the same.
         let field = z.fields().remove(0);
         z.say("Field.setCode", &["write".into(), field["id"].clone(), field["code"].clone()]);
+        Ok(())
+    });
+    assert!(!s.modified());
+    go(&mut s, 1, 0);
+    let list = "<div class=\"csl-bib-body\"><div class=\"csl-entry\">Poe, <i>The Raven</i></div></div>";
+    ask(&mut s, Errand::Sources, &mut |z| {
+        z.list(list);
+        Ok(())
+    });
+    let mut s = changed(&s, "docProps/custom.xml", |xml, _| xml.replace(&session("S1"), &session("S0")));
+    ask(&mut s, Errand::Refresh, &mut |z| {
+        z.list(list);
         Ok(())
     });
     assert!(!s.modified());

@@ -44,6 +44,8 @@ pub enum LineStyle {
     DotDash,
     Wave,
     Triple,
+    /// A thick line between two thin ones.
+    ThinThickThin(Gap),
     /// A thick line and a thin one, seen from the top or from the left.
     ThickThin(Gap),
     /// The same the other way round.
@@ -81,6 +83,11 @@ impl Border {
             Gap::Large => (fixed(1.5), 1.0, fixed(0.75)),
         };
         match self.style {
+            // Taken to be as those of two lines are.
+            LineStyle::ThinThickThin(gap) => {
+                let (thick, gap, thin) = three(gap);
+                vec![(0.0, thin), (thin + gap, thick), (thin + thick + 2.0 * gap, thin)]
+            }
             LineStyle::Double => vec![(0.0, 1.0), (2.0, 1.0)],
             LineStyle::Triple => vec![(0.0, 1.0), (2.0, 1.0), (4.0, 1.0)],
             LineStyle::ThickThin(gap) => {
@@ -94,9 +101,15 @@ impl Border {
             _ => vec![(0.0, 1.0)],
         }
     }
+    /// Whether it is made of more than one line.
+    pub fn is_compound(&self) -> bool {
+        use LineStyle::{Double, ThickThin, ThinThick, ThinThickThin, Triple};
+        matches!(self.style, Double | Triple | ThickThin(_) | ThinThick(_) | ThinThickThin(_))
+    }
     /// How thick it is altogether.
     pub fn thickness(&self) -> f32 {
-        self.width * self.bars().last().map_or(1.0, |(from, thick)| from + thick)
+        let last = if self.is_compound() { self.bars().pop() } else { None };
+        self.width * last.map_or(1.0, |(from, thick)| from + thick)
     }
 }
 
@@ -106,6 +119,13 @@ pub struct Edges<T> {
     pub left: T,
     pub bottom: T,
     pub right: T,
+}
+
+impl<T> Edges<T> {
+    /// With left and right the other way around in what runs from right to left.
+    pub fn turned(self, bidi: bool) -> Self {
+        if bidi { Edges { left: self.right, right: self.left, ..self } } else { self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -800,9 +820,10 @@ impl Formats {
         let style = match e.val()? {
             "nil" | "none" => return None,
             "double" => LineStyle::Double,
-            "triple" | "thinThickThinSmallGap" | "thinThickThinMediumGap" | "thinThickThinLargeGap" => {
-                LineStyle::Triple
-            }
+            "triple" => LineStyle::Triple,
+            "thinThickThinSmallGap" => LineStyle::ThinThickThin(Gap::Small),
+            "thinThickThinMediumGap" => LineStyle::ThinThickThin(Gap::Medium),
+            "thinThickThinLargeGap" => LineStyle::ThinThickThin(Gap::Large),
             // The names go from the bottom to the top.
             "thinThickSmallGap" => LineStyle::ThickThin(Gap::Small),
             "thinThickMediumGap" => LineStyle::ThickThin(Gap::Medium),

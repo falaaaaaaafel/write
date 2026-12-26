@@ -5,6 +5,7 @@ use write_doc::{
     Contents, Document, Moved, PageChange, Selection, Start,
     code::Code,
     format::{Edges, Formats},
+    package::Package,
     toc::Plan,
 };
 
@@ -282,6 +283,25 @@ fn text_in_boxes_takes_part() {
     let name = "w:name=\"_Toc200000001\"";
     assert_eq!(xml.matches(name).count(), 2, "for new programs and for old ones: {xml}");
     assert_eq!(xml.matches("<w:t>2</w:t>").count(), 2);
+}
+
+/// ST-25, in text that is read by itself.
+#[test]
+fn space_in_boxes_counts_when_the_part_says_so() {
+    let plain = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let caption = p(&(plain("Figure ") + &field("SEQ Figure", "5") + &plain(" shows this")));
+    let boxed = format!("<w:r><w:pict><w:txbxContent>{caption}</w:txbxContent></w:pict></w:r>");
+    let mut file = Package::read(&open(&(p(&boxed) + &p(""))).save().unwrap()).unwrap();
+    let xml = String::from_utf8(file.get("word/document.xml").unwrap().to_vec()).unwrap();
+    file.set("word/document.xml", xml.replace("<w:document", "<w:document xml:space=\"preserve\"").into_bytes());
+    let mut d = Document::open(&file.write().unwrap()).unwrap();
+    touch(&mut d);
+    freshen(&mut d);
+    let xml = part(&d, "word/document.xml");
+    for text in ["Figure ", " shows this"] {
+        assert!(xml.contains(&format!("<w:t xml:space=\"preserve\">{text}</w:t>")), "{xml}");
+    }
+    assert!(xml.contains("<w:t>1</w:t>"), "{xml}");
 }
 
 #[test]

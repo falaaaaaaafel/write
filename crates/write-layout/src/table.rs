@@ -87,7 +87,7 @@ impl RowBox {
     }
 }
 
-fn thick(b: Option<Border>) -> f32 {
+pub(crate) fn thick(b: Option<Border>) -> f32 {
     b.map_or(0.0, |b| b.thickness())
 }
 
@@ -196,10 +196,13 @@ impl<'a> Cell<'a> {
         let borders = table.lines(&format, Edges::default());
         let to = |edge: bool, frame: f32| if edge { 2.0 * space + frame } else { space };
         let side = |edge: bool, frame: Option<Border>| to(edge, thick(frame) / 2.0);
-        let (left, right) = (side(outer.left, table.borders.left), side(outer.right, table.borders.right));
-        let (left, right) = if table.bidi { (right, left) } else { (left, right) };
-        let gap = Edges { top: to(outer.top, 0.0), bottom: to(outer.bottom, 0.0), left, right };
-        let own = if table.bidi { Edges { left: borders.right, right: borders.left, ..borders } } else { borders };
+        let gap = Edges {
+            top: to(outer.top, 0.0),
+            bottom: to(outer.bottom, 0.0),
+            left: side(outer.left, table.borders.left),
+            right: side(outer.right, table.borders.right),
+        };
+        let (gap, own) = (gap.turned(table.bidi), borders.turned(table.bidi));
         pad.top += gap.top + thick(own.top);
         pad.left += gap.left + thick(own.left);
         pad.bottom += gap.bottom + thick(own.bottom);
@@ -320,7 +323,7 @@ impl Engine {
             });
         }
         self.depth -= 1;
-        merge_rows(&mut out);
+        merge_rows(&mut out, apart);
         let frame = apart.then_some(format.borders);
         heights(&mut out, &rows, frame);
         let table = Arc::new(TableBox { id: t.id, room: width, format, apart, x, grid, rows: out });
@@ -509,8 +512,8 @@ fn first_para(blocks: &[Block]) -> Option<&Arc<write_doc::model::Para>> {
     })
 }
 
-/// Counts the rows each merged cell reaches over.
-fn merge_rows(rows: &mut [RowBox]) {
+/// Counts the rows each merged cell reaches over. Cells that are `apart` have their lines inside.
+fn merge_rows(rows: &mut [RowBox], apart: bool) {
     for r in 0..rows.len() {
         for c in 0..rows[r].cells.len() {
             if rows[r].cells[c].merge != Merge::Start {
@@ -526,8 +529,10 @@ fn merge_rows(rows: &mut [RowBox]) {
             let last = rows[r + below].cells.iter().find(|x| x.columns.start == columns.start);
             if let Some((border, gap)) = last.map(|x| (x.borders.bottom, x.gap.bottom)) {
                 let own = &mut rows[r].cells[c];
+                if apart {
+                    own.pad.bottom += gap + thick(border) - own.gap.bottom - thick(own.borders.bottom);
+                }
                 own.borders.bottom = border;
-                own.pad.bottom += gap - own.gap.bottom;
                 own.gap.bottom = gap;
             }
         }

@@ -105,14 +105,19 @@ struct Told {
     /// Where it is to be: in a note of its own, or in the text.
     into: Option<Option<NoteKind>>,
     code: String,
+    /// The code that it has in the document. Zotero empties some before it tells them the same again.
+    was: String,
     text: String,
     /// What it is to show, if Zotero told that.
     html: Option<String>,
     fate: Fate,
-    changed: bool,
 }
 
 impl Told {
+    fn is_changed(&self) -> bool {
+        self.code != self.was
+    }
+
     fn is_list(&self) -> bool {
         self.code.starts_with(LIST)
     }
@@ -238,7 +243,8 @@ impl Talk {
             let code = outward(&field.code)?;
             let note = order.note_with(field.range.start.para);
             let (fate, field) = (Fate::Stays, Some(field));
-            Some(Told { field, host, place, note, into: None, code, text, html: None, fate, changed: false })
+            let was = code.clone();
+            Some(Told { field, host, place, note, into: None, code, was, text, html: None, fate })
         };
         let fields: Vec<Told> = fields.into_iter().filter_map(told).collect();
         let is_here = |t: &Told| {
@@ -309,7 +315,6 @@ impl Talk {
             match what {
                 "setCode" => {
                     let code = args[2].as_str().unwrap_or_default();
-                    t.changed |= t.code != code;
                     t.code = code.to_string();
                 }
                 "setText" => {
@@ -417,7 +422,7 @@ impl Talk {
             text: UNTOLD.into(),
             html: None,
             fate: Fate::Stays,
-            changed: true,
+            was: String::new(),
         });
         let n = self.fields.len() - 1;
         Turn::Say(self.tell(n, self.numbers()[n]))
@@ -433,7 +438,7 @@ impl Talk {
 
     /// Whether anything is to change.
     pub fn has_news(&self) -> bool {
-        let is_new = |t: &&Told| t.field.is_none() || t.changed || t.html.is_some() || t.into.is_some();
+        let is_new = |t: &&Told| t.field.is_none() || t.is_changed() || t.html.is_some() || t.into.is_some();
         let gone = |t: &Told| t.field.is_some() && t.fate != Fate::Stays;
         self.has_new_prefs() || self.fields.iter().any(gone) || self.left().iter().any(is_new)
     }
@@ -449,10 +454,8 @@ impl Editor<'_> {
     /// Gives the fields the codes that Zotero told, makes new ones, and takes away those that it does not want.
     /// Returns where the text goes on after a new one.
     pub fn heed_zotero(&mut self, talk: &Talk, moved: &mut Vec<Moved>) -> Result<Option<Pos>> {
-        if let Some(prefs) = &talk.new_prefs {
-            // Also when only the number of its session is new. That is in the codes too, and it takes another one
-            // for a document whose number it does not know.
-            self.keep_prefs(prefs)?;
+        if talk.has_new_prefs() {
+            self.keep_zotero_session(talk)?;
         }
         let mut all: Vec<&Told> = talk.fields.iter().collect();
         all.sort_by_key(|t| (t.place, t.field.is_some()));
@@ -467,7 +470,7 @@ impl Editor<'_> {
                 continue;
             };
             if let Some(host) = t.host {
-                if t.changed {
+                if t.is_changed() {
                     self.tell_in_box(host, f, Some(&inward(&t.code)), None)?;
                 }
                 continue;
@@ -484,7 +487,7 @@ impl Editor<'_> {
                     moved.push(Moved::Text { at: f.range.start, old: len, new: 0 });
                 }
                 Fate::Unlinked => self.drop_marks(f, moved)?,
-                Fate::Stays if t.changed => {
+                Fate::Stays if t.is_changed() => {
                     let part = f.first_part(self.para(head)?.len());
                     self.set_code(head, &part, &inward(&t.code), moved)?;
                 }
@@ -492,6 +495,12 @@ impl Editor<'_> {
             }
         }
         Ok(behind.map(|(to, n)| Moved::through(&moved[n..], to)))
+    }
+
+    /// Keeps the number of the session of Zotero. That is in the codes too, and it takes another one for a document whose
+    /// number it does not know. It alone is no reason to change a document.
+    pub fn keep_zotero_session(&mut self, talk: &Talk) -> Result<()> {
+        talk.new_prefs.as_ref().map_or(Ok(()), |prefs| self.keep_prefs(prefs))
     }
 
     fn put_new(&mut self, talk: &Talk, t: &Told, moved: &mut Vec<Moved>) -> Result<Pos> {

@@ -185,7 +185,7 @@ impl Sheet {
             // How far out a side is.
             let out = |b: Option<Border>| {
                 let Some(b) = b else { return px(0.0) };
-                let apart = if large && b.bars().len() > 1 { thick(b) * turn } else { px(0.0) };
+                let apart = if large && b.is_compound() { thick(b) * turn } else { px(0.0) };
                 px(b.space * k) * way + apart
             };
             let (left, right) = (from.left() - out(l.left), from.right() + out(l.right));
@@ -202,7 +202,7 @@ impl Sheet {
             let sides = sides.map(|(b, p, q)| (b.map(|b| (b, thick(b))), p, q));
             for (line, p, q) in sides {
                 let Some((b, thick)) = line else { continue };
-                let double = b.bars().len() > 1;
+                let double = b.is_compound();
                 if turn > 0.0 || (double && large) {
                     let style = if double { LineStyle::Single } else { b.style };
                     stroke(p, q, thick, style, b.color.map_or(on_page().text, page_color), w);
