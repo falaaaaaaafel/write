@@ -3,7 +3,7 @@
 use crate::{
     act::{Act, Drop},
     citations::citation_menu,
-    kit::{big, group, line, low, radio, segments, shelf, small, stack},
+    kit::{big, group, low, one_of, shelf, small, stack},
     marking::mark_menu,
     notes::note_menu,
     popup::{Item, Pick},
@@ -12,7 +12,7 @@ use crate::{
     theme::{on_page, theme},
     window::Shell,
 };
-use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Role, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Window, div, prelude::*};
 use std::rc::Rc;
 use write_doc::Contents;
 use write_session::{Listed, Session};
@@ -173,15 +173,7 @@ pub fn leaders<T: 'static>(
     let at = LEADERS.iter().position(|l| l.1 == now);
     // Those that Write makes. The last is there for a list that has it already.
     let count = if at == Some(4) { 5 } else { 4 };
-    let all = LEADERS[..count].iter().map(|(name, sign)| {
-        radio(name, now == *sign)
-            .h(px(26.0))
-            .px(px(11.0))
-            .on_click(cx.listener(move |f, _, _, cx| take(f, *sign, cx)))
-            .child(*name)
-    });
-    let all = segments("leaders", at, all.collect(), w, cx).role(Role::RadioGroup);
-    line("Fill the space with", all.aria_label("Fill the space before pages with"))
+    one_of("Fill the space with", &LEADERS[..count], at, take, w, cx)
 }
 
 /// The first lines of a table as they will be on the page, with letters of a size. It is as wide as it may be.

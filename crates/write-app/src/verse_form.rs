@@ -6,9 +6,9 @@ use crate::{
     desk::Desk,
     dialog::{Deed, Form},
     field::{Field, Typed},
-    home::{read_size, size_name, typeface},
-    kit::{button, card, line, pair, radio, search_box, segments, switch_line},
-    preview::{fitted, paper},
+    home::{read_size, size_name, typeface, wrong_size},
+    kit::{button, card, line, one_of, pair, search_box, switch_line},
+    preview::{LEAST, fitted, sample_sheet},
     rows::{Chose, Row, Rows},
     size::px,
     theme::theme,
@@ -43,7 +43,7 @@ pub struct VerseForm {
     now: Option<Passage>,
     ends: [Entity<Amount>; 2],
     how: Quoting,
-    khat: Entity<Combo>,
+    font: Entity<Combo>,
     size: Entity<Combo>,
     sample: Option<Rc<Sample>>,
     _watch: Vec<Subscription>,
@@ -55,6 +55,11 @@ impl Focusable for VerseForm {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.find.focus_handle(cx)
     }
+}
+
+/// The number of the last verse of a surah.
+fn last_of(number: u16) -> f32 {
+    f32::from(surah(number).map_or(1, |s| s.verses))
 }
 
 /// As much of a text as fits on a line of the list.
@@ -72,11 +77,11 @@ impl VerseForm {
         let ends = ["From verse", "To verse"]
             .map(|name| cx.new(|cx| Amount::new(name, Measure::Count, (1.0, 1.0), Some(1.0), w, cx)));
         let session = desk.read(cx).session().clone();
-        let khats: Vec<SharedString> = session.borrow().khats().into_iter().map(Into::into).collect();
-        let khat = cx.new(|cx| {
+        let fonts: Vec<SharedString> = session.borrow().verse_fonts().into_iter().map(Into::into).collect();
+        let font = cx.new(|cx| {
             let mut c = Combo::new("Font", vec![], false, Leaving::Keeps, w, cx);
-            c.offer(khats.into(), Some(Rc::new(move |name: &str| typeface(&session.borrow(), name))));
-            c.put(how.khat.to_string().into(), cx);
+            c.offer(fonts.into(), Some(Rc::new(move |name: &str| typeface(&session.borrow(), name))));
+            c.put(how.font.to_string().into(), cx);
             c
         });
         let size = cx.new(|cx| {
@@ -98,7 +103,7 @@ impl VerseForm {
             }),
             cx.subscribe(&rows, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)),
         ];
-        for c in [&khat, &size] {
+        for c in [&font, &size] {
             watch.push(cx.observe(c, |f, _, cx| f.heed(cx)));
             watch.push(cx.subscribe(c, |_, _, _: &Confirmed, cx| cx.emit(Confirmed)));
         }
@@ -114,7 +119,7 @@ impl VerseForm {
             now: None,
             ends,
             how,
-            khat,
+            font,
             size,
             sample: None,
             _watch: watch,
@@ -136,17 +141,16 @@ impl VerseForm {
         let (found, rows): (_, Vec<_>) = match asked.is_empty() {
             true => {
                 let each = |s: &write_quran::Surah| {
-                    let p = Passage { surah: s.number, from: 1, to: 1 };
-                    (p, row(format!("{}. {}", s.number, s.name), s.arabic.into()))
+                    let p = Passage::new(s.number, 1, 1)?;
+                    Some((p, row(format!("{}. {}", s.number, s.name), s.arabic.into())))
                 };
-                surahs().iter().map(each).unzip()
+                surahs().iter().filter_map(each).unzip()
             }
             false => {
                 let each = |p: Passage| {
                     let name = surah(p.surah).map_or("", |s| s.name);
-                    let to = if p.to > p.from { format!("–{}", p.to) } else { String::new() };
                     let begins = verse(p.surah, p.from).map_or(String::new(), begin);
-                    (p, row(format!("{name} {}:{}{to}", p.surah, p.from), begins))
+                    (p, row(format!("{name} {}:{}", p.surah, p.numbers()), begins))
                 };
                 find(&asked).into_iter().map(each).unzip()
             }
@@ -161,7 +165,7 @@ impl VerseForm {
     fn take(&mut self, p: Option<Passage>, cx: &mut Context<Self>) {
         self.now = p;
         if let Some(p) = p {
-            let last = f32::from(surah(p.surah).map_or(1, |s| s.verses));
+            let last = last_of(p.surah);
             for (a, n, least) in [(&self.ends[0], p.from, 1.0), (&self.ends[1], p.to, f32::from(p.from))] {
                 a.update(cx, |a, cx| {
                     a.limit((least, last));
@@ -180,30 +184,29 @@ impl VerseForm {
     /// Takes the verses that are in the boxes, if they make sense.
     fn reach(&mut self, cx: &mut Context<Self>) {
         let Some(was) = self.now else { return };
-        let last = f32::from(surah(was.surah).map_or(1, |s| s.verses));
         let [from, to] = self.ends.clone();
         if let Some(n) = from.read(cx).value(cx).map(|n| n as u16).filter(|n| *n != was.from) {
             // One verse stays one verse.
-            let to_now = if was.to == was.from { n } else { was.to.max(n) };
-            self.now = Some(Passage { from: n, to: to_now, ..was });
+            let end = if was.to == was.from { n } else { was.to.max(n) };
+            self.now = Passage::new(was.surah, n, end).or(self.now);
             to.update(cx, |a, cx| {
-                a.limit((f32::from(n), last));
-                a.set(Measure::Count, Some(f32::from(to_now)), cx);
+                a.limit((f32::from(n), last_of(was.surah)));
+                a.set(Measure::Count, Some(f32::from(end)), cx);
             });
             return self.look(cx);
         }
         if let Some(n) = to.read(cx).value(cx).map(|n| n as u16).filter(|n| *n != was.to) {
-            self.now = Some(Passage { to: n, ..was });
+            self.now = Passage::new(was.surah, was.from, n).or(self.now);
             self.look(cx);
         }
     }
 
     /// Takes the font and its size.
     fn heed(&mut self, cx: &mut Context<Self>) {
-        let khat = self.khat.read(cx).value(cx);
-        let size = read_size(&self.size.read(cx).value(cx)).unwrap_or(self.how.size);
-        if *self.how.khat != *khat || self.how.size != size {
-            (self.how.khat, self.how.size) = (khat.to_string().into(), size);
+        let font = self.font.read(cx).value(cx);
+        let size = self.new_size(cx).unwrap_or(self.how.size);
+        if *self.how.font != *font || self.how.size != size {
+            (self.how.font, self.how.size) = (font.to_string().into(), size);
             self.look(cx);
         }
     }
@@ -223,35 +226,21 @@ impl VerseForm {
         cx.notify();
     }
 
-    /// The verses in the boxes, or what is wrong with them.
-    fn chosen(&self, cx: &App) -> Result<Passage, SharedString> {
-        let p = self.now.ok_or("Choose a verse first.")?;
+    /// What is in the boxes, or what is wrong with it.
+    fn chosen(&self, cx: &App) -> Result<Quote, SharedString> {
+        let none = "Choose a verse first.";
+        let p = self.now.ok_or(none)?;
         let [from, to] = [0, 1].map(|i| self.ends[i].read(cx).given(cx));
-        Ok(Passage { from: from? as u16, to: to? as u16, ..p })
+        let passage = Passage::new(p.surah, from? as u16, to? as u16).ok_or(none)?;
+        self.new_size(cx).ok_or_else(|| wrong_size("Font Size"))?;
+        Ok(Quote { passage, how: self.how.clone() })
+    }
+
+    fn new_size(&self, cx: &App) -> Option<f32> {
+        read_size(&self.size.read(cx).value(cx))
     }
 
     // --- Drawing --------------------------------------------------------------------------------
-
-    /// A line on which one of a few things is chosen.
-    fn one_of<T: Copy + 'static>(
-        name: &'static str,
-        all: &'static [(&'static str, T)],
-        on: Option<usize>,
-        take: fn(&mut Quoting, T),
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let choices = all.iter().enumerate().map(|(i, (name, what))| {
-            let what = *what;
-            radio(name, on == Some(i))
-                .h(px(26.0))
-                .px(px(11.0))
-                .on_click(cx.listener(move |f, _, _, cx| f.turn(|q| take(q, what), cx)))
-                .child(*name)
-        });
-        let choices = segments(name, on, choices.collect(), w, cx).role(Role::RadioGroup);
-        line(name, choices.aria_label(name)).into_any_element()
-    }
 
     /// Which verses, once it is known of which surah.
     fn verses(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -294,16 +283,22 @@ impl Render for VerseForm {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let how = &self.how;
         let place: &[(&str, bool)] = &[("Own Paragraph", true), ("In the Sentence", false)];
-        let place = Self::one_of("Place", place, Some(usize::from(!how.apart)), |q, on| q.apart = on, w, cx);
+        let place = {
+            let take = |f: &mut Self, on, cx: &mut Context<Self>| f.turn(|q| q.apart = on, cx);
+            one_of("Place", place, Some(usize::from(!how.apart)), take, w, cx).into_any_element()
+        };
         let on = REFERENCES.iter().position(|r| r.1 == how.reference);
-        let reference = Self::one_of("Reference", &REFERENCES, on, |q, to| q.reference = to, w, cx);
+        let reference = {
+            let take = |f: &mut Self, to, cx: &mut Context<Self>| f.turn(|q| q.reference = to, cx);
+            one_of("Reference", &REFERENCES, on, take, w, cx).into_any_element()
+        };
         let turned = |name, on, turn: fn(&mut Quoting)| {
             switch_line(name, "", Some(on))
                 .on_click(cx.listener(move |f, _, _, cx| f.turn(turn, cx)))
                 .into_any_element()
         };
         let mut lines = vec![
-            line("Font", div().w(px(226.0)).child(self.khat.clone())).into_any_element(),
+            line("Font", div().w(px(226.0)).child(self.font.clone())).into_any_element(),
             line("Size", div().w(px(84.0)).child(self.size.clone())).into_any_element(),
             place,
             reference,
@@ -328,7 +323,7 @@ impl Render for VerseForm {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(paper("preview", self.sample.clone(), HIGH, &self.desk, cx))
+            .child(sample_sheet("preview", self.sample.clone(), HIGH, LEAST, &self.desk, cx))
             .child(div().flex().gap(px(12.0)).child(left).child(right))
             .child(div().flex().justify_center().child(Self::source()))
     }
@@ -346,7 +341,7 @@ impl Form for Entity<VerseForm> {
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let f = self.read(cx);
-        let quote = Quote { passage: f.chosen(cx)?, how: f.how.clone() };
+        let quote = f.chosen(cx)?;
         Ok(Some(Deed::change(move |s| s.insert_quote(&quote))))
     }
     fn keep(&self, cx: &mut App) {

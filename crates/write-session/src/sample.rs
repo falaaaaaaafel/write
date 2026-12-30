@@ -14,6 +14,8 @@ pub struct Sample {
 
 /// The most letters that a sample takes from the document.
 const MOST: usize = 44;
+/// A width in points in which a sample has one line, however large its letters are.
+pub const ONE_LINE: f32 = 100_000.0;
 const WORDS: &str = "The tide comes in twice a day";
 
 /// The first words of a text, as many as there is room for.

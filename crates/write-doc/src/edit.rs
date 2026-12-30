@@ -1153,9 +1153,27 @@ pub fn typing_props(p: &Para, at: usize) -> Props {
             let next = next.find(|(.., wide)| *wide).map(|(_, r, _)| r);
             next.map_or_else(|| r.props.with("rStyle", None).with("u", None).with("color", None), |n| n.props.clone())
         }
+        Some(r) if r.props.has("noProof") && is_behind_verses(p, at) => {
+            let other = |r: &Run| !r.props.has("noProof");
+            let last = lookalikes(p).take_while(|(s, ..)| *s < at).filter(|(_, r, wide)| *wide && other(r)).last();
+            let next = || lookalikes(p).find(|(s, r, wide)| *s >= at && *wide && other(r));
+            last.or_else(next).map_or_else(|| p.mark(), |(_, r, _)| r.props.clone())
+        }
         Some(r) => r.props.clone(),
         None => p.mark(),
     }
+}
+
+/// Whether verses of the Qur'an end here, with the bracket or the number that only verses have. What is typed behind them
+/// is no part of them.
+fn is_behind_verses(p: &Para, at: usize) -> bool {
+    if p.spans().any(|(s, r)| s < at && at < s + r.len) {
+        return false;
+    }
+    let mut before: Vec<char> = p.text.chars().take(at).collect();
+    let digits = before.iter().rev().take_while(|c| matches!(c, '\u{660}'..='\u{669}')).count();
+    before.truncate(before.len() - digits);
+    matches!((before.last(), digits), (Some('\u{FD3E}'), 0) | (Some('\u{6DD}'), 1..))
 }
 
 /// The properties of a paragraph mark for letters that look like this.

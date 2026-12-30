@@ -3,7 +3,7 @@ mod util;
 use util::*;
 use write_doc::{Capitals, CharChange, Edge, Line, ParaChange, format::*, theme::Paint};
 use write_layout::What;
-use write_session::{Case, Sample};
+use write_session::{Case, ONE_LINE, Sample};
 
 const TIDE: &str = "The tide comes in twice a day and leaves the shore a little different, always.";
 
@@ -34,6 +34,13 @@ fn a_look_is_tried_on_some_of_the_selected_words() {
     s.select_all();
     let large = s.sample(&[], &[], 900.0);
     assert!((wide(&large) / wide(&plain) - 2.0).abs() < 0.01);
+}
+
+#[test]
+fn the_largest_letters_stay_on_one_line() {
+    let mut s = open(&p(&"W".repeat(40)));
+    let sample = s.sample(&[CharChange::Size(write_doc::SIZE_RANGE.1)], &[], ONE_LINE);
+    assert!(sample.rect.h < 2.0 * write_doc::SIZE_RANGE.1, "{:?}", sample.rect);
 }
 
 #[test]

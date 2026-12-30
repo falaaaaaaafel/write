@@ -148,6 +148,9 @@ fn rl01_a_sign_does_not_take_the_word_beside_it_along() {
     // The digits of a verse are drawn in its sign, which takes one font for all of them.
     assert_eq!(of("قَالَ \u{6DD}٢٥٥\u{FD3E}"), ["DigitalKhatt New Madina", "Amiri Quran"]);
     assert_eq!(glyphs(&right(&rtl("DigitalKhatt New Madina", "", "\u{6DD}٢٥٥\u{FD3E}"))).len(), 2);
+    // So it is with those of Persian and Urdu, which this font lacks although it has the sign.
+    assert_eq!(of("\u{6DD}٢٥٥").len(), 1);
+    assert_eq!(of("\u{6DD}۲۵۵").len(), 1);
     assert_eq!(of("قَالَ، قَالَ؟").len(), 4);
 }
 

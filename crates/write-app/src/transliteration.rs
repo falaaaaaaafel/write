@@ -36,9 +36,15 @@ const WIDE: f32 = 34.0;
 fn key(letter: &'static str, stands_for: &'static str) -> impl IntoElement {
     let t = theme();
     let tip = format!("{letter} for {stands_for}");
-    // These two are only small signs, and one the mirror of the other.
-    let size = if matches!(letter, "ʿ" | "ʾ") { 27.0 } else { 17.0 };
-    press_told(letter, letter.into(), tip.into(), Act::Type(letter), true)
+    // These two are only small signs, and one the mirror of the other. By themselves they are not read aloud.
+    let (size, said) = match letter {
+        "ʿ" => (27.0, "ʿ ain"),
+        "ʾ" => (27.0, "ʾ hamza"),
+        _ => (17.0, letter),
+    };
+    press_told(letter, letter.into(), tip.clone().into(), Act::Type(letter), true)
+        .aria_label(said)
+        .aria_description(tip)
         .w(px(WIDE))
         .h(px(42.0))
         .rounded(px(10.0))
@@ -75,7 +81,10 @@ pub fn panel(focus: &FocusHandle) -> impl IntoElement {
         // The arrows lead through it as through the ribbon.
         .key_context("Ribbon")
         .occlude()
-        .p(px(14.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(t.chosen_edge))
+        .p(px(13.0))
         .rounded(px(24.0))
         .bg(t.surface)
         .shadow(floating())

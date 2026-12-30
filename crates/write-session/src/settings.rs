@@ -180,7 +180,7 @@ mod tests {
             labels: vec![(Captioned::Table, "Tabel".into()), (Captioned::Picture, "Map of the coast".into())],
             checking: Checking { marks: false, guess: false },
             quoting: Quoting {
-                khat: "Amiri Quran".into(),
+                font: "Amiri Quran".into(),
                 size: 22.5,
                 apart: false,
                 bismillah: true,

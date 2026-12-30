@@ -884,7 +884,7 @@ impl<'a> Words<'a> {
         };
         let digits = first.c == END_OF_VERSE;
         let more = |s: &&Shown| {
-            let on = if digits { bidi_class(s.c) == BidiClass::AN } else { goes_on(s.c, own) };
+            let on = if digits { is_digit(s.c) } else { goes_on(s.c, own) };
             s.kind == Kind::Text && s.small == first.small && on && alike(s)
         };
         let word = own.is_some() && !is_sign(first.c);
@@ -902,6 +902,11 @@ impl<'a> Words<'a> {
 
 /// The sign for the end of a verse, which fonts draw around the digits that follow it.
 const END_OF_VERSE: char = '\u{6DD}';
+
+/// The digits of Arabic, and those of Persian and Urdu.
+fn is_digit(c: char) -> bool {
+    matches!(c, '\u{660}'..='\u{669}' | '\u{6F0}'..='\u{6F9}')
+}
 
 /// Whether a character of these scripts stands by itself, such as a comma or a bracket, so that nothing joins it.
 fn is_sign(c: char) -> bool {

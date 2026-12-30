@@ -4,7 +4,7 @@ use crate::{
     combo::{Combo, Leaving},
     desk::Desk,
     dialog::{Deed, Form},
-    home::{UNDERLINES, font_choices, kind_of, read_size, size_name},
+    home::{UNDERLINES, font_choices, kind_of, read_size, size_name, wrong_size},
     inks::{Inks, Row},
     kit::{card, line, mark_box, pair, switch, switch_line},
     preview::preview,
@@ -178,8 +178,7 @@ impl FontForm {
         }
         let text = self.size.read(cx).value(cx);
         if !text.is_empty() {
-            let wrong = || format!("“Font Size” must be from {} to {}.", SIZE_RANGE.0, SIZE_RANGE.1);
-            let size = read_size(&text).ok_or_else(wrong)?;
+            let size = read_size(&text).ok_or_else(|| wrong_size("Font Size"))?;
             out.extend((self.was.letter(|f| f.size) != Some(size)).then_some(CharChange::Size(size)));
         }
         out.extend(self.ink.read(cx).changed(cx)?.map(CharChange::Color));
@@ -282,7 +281,7 @@ impl FontForm {
 impl Render for FontForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let changes = self.changes(cx).unwrap_or_default();
-        let sheet = preview("Preview of the letters", (&changes, &[]), 900.0, &self.desk, cx);
+        let sheet = preview("Preview of the letters", &changes, &self.desk, cx);
         let parts = if self.tab == 0 { self.letters(cx) } else { self.advanced(cx) };
         let hidden = self.has(Toggle::Hidden) == Some(true);
         div().flex().flex_col().gap(px(12.0)).child(sheet.when(hidden, |d| d.opacity(0.4))).children(parts)

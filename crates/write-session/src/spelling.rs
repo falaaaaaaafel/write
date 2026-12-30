@@ -1,5 +1,5 @@
 //! Mistakes in the text: finding them, and what can be done about them.
-use crate::{Error, Session, find::in_kind, look::shows};
+use crate::{Error, Session, find::in_kind, look::shows, quran::is_surah_name};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -174,7 +174,8 @@ impl Reader<'_> {
         let all: String = text.iter().map(|t| t.1).collect();
         let mut out = Vec::new();
         let mut others = 0;
-        for mut w in write_spell::words(&all) {
+        // The names of surahs are in no dictionary, and tell nothing about the language around them.
+        for mut w in write_spell::words(&all).into_iter().filter(|w| !is_surah_name(&w.text)) {
             let at = text[w.from].0;
             let Some((_, how)) = runs[..runs.partition_point(|r| r.0 <= at)].last() else { continue };
             if how.skip {

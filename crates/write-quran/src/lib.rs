@@ -109,17 +109,25 @@ impl Passage {
         (self.from..=self.to).filter_map(move |n| Some((n, verse(self.surah, n)?)))
     }
 
+    /// The number of the verse, or those of the first and the last, such as `255–257`.
+    pub fn numbers(self) -> String {
+        self.numbers_in(|n| n.to_string())
+    }
+
+    fn numbers_in(self, write: impl Fn(u16) -> String) -> String {
+        let to = if self.to > self.from { format!("–{}", write(self.to)) } else { String::new() };
+        write(self.from) + &to
+    }
+
     /// How a text in Indonesian says where the verses are from, such as `QS. Al-Baqarah [2]: 255`.
     pub fn reference(&self) -> String {
         let name = surah(self.surah).map_or("", |s| s.name);
-        let to = if self.to > self.from { format!("–{}", self.to) } else { String::new() };
-        format!("QS. {name} [{}]: {}{to}", self.surah, self.from)
+        format!("QS. {name} [{}]: {}", self.surah, self.numbers())
     }
 
     /// How a text in Arabic says it, such as `البقرة: ٢٥٥`.
     pub fn reference_in_arabic(&self) -> String {
         let name = surah(self.surah).map_or("", |s| s.arabic);
-        let to = if self.to > self.from { format!("–{}", digits(self.to)) } else { String::new() };
-        format!("{name}: {}{to}", digits(self.from))
+        format!("{name}: {}", self.numbers_in(digits))
     }
 }

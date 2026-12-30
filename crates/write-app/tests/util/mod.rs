@@ -149,6 +149,21 @@ impl App {
         self.cx.simulate_new_path_selection(|_| Some(file));
         self.cx.run_until_parked();
     }
+    /// What a part of the window says to a screen reader.
+    pub fn says(&mut self, id: &str) -> Option<String> {
+        self.aria(id, "label")
+    }
+    /// What it tells about that part besides its name.
+    pub fn told(&mut self, id: &str) -> Option<String> {
+        self.aria(id, "description")
+    }
+    fn aria(&mut self, id: &str, what: &str) -> Option<String> {
+        let ids = [format!("Name(\"{id}\")"), format!("Integer({id})")];
+        let tree = self.tree();
+        let mut nodes = tree["nodes"].as_object().unwrap().values();
+        let node = nodes.find(|n| n["element_id"].as_str().is_some_and(|own| ids.iter().any(|i| i == own)))?;
+        Some(node["aria"][what].as_str().unwrap_or_default().to_string())
+    }
     /// The window as a screen reader gets it.
     pub fn tree(&mut self) -> serde_json::Value {
         self.cx.simulate_accessibility_activation();

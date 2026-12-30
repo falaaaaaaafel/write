@@ -112,6 +112,11 @@ pub(crate) fn read_size(text: &str) -> Option<f32> {
     (SIZE_RANGE.0..=SIZE_RANGE.1).contains(&n).then_some(n)
 }
 
+/// Says that what stands in a box for a size is none.
+pub(crate) fn wrong_size(name: &str) -> String {
+    format!("“{name}” must be from {} to {}.", SIZE_RANGE.0, SIZE_RANGE.1)
+}
+
 /// The name of a style as it is shown. Files write those that every document has in small letters.
 pub(crate) fn style_name(name: &str) -> SharedString {
     if let Some(rest) = name.strip_prefix("toc ") {

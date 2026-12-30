@@ -48,8 +48,9 @@ fn arabic_words_in_latin_letters_are_left_alone() {
     // No English or Indonesian word is written with these letters.
     assert_eq!(of("kitab Ṣaḥīḥ al-Bukhārī dan Qurʾān, sharīʿa, ġarīb, ḏikr"), ["kitab", "dan"]);
     assert_eq!(of("s\u{323}ala\u{304}t itu"), ["itu"]);
-    // Those that names in other languages have are looked up.
-    assert_eq!(of("naïve Škoda café"), ["naïve", "Škoda", "café"]);
+    assert_eq!(of("żikir, šams, Żulhijjah itu"), ["itu"]);
+    // Those that other words in English have are looked up.
+    assert_eq!(of("naïve café"), ["naïve", "café"]);
 }
 
 #[test]

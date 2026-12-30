@@ -384,22 +384,23 @@ impl Shell {
         if let (Act::Spelling | Act::NextMistake, Some((d, _))) = (act, &self.desk) {
             d.update(cx, Desk::read_now);
         }
+        // The next mistake opens a menu, or the panel that says that there is none.
+        let spells = *act == Act::Spelling
+            || *act == Act::NextMistake && self.session(cx, |s| s.mistakes().is_empty()) == Some(true);
         // Each of the panels takes the place of the others.
-        let spelled = std::mem::take(&mut self.letters);
+        let had_letters = std::mem::take(&mut self.letters);
         self.letters = match act {
-            Act::Transliteration => !spelled,
-            Act::Find | Act::Replace | Act::Spelling | Act::NextMistake | Act::CloseTransliteration => false,
-            Act::Escape => spelled && (menu.is_some() || asked),
-            _ => spelled,
+            Act::Transliteration => !had_letters,
+            Act::Find | Act::Replace | Act::CloseTransliteration => false,
+            Act::Escape => had_letters && (menu.is_some() || asked),
+            _ => had_letters && !spells,
         };
-        if self.letters && !spelled {
+        if self.letters && !had_letters {
             self.finder.iter().filter(|_| finding).for_each(|f| f.update(cx, |f, cx| f.close(cx)));
             self.spelling.iter().filter(|_| checking).for_each(|p| p.update(cx, |p, cx| p.close(cx)));
         }
         if let Some(p) = self.spelling.clone() {
-            if *act == Act::Spelling
-                || *act == Act::NextMistake && self.session(cx, |s| s.mistakes().is_empty()) == Some(true)
-            {
+            if spells {
                 self.finder.iter().filter(|_| finding).for_each(|f| f.update(cx, |f, cx| f.close(cx)));
                 p.update(cx, |p, cx| p.open(w, cx));
                 return cx.notify();
@@ -529,7 +530,7 @@ impl Shell {
             Act::InsertPicture => self.ask_for_pictures(false, w, cx),
             Act::ChangePicture => self.ask_for_pictures(true, w, cx),
             // It has closed something else.
-            Act::Escape if menu.is_some() || asked || finding || checking || spelled => {}
+            Act::Escape if menu.is_some() || asked || finding || checking || had_letters => {}
             _ => {
                 if let Some((d, _)) = &self.desk {
                     d.update(cx, |d, cx| d.run(act, cx));
@@ -560,11 +561,11 @@ impl Shell {
     /// Leads the focus from one part of the window to the next.
     fn next_part(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let parts = self.desk.as_ref().map(|(d, n)| (d.focus_handle(cx), n.focus_handle(cx)));
-        let on_letters = self.on_letters.contains_focused(w, cx);
+        let among_letters = self.on_letters.contains_focused(w, cx);
         match parts {
             Some((desk, _)) if desk.contains_focused(w, cx) => self.tabs[self.tab as usize].focus(w, cx),
-            Some((_, nav)) if self.show_nav && !on_letters && !nav.contains_focused(w, cx) => nav.focus(w, cx),
-            Some(_) if self.letters && !on_letters => self.on_letters.focus(w, cx),
+            Some((_, nav)) if self.show_nav && !among_letters && !nav.contains_focused(w, cx) => nav.focus(w, cx),
+            Some(_) if self.letters && !among_letters => self.on_letters.focus(w, cx),
             _ => self.leave(w, cx),
         }
     }

@@ -3,14 +3,14 @@ use crate::{
     amount::Confirmed,
     desk::Desk,
     dialog::{Deed, Form},
-    kit::{card, line, radio, segments, switch_line},
+    kit::{card, one_of, switch_line},
     references::leaders,
     runs,
     size::px,
     theme::on_page,
 };
 use gpui::{
-    AnyElement, AnyView, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role,
+    AnyElement, AnyView, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     SharedString, Window, div, prelude::*,
 };
 use write_doc::{
@@ -112,58 +112,36 @@ impl IndexForm {
         let paper = paper.when(faint, |d| d.text_color(t.quiet));
         runs::preview("Preview of the index", lines, paper).into_any_element()
     }
-
-    /// A line on which one of a few things is chosen.
-    fn one_of<T: Copy + PartialEq + 'static>(
-        &self,
-        name: &'static str,
-        all: &'static [(&'static str, T)],
-        now: impl Fn(&Index, T) -> bool,
-        take: fn(&mut Index, T),
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let at = all.iter().position(|a| now(&self.now, a.1));
-        let choices = all.iter().enumerate().map(|(i, (name, what))| {
-            let what = *what;
-            radio(name, at == Some(i))
-                .h(px(26.0))
-                .px(px(12.0))
-                .on_click(cx.listener(move |f, _, _, cx| f.turn(|x| take(x, what), cx)))
-                .child(name.split(' ').next().filter(|n| n.parse::<u8>().is_ok()).unwrap_or(name))
-        });
-        let choices = segments(name, at, choices.collect(), w, cx).role(Role::RadioGroup);
-        line(name, choices.aria_label(name)).into_any_element()
-    }
 }
 
 impl Render for IndexForm {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let plan = &self.now.plan;
-        let kinds: &[(&str, bool)] = &[("Indented", false), ("Run-in", true)];
+        const KINDS: [(&str, bool); 2] = [("Indented", false), ("Run-in", true)];
         // One has as many columns as the text around it only if it was made so.
         let columns = if plan.columns.is_none() { &COLUMNS[..] } else { &COLUMNS[..4] };
         let (run_in, right) = (plan.run_in, plan.before_page.as_deref() == Some("\t"));
-        let run = |x: &mut Index, on: bool| {
-            x.plan.run_in = on;
-            // Pages in the middle of a line cannot be at its right.
-            if on && x.plan.before_page.as_deref() == Some("\t") {
-                x.plan.before_page = None;
-            }
+        let run = |f: &mut Self, on, cx: &mut Context<Self>| {
+            let change = |x: &mut Index| {
+                x.plan.run_in = on;
+                // Pages in the middle of a line cannot be at its right.
+                if on && x.plan.before_page.as_deref() == Some("\t") {
+                    x.plan.before_page = None;
+                }
+            };
+            f.turn(change, cx);
         };
-        let mut lines = vec![self.one_of("Subentries", kinds, |x, on| x.plan.run_in == on, run, w, cx)];
+        let heading = HEADINGS.iter().position(|h| h.1 == plan.heading.as_deref());
+        let mut lines = vec![one_of("Subentries", &KINDS, Some(usize::from(run_in)), run, w, cx).into_any_element()];
         if self.columns {
-            let take = |x: &mut Index, n| x.plan.columns = n;
-            lines.push(self.one_of("Columns", columns, |x, n| x.plan.columns == n, take, w, cx));
+            let on = columns.iter().position(|c| c.1 == self.now.plan.columns);
+            let take = |f: &mut Self, n, cx: &mut Context<Self>| f.turn(|x| x.plan.columns = n, cx);
+            lines.push(one_of("Columns", columns, on, take, w, cx).into_any_element());
         }
-        lines.push(self.one_of(
-            "Between letters",
-            &HEADINGS,
-            |x, h| x.plan.heading.as_deref() == h,
-            |x, h| x.plan.heading = h.map(String::from),
-            w,
-            cx,
-        ));
+        let take = |f: &mut Self, h: Option<&str>, cx: &mut Context<Self>| {
+            f.turn(|x| x.plan.heading = h.map(String::from), cx);
+        };
+        lines.push(one_of("Between letters", &HEADINGS, heading, take, w, cx).into_any_element());
         if !run_in {
             let right = switch_line("Page numbers at the right", "", Some(right));
             lines.push(

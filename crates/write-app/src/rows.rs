@@ -123,6 +123,7 @@ impl Rows {
             .id(i)
             .role(Role::ListBoxOption)
             .aria_label(text.clone())
+            .when(!row.more.is_empty(), |d| d.aria_description(row.more.clone()))
             .aria_selected(on)
             .when(on, |d| d.aria_active_descendant())
             .debug_selector(|| format!("row {text}"))

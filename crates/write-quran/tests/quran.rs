@@ -99,6 +99,10 @@ fn a_verse_is_found_by_its_number() {
     assert_eq!(find("Al-Baqarah [2]: 255–257"), [at(2, 255, 257)]);
     assert_eq!(find("al-baqarah 2-5"), [at(2, 2, 5)]);
     assert_eq!(find("al-baqarah 2:5"), [at(2, 5, 5)]);
+    // With a comma they are verses by themselves, and not all of those between.
+    assert_eq!(find("2:255,257"), [at(2, 255, 255), at(2, 257, 257)]);
+    assert_eq!(find("al-baqarah 1, 3, 5"), [at(2, 1, 1), at(2, 3, 3), at(2, 5, 5)]);
+    assert_eq!(find("البقرة ٢٥٥، ٢٥٧"), [at(2, 255, 255), at(2, 257, 257)]);
     // The last number that is there, and no more.
     for asked in ["2:287", "115:1", "2:0", "0:1", "2:5-3", "2:99999999999", "", " ", ":", "()", "an-nas 7"] {
         assert_eq!(find(asked), [], "{asked}");
@@ -143,6 +147,22 @@ fn a_surah_is_found_by_its_name() {
         (111, "lahab, masad"),
         (112, "ikhlas, al ikhlash"),
         (114, "nas, an naas"),
+        // As many write them in Indonesia.
+        (23, "al-mukminun, mukminun"),
+        (31, "lukman"),
+        (35, "fathir"),
+        (37, "ash shaffat, as-saffat"),
+        (40, "al mukmin"),
+        (60, "al mumtahanah, mumtahinah"),
+        (65, "ath-thalaq, at talak"),
+        (75, "al qiyamah, kiyamah"),
+        (82, "al infithar"),
+        (83, "al muthaffifin, al mutafifin"),
+        (89, "al fajar, fajar"),
+        (97, "al qadar, al-kadar"),
+        (98, "al bayinah, al bayyinah"),
+        (103, "al ashar, al 'ashr"),
+        (109, "al kaafiruun"),
     ] {
         for asked in asked.split(", ") {
             assert_eq!(first(asked), at(number, 1, 1).reference(), "{asked}");
@@ -178,6 +198,11 @@ fn a_verse_is_found_by_its_words() {
     assert_eq!(found, [at(108, 1, 1)]);
     let found = find("قل هو الله أحد");
     assert_eq!(found, [at(112, 1, 1)]);
+    // Also where the word is the first or the last of its verse.
+    let found = find("احد");
+    let place = found.iter().position(|p| *p == at(112, 1, 1)).unwrap();
+    let whole = |p: &Passage| verse(p.surah, p.from).unwrap().split(' ').any(|w| w.starts_with("أَحَد"));
+    assert!(found[..=place].iter().all(whole), "{place} of {}", found.len());
     // Words that do not stand side by side.
     assert_eq!(find("الصمد احد"), []);
     assert_eq!(find("السموات سنة نوم"), [at(2, 255, 255)]);
@@ -199,6 +224,15 @@ fn a_verse_is_found_by_a_copy_of_it() {
         }
     }
     assert_eq!(find("﴿ٱللَّهُ ٱلصَّمَدُ ۝٢﴾"), [at(112, 2, 2)]);
+    // The text can begin with the name of a surah.
+    for (surah, n) in [(48, 29), (2, 197), (101, 1), (20, 1)] {
+        let text = format!("\u{FD3F}{}\u{A0}\u{6DD}{}\u{FD3E}", verse(surah, n).unwrap(), write_quran::digits(n));
+        assert_eq!(find(&text).first(), Some(&at(surah, n, n)), "{text}");
+    }
+    // Of verses with the same text, the number tells which one is meant.
+    let same = verse(55, 13).unwrap();
+    assert_eq!(find(same).len(), 31);
+    assert_eq!(find(&format!("{same} ۝٢١"))[0], at(55, 21, 21));
 }
 
 /// As the guideline for Arabic in Indonesian has it: a turned comma for ʿain, an apostrophe for hamza.
@@ -210,6 +244,32 @@ fn the_signs_in_names_are_those_for_their_letters() {
         assert_eq!(s.name.chars().filter(|c| *c == '‘').count(), ains, "{}", s.name);
         if s.name.contains('’') {
             assert!(s.arabic.contains(['ء', 'أ', 'إ', 'ئ', 'ؤ']), "{}", s.name);
+        }
+    }
+}
+
+/// A name in a reference stands in the text of someone, so it has to be spelled right there.
+#[test]
+fn the_names_in_arabic_have_a_hamza_only_where_it_is_sounded() {
+    let arabic = |n: u16| surah(n).unwrap().arabic;
+    assert_eq!([14, 76, 82, 84].map(arabic), ["إبراهيم", "الإنسان", "الانفطار", "الانشقاق"]);
+}
+
+/// With letters such as those of the panel for transliteration.
+#[test]
+fn a_surah_is_found_by_its_name_in_letters_of_scholars() {
+    for (number, asked) in [
+        (15, "al-ḥijr"),
+        (18, "al-kahf, Sūrat al-Kahf"),
+        (45, "al-Jāṯiya, al-Jāṡiyah"),
+        (51, "aḏ-Ḏāriyāt, aż-Żāriyāt"),
+        (74, "al-Muddaṯṯir"),
+        (89, "al-Faǧr"),
+        (108, "al-Kauṯar"),
+        (112, "al-Iḫlāṣ"),
+    ] {
+        for asked in asked.split(", ") {
+            assert_eq!(first(asked), at(number, 1, 1).reference(), "{asked}");
         }
     }
 }

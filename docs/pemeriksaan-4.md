@@ -53,3 +53,39 @@ Ibrani.
 - Tanda baca dan spasi di antara huruf Arab yang tidak bertanda tetap tidak bertanda, supaya ukuran dan
   tebalnya sama dengan huruf di sampingnya.
 - Paragraf di tengah teks tempelan tidak berbalik bila ditempel di awal paragraf yang sudah berisi.
+
+## Tahap 3: kutipan
+
+| Temuan | Sekarang |
+| --- | --- |
+| Salinan ayat beserta nomornya menemukan ayat lain, atau tidak menemukan apa-apa, bila ayatnya diawali kata yang juga nama surah. Ini terjadi pada 24 ayat | Ditemukan. Nomornya juga menentukan pilihan di antara ayat yang bunyinya sama |
+| "2:255,257" ikut memasukkan ayat 256 | Koma berarti ayatnya satu per satu |
+| Ejaan yang lazim, seperti "al-mukminun", "lukman", dan "al fajar", tidak menemukan apa pun | Ditemukan, begitu juga nama dengan huruf transliterasi |
+| Kata di awal atau akhir ayat dianggap potongan kata, sehingga Al-Ikhlas ayat 1 hampir terakhir untuk "احد" | Ayat yang memuat katanya secara utuh didahulukan |
+| Nama surah Ibrahim, Al-Insan, Al-Infitar, dan Al-Insyiqaq di rujukan berhuruf Arab salah hamzahnya | Betul |
+| Teks yang diketik setelah ayat memakai khat mushaf dan tidak diperiksa ejaannya, bila kursornya sempat berpindah | Mengikuti teks di sekitar ayat |
+| Ayat yang disisipkan di depan atau di tengah judul bab ikut menjadi judul, sehingga masuk daftar isi | Menjadi paragraf biasa, dan judulnya tetap judul |
+| Di paragraf yang memulai halaman baru, bismillah, ayat, dan rujukannya masing-masing memulai halaman | Hanya yang paling atas |
+| Ayat yang disisipkan di samping gambar masuk ke paragraf gambar itu | Mendapat paragraf sendiri |
+| Nama surah bertanda merah, dan bisa membuat paragraf pendek dikira berbahasa Inggris | Dikenal, juga bila rujukannya diketik sendiri |
+| Nomor ayat dengan angka Persia atau Urdu digambar di luar lingkarannya | Di dalamnya |
+| Kotak ukuran yang dikosongkan menyisipkan ayat berukuran 1 pt | Dialog menyebutkan ukuran yang berlaku |
+| Contoh di dialog Font terpotong pada huruf di atas 100 pt | Selalu satu baris, dan mengecil sampai muat. Hanya contoh ayat yang panjang yang boleh terpotong di bawah |
+| Huruf ʿ dan ʾ di panel transliterasi tidak terbaca oleh pembaca layar, dan panelnya tidak menunjukkan fokus | Punya nama, dan fokusnya terlihat |
+
+Hasil ukurnya: 1.511 uji otomatis lulus. Dari 1.068 dokumen setelan, 93,9% punya jumlah halaman yang sama
+dengan Word dan tidak ada yang memburuk. Sebanyak 10.453 dari 10.573 berkas korpus tersimpan tanpa
+kehilangan, sama seperti sebelumnya. Teks Al-Qur'an diuji sama persis dengan berkas dari Tanzil. Dialog ayat
+dan panel hurufnya juga dicoba di aplikasi yang berjalan.
+
+### Belum
+
+- Font khat belum ditanam di berkas. Di komputer yang tidak punya fontnya, Word menampilkan ayat dengan
+  font lain; teksnya tetap sama. PDF tidak terpengaruh, karena fontnya ikut di dalamnya.
+- Salinan yang memuat beberapa ayat sekaligus tidak ditemukan. Ayat pertamanya bisa dicari, lalu ujungnya
+  dipilih di kotak "To".
+- Teks setelah ayat tanpa kurung dan tanpa nomor memakai khat ayatnya bila kursornya sempat berpindah,
+  karena tidak ada tanda di mana ayatnya berakhir.
+- Ayat yang disisipkan di dalam kalimat tidak mengubah arah paragrafnya, juga di paragraf kosong.
+- Di Indonesia, media yang memuat teks Al-Qur'an memerlukan tanda tashih dari Lajnah Pentashihan Mushaf
+  Al-Qur'an (Peraturan Menteri Agama 44/2016). Itu belum diurus, dan perlu diputuskan sebelum rilis.

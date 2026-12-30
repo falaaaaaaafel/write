@@ -123,9 +123,9 @@ fn can_be_looked_up(word: &str) -> bool {
 }
 
 /// The letters, and the accents that stand by themselves, that Arabic words are written with in Latin script. All that
-/// the dictionaries have of them are a few names from New Zealand.
+/// the dictionaries have of them are a few names from other countries.
 fn is_scholarly(c: char) -> bool {
-    matches!(c, '\u{304}' | '\u{323}' | '\u{32E}' | '\u{331}') || "āīūḥṣḍṭẓṡṯḏḫǧġĀĪŪḤṢḌṬẒṠṮḎḪǦĠ".contains(c)
+    matches!(c, '\u{304}' | '\u{323}' | '\u{32E}' | '\u{331}') || "āīūḥṣḍṭẓṡżṯḏḫǧġšĀĪŪḤṢḌṬẒṠŻṮḎḪǦĠŠ".contains(c)
 }
 
 fn is_latin(c: char) -> bool {

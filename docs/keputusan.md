@@ -84,7 +84,7 @@ Pilihan wajar yang diambil selama perencanaan. Semuanya mudah diubah.
 - Arah paragraf berganti dengan tombol di Home atau Ctrl+Shift+R. Di Word pintasannya Ctrl dengan Shift kiri atau kanan, tetapi di banyak komputer Linux kombinasi itu mengganti tata letak keyboard.
 - Angka atau tanda yang diketik tepat sebelum huruf pertama tidak menahan arah otomatis: "12 " lalu huruf Arab tetap membuat paragrafnya dari kanan. Paragraf yang sudah berisi angka sebelumnya, seperti sel "25.000", tidak berubah.
 - Teks Al-Qur'an berasal dari Tanzil Project (rasm Utsmani) dan disimpan byte demi byte. Sumbernya disebut di dialog ayat, dengan tautan ke tanzil.net yang hanya terbuka bila ditekan. Itu syarat lisensinya.
-- Ayat dan rujukannya tidak diperiksa ejaannya. Setelah disisipkan keduanya menjadi teks dokumen biasa: orang bisa mengubahnya, Write tidak.
+- Ayat tidak diperiksa ejaannya. Rujukannya diperiksa seperti teks biasa, dan nama semua surah dianggap kata yang benar. Setelah disisipkan keduanya menjadi teks dokumen biasa: orang bisa mengubahnya, Write tidak.
 - Nama surah di rujukan mengikuti ejaan yang lazim di Indonesia, dengan ‘ untuk ain dan ’ untuk hamzah.
 - Khat yang ditawarkan adalah yang ikut di dalam paket, ditambah font mushaf lain yang sudah terpasang di komputer.
 - Huruf transliterasi mengikuti Pedoman Transliterasi Arab-Latin 1987 (Menteri Agama dan Menteri Pendidikan dan Kebudayaan), ditambah enam huruf yang dipakai sistem lain. Untuk ain dan hamzah dipakai ʿ dan ʾ (U+02BF dan U+02BE), yang juga dipakai jurnal internasional.

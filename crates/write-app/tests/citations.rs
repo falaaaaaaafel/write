@@ -39,15 +39,6 @@ fn p(text: &str) -> String {
     format!("<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
 }
 
-/// What a part of the window says to a screen reader.
-fn says(app: &mut App, id: &str) -> Option<String> {
-    let tree = app.tree();
-    let id = format!("Name(\"{id}\")");
-    let mut nodes = tree["nodes"].as_object().unwrap().values();
-    let node = nodes.find(|n| n["element_id"] == id.as_str())?;
-    Some(node["aria"]["label"].as_str().unwrap_or_default().to_string())
-}
-
 /// Lets the time go on until something is so.
 fn wait(app: &mut App, what: &str, mut so: impl FnMut(&mut App) -> bool) {
     let begun = Instant::now();
@@ -70,10 +61,10 @@ fn a_source_is_cited(cx: &mut TestAppContext) {
     app.tap("Insert Citation…");
     // The first that fits is chosen while its name is typed.
     app.typed("rav");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(Poe, 1845)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(Poe, 1845)"));
     app.tap("Place in the source");
     app.typed("7");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(Poe, 1845, p. 7)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(Poe, 1845, p. 7)"));
     app.keys("enter");
     assert!(!app.shows("Find a source"));
     assert_eq!(app.text(), "Birds fly (Poe, 1845, p. 7).\n");
@@ -97,13 +88,13 @@ fn one_citation_has_several_sources(cx: &mut TestAppContext) {
     app.tap("option Chapter");
     app.tap("Place in the source");
     app.typed("3");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(Lee, 1960, Chapter 3; see Poe, 1845)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(Lee, 1960, Chapter 3; see Poe, 1845)"));
     // Going back to the first one shows what was said about that.
     app.tap("slot Poe 1845");
     app.tap("Leave out the author");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(Lee, 1960, Chapter 3; see 1845)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(Lee, 1960, Chapter 3; see 1845)"));
     app.tap("Leave Out Lee 1960");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(see 1845)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(see 1845)"));
     app.tap("Insert");
     assert_eq!(app.text(), "Birds(see 1845)\n");
 }
@@ -119,7 +110,7 @@ fn a_citation_is_changed_and_deleted(cx: &mut TestAppContext) {
     app.keys("left");
     // The same button changes the one at the caret.
     app.tap("Edit Citation…");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(Eco et al., 1976)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(Eco et al., 1976)"));
     app.typed("birds");
     app.tap("Change");
     assert_eq!(app.text(), "Birds (Lee, 1960)\n");
@@ -160,12 +151,12 @@ fn sources_come_from_a_file(cx: &mut TestAppContext) {
     app.tap("Import File…");
     app.cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
     app.cx.run_until_parked();
-    let told = says(&mut app, "told").unwrap();
+    let told = app.says("told").unwrap();
     assert!(told.starts_with("Added 3 sources. These could not be read: broken"), "{told}");
     app.tap("row Poe 1845, The Raven");
-    assert_eq!(says(&mut app, "entry").as_deref(), Some("Poe, E. A. (1845). The Raven. Wiley."));
+    assert_eq!(app.says("entry").as_deref(), Some("Poe, E. A. (1845). The Raven. Wiley."));
     app.tap("Done");
-    assert_eq!(says(&mut app, "preview").as_deref(), Some("(Poe, 1845)"));
+    assert_eq!(app.says("preview").as_deref(), Some("(Poe, 1845)"));
     app.tap("Insert");
     assert_eq!(app.text(), "Birds(Poe, 1845)\n");
     // A file without sources tells so and changes nothing.
@@ -175,11 +166,7 @@ fn sources_come_from_a_file(cx: &mut TestAppContext) {
     app.tap("Import File…");
     app.cx.simulate_path_prompt_response(|_| Some(vec![file]));
     app.cx.run_until_parked();
-    assert!(
-        says(&mut app, "told").unwrap().starts_with("There is no source in this file."),
-        "{:?}",
-        says(&mut app, "told")
-    );
+    assert!(app.says("told").unwrap().starts_with("There is no source in this file."), "{:?}", app.says("told"));
     app.keys("escape");
     assert_eq!(app.session(|s| s.sources().len()), 3);
 }
@@ -203,13 +190,13 @@ fn a_doi_is_looked_up_only_when_asked(cx: &mut TestAppContext) {
     app.tap("DOI");
     app.typed("so");
     app.tap("Look Up");
-    assert!(says(&mut app, "told").unwrap().starts_with("Type a DOI"));
+    assert!(app.says("told").unwrap().starts_with("Type a DOI"));
     app.keys("ctrl-a");
     app.tap("DOI");
     app.keys("ctrl-a");
     app.typed("https://doi.org/10.1000/182");
     app.tap("Look Up");
-    wait(&mut app, "nobody has it", |app| says(app, "told").unwrap().contains("Nobody has the DOI 10.1000/182"));
+    wait(&mut app, "nobody has it", |app| app.says("told").unwrap().contains("Nobody has the DOI 10.1000/182"));
     app.tap("DOI");
     app.keys("ctrl-a");
     app.typed("10.1000/183");
@@ -222,7 +209,7 @@ fn a_doi_is_looked_up_only_when_asked(cx: &mut TestAppContext) {
     app.tap("DOI");
     app.typed("10.1000/184");
     app.keys("enter");
-    wait(&mut app, "there is no internet", |app| says(app, "told").unwrap().contains("could not be reached"));
+    wait(&mut app, "there is no internet", |app| app.says("told").unwrap().contains("could not be reached"));
 }
 
 #[gpui::test]
@@ -327,7 +314,7 @@ fn another_style_writes_all_anew(cx: &mut TestAppContext) {
     // Hundreds have it in their names. The one that all those are made after comes first.
     let first = app.place("row IEEE Reference Guide version 11.29.2023").top();
     assert!(first < app.place("row IEEE Access").top());
-    let sample = says(&mut app, "sample").unwrap();
+    let sample = app.says("sample").unwrap();
     assert!(sample.contains("[1]") && sample.contains("The Raven"), "{sample}");
     app.keys("enter");
     assert_eq!(app.text(), "Birds [1]\n[1]\tE. A. Poe, The Raven. Wiley, 1845.\n");
@@ -364,7 +351,7 @@ fn a_style_comes_from_a_file(cx: &mut TestAppContext) {
     app.tap("Citation Style…");
     load(&mut app);
     assert!(app.shows("row Our Faculty"));
-    assert!(says(&mut app, "sample").unwrap().starts_with("{"), "{:?}", says(&mut app, "sample"));
+    assert!(app.says("sample").unwrap().starts_with("{"), "{:?}", app.says("sample"));
     app.tap("Done");
     app.keys("ctrl-home end");
     app.tap("Insert Citation…");
@@ -374,7 +361,7 @@ fn a_style_comes_from_a_file(cx: &mut TestAppContext) {
     std::fs::write(&file, "<style/>").unwrap();
     app.tap("Citation Style…");
     load(&mut app);
-    assert!(says(&mut app, "told").unwrap().starts_with("This file has no citation style"));
+    assert!(app.says("told").unwrap().starts_with("This file has no citation style"));
 }
 
 // --- With Zotero --------------------------------------------------------------------------------

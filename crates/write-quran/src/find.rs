@@ -10,7 +10,7 @@ const LABELS: [&str; 13] =
     ["q", "s", "qs", "surah", "surat", "sura", "ayat", "ayah", "verse", "verses", "سوره", "ايه", "الايه"];
 
 /// How others write the sounds of Arabic, and how it is written here. In this order.
-const SOUNDS: [(&str, &str); 16] = [
+const SOUNDS: [(&str, &str); 17] = [
     ("oo", "u"),
     ("ee", "i"),
     ("ou", "u"),
@@ -27,9 +27,10 @@ const SOUNDS: [(&str, &str); 16] = [
     ("e", "i"),
     ("aw", "au"),
     ("ay", "ai"),
+    ("iy", "i"),
 ];
 
-/// The words of each verse in the ways that they can be asked for.
+/// The words of each verse in the ways that they can be asked for, with a space before the first and after the last too.
 struct Words {
     /// As in a mushaf, and in the spelling of today.
     spelled: [String; 2],
@@ -39,7 +40,7 @@ struct Words {
 
 static WORDS: LazyLock<Vec<Words>> = LazyLock::new(|| {
     let each = |(uthmani, plain): (&&str, &str)| {
-        let spelled = [folded(uthmani), folded(plain)];
+        let spelled = [uthmani, plain].map(|t| format!(" {} ", folded(t)));
         Words { bare: spelled.each_ref().map(|t| without_alif(t)), spelled }
     };
     VERSES.iter().zip(verses_of(&PLAIN)).map(each).collect()
@@ -51,9 +52,25 @@ pub fn find(asked: &str) -> Vec<Passage> {
     let arabic = asked.words.iter().any(|w| w.chars().any(is_arabic));
     match asked.place(arabic) {
         Some(found) => found,
-        None if arabic => by_words(&asked),
+        None if arabic => {
+            let mut found = by_words(&asked);
+            // Some verses are alike. A copy can have the number of the one that is meant behind it.
+            if let [(n, _)] = asked.numbers[..] {
+                found.sort_by_key(|p| u32::from(p.from) != n);
+            }
+            found
+        }
         None => Vec::new(),
     }
+}
+
+/// What stands behind a number.
+#[derive(Clone, Copy, PartialEq)]
+enum Sign {
+    /// A colon or the like, as in `2:255`.
+    Parts,
+    /// A comma or the like, as in `255, 257`.
+    Lists,
 }
 
 /// What was typed, taken apart.
@@ -61,8 +78,7 @@ pub fn find(asked: &str) -> Vec<Passage> {
 struct Asked {
     /// As they were typed, in small letters.
     words: Vec<String>,
-    /// With whether a sign such as a colon follows, as in `2:255`.
-    numbers: Vec<(u32, bool)>,
+    numbers: Vec<(u32, Option<Sign>)>,
 }
 
 impl Asked {
@@ -80,7 +96,7 @@ impl Asked {
             let letter = c.is_alphabetic() || is_mark(c) || quiet;
             if let Some(d) = digit {
                 if !in_number {
-                    out.numbers.push((0, false));
+                    out.numbers.push((0, None));
                 }
                 if let Some((n, _)) = out.numbers.last_mut() {
                     *n = n.saturating_mul(10).saturating_add(d);
@@ -89,10 +105,12 @@ impl Asked {
                 out.words.last_mut().expect("a word that was begun").push(c);
             } else if letter && !quiet {
                 out.words.push(c.into());
-            } else if matches!(c, ':' | '/' | '.')
-                && let Some((_, parts)) = out.numbers.last_mut()
-            {
-                *parts = true;
+            } else if let Some((_, sign @ None)) = out.numbers.last_mut() {
+                *sign = match c {
+                    ':' | '/' | '.' => Some(Sign::Parts),
+                    ',' | '،' | ';' | '؛' | '&' => Some(Sign::Lists),
+                    _ => None,
+                };
             }
             in_number = digit.is_some();
             in_word = letter && (in_word || !quiet);
@@ -104,37 +122,43 @@ impl Asked {
     fn place(&self, arabic: bool) -> Option<Vec<Passage>> {
         let words: Vec<String> = match arabic {
             true => self.words.iter().map(|w| folded(w)).collect(),
-            false => self.words.clone(),
+            false => self.words.iter().map(|w| w.chars().map(plain).collect()).collect(),
         };
         let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !LABELS.contains(w)).collect();
         let named = if words.is_empty() { Vec::new() } else { by_name(&words, arabic) };
         let mut numbers = self.numbers.as_slice();
         // The number of the surah stands before a colon, or alone where there is no name.
-        let first = numbers.first().filter(|n| words.is_empty() || (n.1 && numbers.len() > 1));
+        let first = numbers.first().filter(|n| words.is_empty() || (n.1 == Some(Sign::Parts) && numbers.len() > 1));
         let surah = first.map(|n| n.0);
         if surah.is_some() {
             numbers = &numbers[1..];
         }
-        if arabic && surah.is_none() && (named.is_empty() || (numbers.is_empty() && named[0].0 > 0)) {
+        // A verse can begin with the name of a surah, and one that was copied has a number behind it.
+        let far = if numbers.is_empty() { 0 } else { BEGINS - 1 };
+        if arabic && surah.is_none() && named.first().is_none_or(|n| n.0 > far) {
             return None;
         }
-        let (from, to) = match numbers {
-            [] => (1, 1),
-            [n] => (n.0, n.0),
-            [from, to] => (from.0, to.0),
+        let ends: Vec<(u32, u32)> = match numbers {
+            [] => vec![(1, 1)],
+            [all @ .., _] if all.iter().all(|n| n.1 == Some(Sign::Lists)) => {
+                numbers.iter().map(|n| (n.0, n.0)).collect()
+            }
+            [from, to] => vec![(from.0, to.0)],
             _ => return Some(Vec::new()),
         };
-        let at = |surah: u32| {
+        // All of them, or none if the surah does not have one of them.
+        let at = |surah: u32| -> Vec<Passage> {
             let small = |n: u32| u16::try_from(n).ok();
-            Passage::new(small(surah)?, small(from)?, small(to)?)
+            let each = ends.iter().map(|(from, to)| Passage::new(small(surah)?, small(*from)?, small(*to)?));
+            each.collect::<Option<_>>().unwrap_or_default()
         };
         if let Some(surah) = surah {
-            return Some(at(surah).into_iter().collect());
+            return Some(at(surah));
         }
         // With a verse, only the names that are nearest to what was typed.
         let best = named.first().map(|n| n.0);
         let near = named.iter().filter(|n| numbers.is_empty() || Some(n.0) == best);
-        let mut found: Vec<Passage> = near.filter_map(|(_, s)| at(u32::from(s.number))).collect();
+        let mut found: Vec<Passage> = near.flat_map(|(_, s)| at(u32::from(s.number))).collect();
         if arabic && numbers.is_empty() {
             let more = by_words(self);
             found.extend(more.into_iter().filter(|p| p.from > 1 || !named.iter().any(|n| n.1.number == p.surah)));
@@ -142,6 +166,9 @@ impl Asked {
         Some(found)
     }
 }
+
+/// How far a text is from a name that it only begins with. Nothing that is found is farther.
+const BEGINS: u8 = 3;
 
 /// The surahs with a name like this, and how far it is from it.
 fn by_name(words: &[&str], arabic: bool) -> Vec<(u8, &'static Surah)> {
@@ -166,7 +193,7 @@ fn by_name(words: &[&str], arabic: bool) -> Vec<(u8, &'static Surah)> {
             _ if a == n => Some(0),
             _ if long(a, 2) && n.starts_with(a) => Some(1),
             _ if long(a, 3) && n.contains(a) => Some(2),
-            _ if long(n, 4) && a.starts_with(n) => Some(3),
+            _ if long(n, 4) && a.starts_with(n) => Some(BEGINS),
             _ => None,
         };
         pairs.filter_map(of).min()
@@ -250,20 +277,26 @@ fn without_alif(text: &str) -> String {
     text.replace('ا', "")
 }
 
-/// A name in Latin letters as it sounds, so that its spellings are one.
-fn sounds(name: &str) -> String {
-    let plain = |c: char| match c {
+/// A letter without the sign that it has where Arabic is written in Latin script.
+fn plain(c: char) -> char {
+    match c {
         'ā' | 'â' | 'á' => 'a',
         'ī' | 'î' | 'í' => 'i',
         'ū' | 'û' | 'ú' => 'u',
-        'ḥ' => 'h',
+        'ḥ' | 'ḫ' => 'h',
         'ṣ' | 'š' | 'ṡ' => 's',
-        'ḍ' => 'd',
-        'ṭ' => 't',
+        'ḍ' | 'ḏ' => 'd',
+        'ṭ' | 'ṯ' => 't',
         'ẓ' | 'ż' => 'z',
         'ġ' => 'g',
+        'ǧ' => 'j',
         c => c,
-    };
+    }
+}
+
+/// A name in Latin letters as it sounds, so that its spellings are one.
+fn sounds(name: &str) -> String {
+    let plain = |c: char| if c == 'q' { 'k' } else { plain(c) };
     let mut out: String = name.chars().map(plain).filter(char::is_ascii_lowercase).collect();
     for (from, to) in SOUNDS {
         out = out.replace(from, to);

@@ -50,8 +50,8 @@ tangkapan layar. Hasil pemeriksaannya di `pemeriksaan-4.md`.
 
 1. **Font dan sambungan huruf.** Selesai.
 2. **Mengetik dan menyunting.** Selesai.
-3. **Kutipan.** Sedang dikerjakan.
-4. **Dokumen penuh.**
+3. **Kutipan.** Selesai.
+4. **Dokumen penuh.** Sedang dikerjakan.
 5. **Khas Arab di Word.**
 6. **Ejaan.**
 7. **Ukur, coba di komputer sungguhan, kemas, dan rilis 0.3.0.**

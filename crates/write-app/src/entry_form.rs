@@ -6,7 +6,7 @@ use crate::{
     desk::Desk,
     dialog::{Deed, Form},
     field::{Field, Typed},
-    kit::{card, line, pair, radio, segments, switch_line, text_box},
+    kit::{card, line, one_of, pair, switch_line, text_box},
     runs,
     size::px,
     theme::{on_page, theme},
@@ -235,18 +235,11 @@ impl Render for EntryForm {
             Behind::Other => rest.push(boxed("Refers to", &self.see, cx)),
         }
         let at = BEHIND.iter().position(|b| b.1 == self.behind);
-        let choices = BEHIND.iter().map(|(name, behind)| {
-            radio(name, self.behind == *behind)
-                .h(px(26.0))
-                .px(px(14.0))
-                .on_click(cx.listener(move |f, _, _, cx| {
-                    f.behind = *behind;
-                    f.look(cx);
-                }))
-                .child(*name)
-        });
-        let choices = segments("behind", at, choices.collect(), w, cx).role(Role::RadioGroup);
-        rest.insert(0, line("Shows", choices.aria_label("Shows")).into_any_element());
+        let take = |f: &mut Self, behind, cx: &mut Context<Self>| {
+            f.behind = behind;
+            f.look(cx);
+        };
+        rest.insert(0, one_of("Shows", &BEHIND, at, take, w, cx).into_any_element());
         let all = (self.words.is_some() && self.behind == Behind::Page).then(|| {
             let meaning = "The first time that the selected words stand in each paragraph.";
             let all = switch_line("Everywhere in the document", meaning, Some(self.everywhere));

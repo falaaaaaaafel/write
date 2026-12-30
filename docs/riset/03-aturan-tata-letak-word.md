@@ -198,7 +198,7 @@ Tidak ada PDF buatan Word dari dokumen kanan-ke-kiri di korpus. Baris yang bersu
 | RL-11 | Font tema `majorBidi` dan `minorBidi` | Diambil dari `a:font` tema untuk aksara bahasa di `w:themeFontLang w:bidi`. Bila tema tidak punya, dipakai `a:cs`. Tanpa bahasa, Word memakai bahasa pemasangan Office; Write memakai aksara Arab. | P1 §17.15.1.88 | S |
 | RL-12 | Kursor di batas dua arah | Punya dua tempat di satu baris. Kursor berada di samping huruf yang baru diketik, dihapus sesudahnya, dilewati, atau diklik. Klik di luar teks sebuah baris berarti awal atau akhir baris itu, begitu juga Home dan End. | Write | ? |
 | RL-13 | Harakat | Backspace menghapus satu harakat. Delete menghapus huruf bersama harakatnya. Tombol panah melewati keduanya sekaligus. | Write | ? |
-| RL-14 | Teks Al-Qur'an ejaan Uthmani | Font mushaf menggambar semua tandanya, juga yang jarang. Tanda akhir ayat (U+06DD) digambar satu font dengan angka sesudahnya, supaya angkanya masuk ke lingkarannya. | Unicode 9.2 | S |
+| RL-14 | Teks Al-Qur'an ejaan Uthmani | Font mushaf menggambar semua tandanya, juga yang jarang. Tanda akhir ayat (U+06DD) digambar satu font dengan angka Arab, Persia, atau Urdu sesudahnya, supaya angkanya masuk ke lingkarannya. | Unicode 9.2 | S |
 
 **Tidak diketahui:** tinggi baris Traditional Arabic, Simplified Arabic, Arabic Typesetting, Sakkal Majalla, David, dan font kanan-ke-kiri lain milik Word. Untuk font itu dipakai tinggi baris font Latin penggantinya.
 

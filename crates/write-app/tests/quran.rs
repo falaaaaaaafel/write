@@ -24,20 +24,12 @@ fn verse(surah: u16, n: u16) -> &'static str {
     write_quran::verse(surah, n).unwrap()
 }
 
-/// What a part of the window says to a screen reader.
-fn says(app: &mut App, id: &str) -> Option<String> {
-    let tree = app.tree();
-    let id = format!("Name(\"{id}\")");
-    let mut nodes = tree["nodes"].as_object().unwrap().values();
-    let node = nodes.find(|n| n["element_id"] == id.as_str())?;
-    Some(node["aria"]["label"].as_str().unwrap_or_default().to_string())
-}
-
 #[gpui::test]
 fn a_verse_is_found_and_put_in(cx: &mut TestAppContext) {
     let mut app = with("Firman Allah:", cx);
     look_for(&mut app, "2:255");
     assert!(app.shows("row Al-Baqarah 2:255"));
+    assert!(app.told("0").is_some_and(|d| verse(2, 255).starts_with(d.trim_end_matches('…'))));
     app.keys("enter");
     let text = app.text();
     let lines: Vec<_> = text.lines().collect();
@@ -58,7 +50,7 @@ fn all_surahs_are_there_before_anything_is_typed(cx: &mut TestAppContext) {
     app.tap("Qur’an Verse…");
     assert!(app.shows("row 1. Al-Fatihah") && app.shows("row 2. Al-Baqarah"));
     app.keys("down down");
-    let said = says(&mut app, "preview").unwrap();
+    let said = app.says("preview").unwrap();
     assert!(said.contains(verse(3, 1)) && said.ends_with("[3]: 1)"), "{said}");
     app.keys("enter");
     assert!(app.text().ends_with("[3]: 1)"), "{}", app.text());
@@ -81,9 +73,9 @@ fn verses_that_follow_each_other_go_in_together(cx: &mut TestAppContext) {
         app.typed(n);
     };
     end(&mut app, "From verse", "184");
-    assert!(says(&mut app, "preview").unwrap().ends_with("[2]: 184)"));
+    assert!(app.says("preview").unwrap().ends_with("[2]: 184)"));
     end(&mut app, "To verse", "185");
-    assert!(says(&mut app, "preview").unwrap().ends_with("[2]: 184–185)"));
+    assert!(app.says("preview").unwrap().ends_with("[2]: 184–185)"));
     end(&mut app, "From verse", "183");
     app.keys("enter");
     assert!(app.text().ends_with("(QS. Al-Baqarah [2]: 183–185)"), "{}", app.text());
@@ -94,6 +86,7 @@ fn what_cannot_be_put_in_is_told(cx: &mut TestAppContext) {
     let mut app = with("Kata", cx);
     look_for(&mut app, "qwerty");
     assert!(!app.shows("Whole Surah"));
+    assert_eq!(app.says("preview").as_deref(), Some("Nothing is chosen yet"));
     app.keys("enter");
     assert!(app.shows("wrong"));
     for (from, to) in [("255", "300"), ("255", "254"), ("0", "3"), ("", "3")] {
@@ -106,6 +99,16 @@ fn what_cannot_be_put_in_is_told(cx: &mut TestAppContext) {
         }
         app.keys("enter");
         assert!(app.shows("wrong"), "{from} to {to}");
+    }
+    // On its way to nothing, the size was one of those that there are.
+    for size in ["", "0", "x"] {
+        app.keys("escape");
+        look_for(&mut app, "2:1");
+        app.tap("Font Size");
+        app.keys("end backspace backspace");
+        app.typed(size);
+        app.tap("Insert");
+        assert!(app.shows("wrong"), "{size}");
     }
     app.keys("escape");
     assert_eq!(app.text(), "Kata");
@@ -128,13 +131,13 @@ fn how_verses_stand_is_chosen_and_kept(cx: &mut TestAppContext) {
     }
     let line = write_quran::bismillah(112).unwrap();
     let text = format!("{line} {} [الإخلاص: ١]", verse(112, 1));
-    assert_eq!(says(&mut app, "preview"), Some(text.clone()));
+    assert_eq!(app.says("preview"), Some(text.clone()));
     app.tap("Insert");
     assert_eq!(app.text(), format!("Kata {text}"));
     let xml = app.xml();
     assert!(xml.contains("cs=\"Amiri Quran\"") && xml.contains("<szCs val=\"48\"/>"), "{xml}");
     let kept = Quoting {
-        khat: "Amiri Quran".into(),
+        font: "Amiri Quran".into(),
         size: 24.0,
         apart: false,
         brackets: false,
@@ -153,7 +156,7 @@ fn how_verses_stand_is_chosen_and_kept(cx: &mut TestAppContext) {
 fn it_is_said_where_the_text_is_from(cx: &mut TestAppContext) {
     let mut app = with("", cx);
     app.tap("Qur’an Verse…");
-    assert_eq!(says(&mut app, "source").as_deref(), Some("Text: Tanzil Project, tanzil.net"));
+    assert_eq!(app.says("source").as_deref(), Some("Text: Tanzil Project, tanzil.net"));
     app.tap("source");
     assert_eq!(app.cx.opened_url().as_deref(), Some("https://tanzil.net"));
 }
@@ -163,7 +166,7 @@ fn a_long_surah_is_not_all_in_the_preview(cx: &mut TestAppContext) {
     let mut app = with("", cx);
     look_for(&mut app, "al baqarah");
     app.tap("Whole Surah");
-    let said = says(&mut app, "preview").unwrap();
+    let said = app.says("preview").unwrap();
     assert!(said.contains(verse(2, 1)) && said.chars().count() < 2000, "{}", said.chars().count());
     app.keys("enter");
     assert!(app.text().contains(verse(2, 286)) && app.text().ends_with("[2]: 1–286)"));
@@ -183,6 +186,9 @@ fn letters_with_marks_are_put_in_while_one_types(cx: &mut TestAppContext) {
         if letter == "a" { app.typed("a") } else { app.tap(letter) }
     }
     assert_eq!(app.text(), "al-Qurʾān, Ṣaḥīḥ");
+    // Where a letter says little by itself, it is told what it is for.
+    assert_eq!(app.says("ʾ").as_deref(), Some("ʾ hamza"));
+    assert_eq!(app.told("ḥ").as_deref(), Some("ḥ for ح"));
     // They are Latin letters.
     assert!(!app.xml().contains("rtl"));
     // The button, its own cross and Escape take it away.
@@ -208,6 +214,39 @@ fn the_letters_make_room_for_other_panels(cx: &mut TestAppContext) {
         assert!(app.shows("ḥ") && !app.shows(there), "{there}");
         app.keys("escape");
     }
+}
+
+/// The menu about a mistake takes no place from them.
+#[gpui::test]
+fn the_letters_stay_while_a_mistake_is_looked_at(cx: &mut TestAppContext) {
+    let mut app = with("This is a tpyo in a text that is easy to read.", cx);
+    app.tap("Transliteration");
+    app.keys("ctrl-home alt-f7");
+    assert!(app.shows("typo") && app.shows("ḥ"));
+    app.keys("escape");
+    assert!(!app.shows("typo") && app.shows("ḥ"));
+}
+
+/// A word with any of them is written so on purpose.
+#[gpui::test]
+fn words_with_these_letters_are_no_mistakes(cx: &mut TestAppContext) {
+    let mut app = with("Ini adalah teks yang mudah dibaca oleh semua orang.", cx);
+    app.tap("Transliteration");
+    let tree = app.tree();
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    let letters: Vec<String> = nodes
+        .filter(|n| n["aria"]["description"].as_str().is_some_and(|d| d.contains(" for ")))
+        .map(|n| n["aria"]["label"].as_str().unwrap().split(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(letters.len(), 34);
+    for letter in letters {
+        app.typed(" zx");
+        app.tap(letter.leak());
+        app.typed("qxz");
+    }
+    app.typed(" itu.");
+    let wrong: Vec<_> = app.session(|s| s.mistakes().iter().map(|m| m.word.clone()).collect());
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[gpui::test]

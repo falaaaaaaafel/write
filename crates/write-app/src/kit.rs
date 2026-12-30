@@ -474,6 +474,26 @@ pub fn line(name: impl Into<SharedString>, control: impl IntoElement) -> Div {
         .child(control)
 }
 
+/// A line of a dialog on which one of a few things is chosen. Of a name that begins with a number, only that is written.
+pub fn one_of<F: 'static, T: Copy + 'static>(
+    name: &'static str,
+    all: &'static [(&'static str, T)],
+    on: Option<usize>,
+    take: fn(&mut F, T, &mut Context<F>),
+    w: &mut Window,
+    cx: &mut Context<F>,
+) -> Div {
+    let choices = all.iter().enumerate().map(|(i, (name, what))| {
+        radio(name, on == Some(i))
+            .h(px(26.))
+            .px(px(11.))
+            .on_click(cx.listener(move |f, _, _, cx| take(f, *what, cx)))
+            .child(name.split(' ').next().filter(|n| n.parse::<u8>().is_ok()).unwrap_or(name))
+    });
+    let choices = segments(name, on, choices.collect(), w, cx).role(Role::RadioGroup);
+    line(name, choices.aria_label(name))
+}
+
 /// Two short lines next to each other on a card.
 pub fn pair(a: impl IntoElement, b: impl IntoElement) -> Div {
     let half = || div().flex_1().min_w_0();
