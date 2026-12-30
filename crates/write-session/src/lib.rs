@@ -55,7 +55,7 @@ pub use pages::Margin;
 pub use pdf::MakingPdf;
 pub use picture_file::{BadPicture, NewPicture, natural_size, picture_pixels, read_picture};
 pub use pictures::{Layer, Picture};
-pub use quran::{KHATS, Quote, Reference};
+pub use quran::{KHATS, Quote, Quoting, Reference};
 pub use ruler::{Grip, Ruler, Side};
 pub use safety::{Lost, Safety};
 pub use sample::Sample;

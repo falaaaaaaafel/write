@@ -200,3 +200,16 @@ fn a_verse_is_found_by_a_copy_of_it() {
     }
     assert_eq!(find("﴿ٱللَّهُ ٱلصَّمَدُ ۝٢﴾"), [at(112, 2, 2)]);
 }
+
+/// As the guideline for Arabic in Indonesian has it: a turned comma for ʿain, an apostrophe for hamza.
+#[test]
+fn the_signs_in_names_are_those_for_their_letters() {
+    for s in surahs() {
+        assert!(!s.name.contains('\''), "{}", s.name);
+        let ains = s.arabic.chars().filter(|c| *c == 'ع').count();
+        assert_eq!(s.name.chars().filter(|c| *c == '‘').count(), ains, "{}", s.name);
+        if s.name.contains('’') {
+            assert!(s.arabic.contains(['ء', 'أ', 'إ', 'ئ', 'ؤ']), "{}", s.name);
+        }
+    }
+}

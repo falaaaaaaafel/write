@@ -105,7 +105,7 @@ impl LanguageForm {
             let known = Language::of(tag).is_some();
             let icon = if known { ("book-bookmark", theme().blue) } else { ("translate", theme().quiet) };
             let more = if known { "Dictionary" } else { "No dictionary" };
-            Row { text: name.clone(), level: 0, icon: Some(icon), more: more.into() }
+            Row { text: name.clone(), icon: Some(icon), more: more.into(), ..Row::default() }
         };
         let lines = all.iter().map(row).collect();
         let rows = cx.new(|cx| {

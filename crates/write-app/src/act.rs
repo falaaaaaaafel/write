@@ -463,6 +463,11 @@ pub enum Act {
     ReplaceAll,
     CloseFind,
 
+    /// The dialog for verses of the Qur'an, and the panel with the letters for Arabic words in another script.
+    Verse,
+    Transliteration,
+    CloseTransliteration,
+
     /// The panel that leads through the mistakes.
     Spelling,
     CloseSpelling,

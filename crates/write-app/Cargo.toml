@@ -29,6 +29,7 @@ ureq = { version = "3.6", default-features = false, features = ["gzip", "platfor
 write-cite = { path = "../write-cite" }
 write-doc = { path = "../write-doc" }
 write-layout = { path = "../write-layout" }
+write-quran = { path = "../write-quran" }
 write-session = { path = "../write-session" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]

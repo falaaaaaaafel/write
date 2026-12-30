@@ -61,7 +61,7 @@ impl WordsForm {
 
     fn list(&mut self, on: Option<usize>, cx: &mut Context<Self>) {
         let icon = Some(("book-bookmark", theme().amber));
-        let row = |w: &String| Row { text: w.clone().into(), level: 0, icon, more: "".into() };
+        let row = |w: &String| Row { text: w.clone().into(), icon, ..Row::default() };
         let rows = self.now.iter().map(row).collect();
         let none = "There are no words of your own yet. Type one to add it.";
         self.rows.update(cx, |r, cx| r.fill(rows, on, none, cx));

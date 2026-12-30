@@ -529,6 +529,8 @@ const INSERTS: &[Case] = &[
     ("Link…", "?This Document"),
     ("Bookmark…", "?Bookmark name"),
     ("Cross-reference…", "?Refer to"),
+    ("Qur’an Verse…", "?Find a verse"),
+    ("Transliteration", "?Close Transliteration"),
 ];
 
 /// The first of them do something only in a table of contents.

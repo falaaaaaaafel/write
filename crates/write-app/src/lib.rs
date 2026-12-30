@@ -82,6 +82,8 @@ mod structure;
 mod style_form;
 mod table_tab;
 pub mod theme;
+mod transliteration;
+mod verse_form;
 pub mod window;
 mod words_form;
 mod zotero;

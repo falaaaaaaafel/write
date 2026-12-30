@@ -185,6 +185,8 @@ pub fn letters(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ("Link…", "I"),
             ("Bookmark…", "K"),
             ("Cross-reference…", "RF"),
+            ("Qur’an Verse…", "Q"),
+            ("Transliteration", "L"),
         ],
         Tab::References => &[
             ("Table of Contents", "T"),

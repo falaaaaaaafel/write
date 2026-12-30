@@ -4,7 +4,7 @@ use crate::{
     amount::{Amount, Confirmed, Measure, Moved},
     desk::Desk,
     files::paper,
-    kit::{bare, big, flag, group, icon, low_opener, opener, shelf, small},
+    kit::{bare, big, flag, group, icon, low_opener, opener, shelf, small, toggle},
     page_form::paper_name,
     popup::{Item, Pick},
     sections::{break_items, column_items, orientation_items, page_choice, turned},
@@ -191,6 +191,16 @@ impl Shell {
                     .child(self.opener("page-number", t.rose, Drop::PageNumber)),
             ))
             .child(self.links())
+            .child(group(
+                "Arabic",
+                row().child(big("book-open-text", t.green, "Qur’an Verse…", Act::Verse, true)).child(toggle(
+                    "text-a-marks",
+                    t.amber,
+                    "Transliteration",
+                    Act::Transliteration,
+                    self.letters,
+                )),
+            ))
             .into_any_element()
     }
 

@@ -110,9 +110,9 @@ impl CaseForm {
         let icon = Some(("scales", theme().violet));
         let row = |k: &AuthorityMark| Row {
             text: k.short.clone().into(),
-            level: 0,
             icon,
             more: category(k.category.unwrap_or(1)).into(),
+            ..Row::default()
         };
         let all = form.known.iter().map(row).collect();
         form.rows.update(cx, |r, cx| r.fill(all, None, "", cx));

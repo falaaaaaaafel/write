@@ -1,6 +1,6 @@
 //! What the user chose about Write itself and not about a document. Kept as one short line for each.
 use crate::{
-    Captioned,
+    Captioned, Quoting,
     file::{private_folder, replace},
 };
 use std::path::Path;
@@ -74,6 +74,8 @@ pub struct Settings {
     /// The labels that captions got, with what they were for. The last one comes first.
     pub labels: Vec<(Captioned, String)>,
     pub checking: Checking,
+    /// How verses were put into a text the last time.
+    pub quoting: Quoting,
 }
 
 const THINGS: [(&str, Captioned); 3] =
@@ -112,6 +114,7 @@ impl Settings {
                 ("table-caption", v) => s.table_caption = AutoCaption::read(v),
                 ("mark-mistakes", v) => s.checking.marks = v != "off",
                 ("guess-language", v) => s.checking.guess = v != "off",
+                ("verses", v) => s.quoting = Quoting::read(v).unwrap_or_default(),
                 ("label", v) => s.labels.extend(v.split_once(' ').and_then(|(what, label)| {
                     let what = THINGS.iter().find(|t| t.0 == what)?.1;
                     (!label.trim().is_empty()).then(|| (what, label.into()))
@@ -142,6 +145,7 @@ impl Settings {
             ("table-caption", &caption(&self.table_caption)),
             ("mark-mistakes", on(self.checking.marks)),
             ("guess-language", on(self.checking.guess)),
+            ("verses", &self.quoting.write()),
         ];
         let mut text: String = lines.map(|(name, value)| format!("{name} {value}\n")).concat();
         for (what, label) in &self.labels {
@@ -175,6 +179,13 @@ mod tests {
             table_caption: Some(AutoCaption { label: "Tabel".into(), above: true }),
             labels: vec![(Captioned::Table, "Tabel".into()), (Captioned::Picture, "Map of the coast".into())],
             checking: Checking { marks: false, guess: false },
+            quoting: Quoting {
+                khat: "Amiri Quran".into(),
+                size: 22.5,
+                apart: false,
+                bismillah: true,
+                ..Quoting::default()
+            },
         };
         other.keep(Some(dir.path()));
         assert_eq!(Settings::load(Some(dir.path())), other);
@@ -184,6 +195,12 @@ mod tests {
         std::fs::write(dir.path().join(FILE), odd).unwrap();
         assert_eq!(Settings::load(Some(dir.path())), Settings::default());
         assert_eq!(Settings::load(None), Settings::default());
+        for odd in
+            ["verses apart", "verses apart big Amiri", "verses apart 0 Amiri", "verses apart nan Amiri", "verses a 9 "]
+        {
+            std::fs::write(dir.path().join(FILE), odd).unwrap();
+            assert_eq!(Settings::load(Some(dir.path())), Settings::default(), "{odd}");
+        }
     }
 
     #[test]

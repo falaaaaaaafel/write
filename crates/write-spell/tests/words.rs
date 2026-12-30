@@ -44,6 +44,15 @@ fn what_is_no_word_is_left_alone() {
 }
 
 #[test]
+fn arabic_words_in_latin_letters_are_left_alone() {
+    // No English or Indonesian word is written with these letters.
+    assert_eq!(of("kitab Ṣaḥīḥ al-Bukhārī dan Qurʾān, sharīʿa, ġarīb, ḏikr"), ["kitab", "dan"]);
+    assert_eq!(of("s\u{323}ala\u{304}t itu"), ["itu"]);
+    // Those that names in other languages have are looked up.
+    assert_eq!(of("naïve Škoda café"), ["naïve", "Škoda", "café"]);
+}
+
+#[test]
 fn the_same_word_again_is_known() {
     let again = |text: &str| -> Vec<usize> { words(text).into_iter().filter(|w| w.again).map(|w| w.from).collect() };
     assert_eq!(again("in the the the end"), [7, 11]);

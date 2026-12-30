@@ -119,6 +119,13 @@ fn can_be_looked_up(word: &str) -> bool {
     letters.clone().count() > 1
         && word.chars().all(|c| !c.is_numeric() && (!c.is_alphabetic() || is_latin(c)))
         && !in_capitals(word)
+        && !word.chars().any(is_scholarly)
+}
+
+/// The letters, and the accents that stand by themselves, that Arabic words are written with in Latin script. All that
+/// the dictionaries have of them are a few names from New Zealand.
+fn is_scholarly(c: char) -> bool {
+    matches!(c, '\u{304}' | '\u{323}' | '\u{32E}' | '\u{331}') || "āīūḥṣḍṭẓṡṯḏḫǧġĀĪŪḤṢḌṬẒṠṮḎḪǦĠ".contains(c)
 }
 
 fn is_latin(c: char) -> bool {

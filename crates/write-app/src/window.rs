@@ -51,6 +51,8 @@ use crate::{
     spread::{LEAST, MOST},
     table_tab::{CountForm, Making, table_menu},
     theme::{between, ground, theme},
+    transliteration,
+    verse_form::VerseForm,
     words_form::WordsForm,
     zotero::Talking,
 };
@@ -141,6 +143,9 @@ pub struct Shell {
     pub(crate) boxes: Boxes,
     pub(crate) finder: Option<Entity<Finder>>,
     pub(crate) spelling: Option<Entity<SpellingPanel>>,
+    /// Whether the panel with letters for Arabic words shows, and its focus.
+    pub(crate) letters: bool,
+    on_letters: FocusHandle,
     /// Set while Zotero works on the document.
     pub(crate) zotero: Option<Talking>,
     /// The save that is under way, and the one that waits for it.
@@ -204,6 +209,8 @@ impl Shell {
             boxes: Boxes::new(w, cx),
             finder: None,
             spelling: None,
+            letters: false,
+            on_letters: cx.focus_handle(),
             focus: cx.focus_handle(),
             tab: Tab::Home,
             tabs: [(); TABS.len()].map(|()| cx.focus_handle()),
@@ -377,7 +384,18 @@ impl Shell {
         if let (Act::Spelling | Act::NextMistake, Some((d, _))) = (act, &self.desk) {
             d.update(cx, Desk::read_now);
         }
-        // Each of the two panels takes the place of the other.
+        // Each of the panels takes the place of the others.
+        let spelled = std::mem::take(&mut self.letters);
+        self.letters = match act {
+            Act::Transliteration => !spelled,
+            Act::Find | Act::Replace | Act::Spelling | Act::NextMistake | Act::CloseTransliteration => false,
+            Act::Escape => spelled && (menu.is_some() || asked),
+            _ => spelled,
+        };
+        if self.letters && !spelled {
+            self.finder.iter().filter(|_| finding).for_each(|f| f.update(cx, |f, cx| f.close(cx)));
+            self.spelling.iter().filter(|_| checking).for_each(|p| p.update(cx, |p, cx| p.close(cx)));
+        }
         if let Some(p) = self.spelling.clone() {
             if *act == Act::Spelling
                 || *act == Act::NextMistake && self.session(cx, |s| s.mistakes().is_empty()) == Some(true)
@@ -487,7 +505,7 @@ impl Shell {
             Act::PageSetup(_) | Act::PageNumbers | Act::MoreColumns | Act::PageBorders => self.ask(act, w, cx),
             Act::AltText | Act::TableSize | Act::SplitCells => self.ask(act, w, cx),
             Act::MoreContents | Act::Figures | Act::ChangeContents => self.ask(act, w, cx),
-            Act::Link | Act::Bookmark | Act::CrossReference => self.ask(act, w, cx),
+            Act::Link | Act::Bookmark | Act::CrossReference | Act::Verse => self.ask(act, w, cx),
             Act::Language | Act::Dictionary => self.ask(act, w, cx),
             Act::MarkMistakes(marks) => self.mark_mistakes(*marks, cx),
             Act::MarkEntry(at) | Act::MarkCitation(at) if at.is_some() || self.may_mark(cx) => self.ask(act, w, cx),
@@ -511,7 +529,7 @@ impl Shell {
             Act::InsertPicture => self.ask_for_pictures(false, w, cx),
             Act::ChangePicture => self.ask_for_pictures(true, w, cx),
             // It has closed something else.
-            Act::Escape if menu.is_some() || asked || finding || checking => {}
+            Act::Escape if menu.is_some() || asked || finding || checking || spelled => {}
             _ => {
                 if let Some((d, _)) = &self.desk {
                     d.update(cx, |d, cx| d.run(act, cx));
@@ -542,9 +560,11 @@ impl Shell {
     /// Leads the focus from one part of the window to the next.
     fn next_part(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let parts = self.desk.as_ref().map(|(d, n)| (d.focus_handle(cx), n.focus_handle(cx)));
+        let on_letters = self.on_letters.contains_focused(w, cx);
         match parts {
             Some((desk, _)) if desk.contains_focused(w, cx) => self.tabs[self.tab as usize].focus(w, cx),
-            Some((_, nav)) if self.show_nav && !nav.contains_focused(w, cx) => nav.focus(w, cx),
+            Some((_, nav)) if self.show_nav && !on_letters && !nav.contains_focused(w, cx) => nav.focus(w, cx),
+            Some(_) if self.letters && !on_letters => self.on_letters.focus(w, cx),
             _ => self.leave(w, cx),
         }
     }
@@ -660,6 +680,10 @@ impl Shell {
             Act::CiteStyle => {
                 let form = cx.new(|cx| CiteStyleForm::new(desk.clone(), w, cx));
                 Dialog::of("Citation Style", form, 0, desk, w, cx)
+            }
+            Act::Verse => {
+                let form = cx.new(|cx| VerseForm::new(desk.clone(), w, cx));
+                Dialog::of("Insert Qur’an Verse", form, 0, desk, w, cx)
             }
             Act::Bookmark => {
                 let form = cx.new(|cx| BookmarkForm::new(desk.clone(), w, cx));
@@ -1175,6 +1199,8 @@ impl Render for Shell {
         let spelling = self.spelling.clone().filter(|p| self.opening.is_none() && p.read(cx).shown());
         let panel = finder.map(|f| appear("find", From::Above, div().child(f)));
         let panel = panel.or(spelling.map(|p| appear("spelling", From::Above, div().child(p))));
+        let letters = (self.letters && desk.is_some()).then(|| transliteration::panel(&self.on_letters));
+        let panel = panel.or(letters.map(|p| appear("letters", From::Above, div().child(p))));
         let panel = panel.map(|p| div().absolute().top(px(4.0)).right(px(24.0)).child(p));
         let foot = if self.opening.is_none() { self.foot(window, cx) } else { None };
         let work = div()

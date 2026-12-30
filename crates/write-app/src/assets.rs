@@ -43,6 +43,7 @@ icons! {
     "graduation-cap" "scales" "scales-fill" "file-text" "chats-circle"
     "tag" "tag-fill" "text-columns" "text-columns-fill" "gavel" "gavel-fill" "file-magnifying-glass"
     "text-a-underline-fill" "wave-sine" "wave-sine-fill" "translate" "translate-fill" "book-bookmark" "book-bookmark-fill" "eye-slash"
+    "book-open-text-fill" "text-a-marks-fill"
     "skip-forward" "paragraph-ltr" "paragraph-rtl"
 }
 

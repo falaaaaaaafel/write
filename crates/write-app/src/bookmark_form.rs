@@ -71,7 +71,8 @@ impl BookmarkForm {
         }
         self.names = all.iter().map(|b| b.0.clone()).collect();
         let icon = Some(("bookmark-simple", theme().violet));
-        let rows = all.into_iter().map(|(name, more)| Row { text: name.into(), level: 0, icon, more }).collect();
+        let rows =
+            all.into_iter().map(|(name, more)| Row { text: name.into(), icon, more, ..Row::default() }).collect();
         let on = chosen.and_then(|c| self.names.iter().position(|n| *n == c));
         let none = "There are no bookmarks yet. Type a name to give one to what is selected.";
         self.rows.update(cx, |r, cx| r.fill(rows, on, none, cx));

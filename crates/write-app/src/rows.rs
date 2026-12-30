@@ -23,6 +23,8 @@ pub struct Row {
     pub icon: Option<(&'static str, Hsla)>,
     /// Said quietly at its end.
     pub more: SharedString,
+    /// The typeface of that, if it is a text in its own right. It gets the room that is left then.
+    pub more_in: Option<SharedString>,
 }
 
 /// Another line was chosen.
@@ -108,8 +110,15 @@ impl Rows {
     fn row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let (t, row, on) = (theme(), &self.all[i], self.on == Some(i));
         let text = row.text.clone();
-        let more = (!row.more.is_empty())
-            .then(|| div().flex_none().pl(px(10.0)).text_size(px(12.0)).text_color(t.quiet).child(row.more.clone()));
+        let own = row.more_in.clone();
+        let wide = own.is_some();
+        let more = (!row.more.is_empty()).then(|| {
+            let more = div().pl(px(10.0)).text_color(t.quiet).child(row.more.clone());
+            match own {
+                Some(face) => more.flex_1().min_w_0().truncate().text_right().text_size(px(14.0)).font_family(face),
+                None => more.flex_none().text_size(px(12.0)),
+            }
+        });
         div()
             .id(i)
             .role(Role::ListBoxOption)
@@ -135,7 +144,7 @@ impl Rows {
                 }
             }))
             .children(row.icon.map(|(image, tone)| icon(image, 16.0, tone).flex_none()))
-            .child(div().flex_1().min_w_0().truncate().child(row.text.clone()))
+            .child(div().when(!wide, |d| d.flex_1().min_w_0()).truncate().child(row.text.clone()))
             .children(more)
             .into_any_element()
     }
