@@ -1,0 +1,17 @@
+[package]
+name = "write-quran"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The text of the Qur'an of the Tanzil Project, and how to find a verse in it"
+
+[lints]
+workspace = true
+
+[dependencies]
+brotli-decompressor = "6.4.2"
+
+[dev-dependencies]
+brotli = "9.1.6"
+sha2 = "0.11"

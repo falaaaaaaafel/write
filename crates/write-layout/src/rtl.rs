@@ -36,6 +36,8 @@ const BOTH: StandIns = &[
 ];
 
 const ARABIC: StandIns = &[
+    // It has the letters of the Qur'an, and no brackets.
+    (&["digitalkhatt"], "Amiri Quran"),
     (&["nasta", "urdu typesetting"], "Noto Nastaliq Urdu"),
     (&["uthman", "kfgqpc", "mushaf"], "DigitalKhatt New Madina"),
     (&["quran"], "Amiri Quran"),

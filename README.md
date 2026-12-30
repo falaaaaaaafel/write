@@ -64,4 +64,6 @@ shapes in [Apache POI](https://poi.apache.org) (Apache-2.0) and the table of sym
 the files in `assets`. The citation styles are those of the [Citation Style Language project](https://citationstyles.org/)
 (CC BY-SA 3.0); see [crates/write-cite/data](crates/write-cite/data/README.md). The dictionaries come from
 [LibreOffice](https://github.com/LibreOffice/dictionaries) (LGPL and others); see
-[crates/write-spell/words](crates/write-spell/words/README.md).
+[crates/write-spell/words](crates/write-spell/words/README.md). The text of the Qur'an is that of the
+[Tanzil Project](https://tanzil.net) (CC BY 3.0, not to be changed); see
+[crates/write-quran/data](crates/write-quran/data/README.md).

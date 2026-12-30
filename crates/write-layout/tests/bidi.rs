@@ -140,6 +140,28 @@ fn rl01_a_word_is_drawn_with_one_font() {
     }
 }
 
+/// A sign that a font lacks is drawn with another one. The word beside it stays as it is.
+#[test]
+fn rl01_a_sign_does_not_take_the_word_beside_it_along() {
+    let of = |text: &str| families(&right(&rtl("DigitalKhatt New Madina", "", text)));
+    assert_eq!(of("\u{FD3F}قَالَ\u{FD3E}"), ["Amiri Quran", "DigitalKhatt New Madina", "Amiri Quran"]);
+    // The digits of a verse are drawn in its sign, which takes one font for all of them.
+    assert_eq!(of("قَالَ \u{6DD}٢٥٥\u{FD3E}"), ["DigitalKhatt New Madina", "Amiri Quran"]);
+    assert_eq!(glyphs(&right(&rtl("DigitalKhatt New Madina", "", "\u{6DD}٢٥٥\u{FD3E}"))).len(), 2);
+    assert_eq!(of("قَالَ، قَالَ؟").len(), 4);
+}
+
+/// The Tanzil text has these two signs once each, in 11:41 and 12:11.
+#[test]
+fn rl14_the_madina_font_has_all_signs_of_the_quran() {
+    let of = |text: &str| families(&right(&rtl("DigitalKhatt New Madina", "", text)));
+    for word in ["مَجْر۪ىٰهَا", "تَأْمَ۫نَّا"] {
+        assert_eq!(of(word), ["DigitalKhatt New Madina"], "{word}");
+    }
+    // As wide as in the font of the King Fahd Complex. Its own is meant for lines that are filled.
+    near(width(&right(&rtl("DigitalKhatt New Madina", "<w:szCs w:val=\"200\"/>", " "))), 22.0);
+}
+
 /// Letters of two fonts do not join, so a word that changes colour is still one word.
 #[test]
 fn rl01_a_word_in_two_colours_is_drawn_with_one_font() {

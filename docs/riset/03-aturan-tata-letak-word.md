@@ -185,7 +185,7 @@ Tidak ada PDF buatan Word dari dokumen kanan-ke-kiri di korpus. Baris yang bersu
 
 | ID | Masukan | Hasil yang diharapkan | Sumber | Status |
 |---|---|---|---|---|
-| RL-01 | Font yang tidak punya semua huruf sebuah kata (Urdu, Jawi, Pegon, harakat) | Seluruh kata digambar dengan satu font yang punya semuanya, supaya hurufnya tetap bersambung. | Write | ? |
+| RL-01 | Font yang tidak punya semua huruf sebuah kata (Urdu, Jawi, Pegon, harakat) | Seluruh kata digambar dengan satu font yang punya semuanya, supaya hurufnya tetap bersambung. Tanda di sampingnya (kurung, koma, kurung ayat) dicari sendiri dan tidak ikut membawa katanya. | Write | ? |
 | RL-02 | Font Word yang tidak ada di komputer, untuk aksara Arab dan Ibrani | Digambar dengan pengganti menurut nama fontnya: selebar aslinya bila ada, selain itu yang bentuknya paling dekat. Untuk tanda lain font-font itu dipakai paling akhir. Font yang diminta tetap memberi yang ia punya, juga spasi dan angka. | Write | ? |
 | RL-03 | Arial 7.06, Times New Roman 7.12, Calibri 6.27, Courier New 6.95 | Lebar huruf Arab dan Ibrani sama dengan aslinya. | Compatifont @770afe0ccbc4 | D |
 | RL-04 | Satu kata Arab yang sebagian hurufnya berbeda warna atau tebalnya | Bentuk huruf tetap bersambung melewati batas run. Tab, akhir baris, gambar, dan label daftar memutusnya. | Unicode 9.2 | S |
@@ -198,6 +198,7 @@ Tidak ada PDF buatan Word dari dokumen kanan-ke-kiri di korpus. Baris yang bersu
 | RL-11 | Font tema `majorBidi` dan `minorBidi` | Diambil dari `a:font` tema untuk aksara bahasa di `w:themeFontLang w:bidi`. Bila tema tidak punya, dipakai `a:cs`. Tanpa bahasa, Word memakai bahasa pemasangan Office; Write memakai aksara Arab. | P1 §17.15.1.88 | S |
 | RL-12 | Kursor di batas dua arah | Punya dua tempat di satu baris. Kursor berada di samping huruf yang baru diketik, dihapus sesudahnya, dilewati, atau diklik. Klik di luar teks sebuah baris berarti awal atau akhir baris itu, begitu juga Home dan End. | Write | ? |
 | RL-13 | Harakat | Backspace menghapus satu harakat. Delete menghapus huruf bersama harakatnya. Tombol panah melewati keduanya sekaligus. | Write | ? |
+| RL-14 | Teks Al-Qur'an ejaan Uthmani | Font mushaf menggambar semua tandanya, juga yang jarang. Tanda akhir ayat (U+06DD) digambar satu font dengan angka sesudahnya, supaya angkanya masuk ke lingkarannya. | Unicode 9.2 | S |
 
 **Tidak diketahui:** tinggi baris Traditional Arabic, Simplified Arabic, Arabic Typesetting, Sakkal Majalla, David, dan font kanan-ke-kiri lain milik Word. Untuk font itu dipakai tinggi baris font Latin penggantinya.
 

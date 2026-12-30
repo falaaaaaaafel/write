@@ -172,7 +172,7 @@ impl Session {
 
     /// Text over three clicks replaces the text of the paragraphs, but the last of them stays a
     /// paragraph of its own.
-    fn spare_mark(&mut self) {
+    pub(crate) fn spare_mark(&mut self) {
         let Some((from, to)) = self.snapshot().ordered(self.selection) else { return };
         // Where cells or rows are selected, an end in an empty cell takes that cell too.
         if from.para != to.para

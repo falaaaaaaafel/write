@@ -882,8 +882,13 @@ impl<'a> Words<'a> {
             s.format == first.format
                 || (g.ascii == f.ascii && (g.bold, g.italic) == (f.bold, f.italic) && g.size == f.size)
         };
-        let more = |s: &&Shown| s.kind == Kind::Text && s.small == first.small && goes_on(s.c, own) && alike(s);
-        self.end = i + 1 + if own.is_some() { shown[i + 1..].iter().take_while(more).count() } else { 0 };
+        let digits = first.c == END_OF_VERSE;
+        let more = |s: &&Shown| {
+            let on = if digits { bidi_class(s.c) == BidiClass::AN } else { goes_on(s.c, own) };
+            s.kind == Kind::Text && s.small == first.small && on && alike(s)
+        };
+        let word = own.is_some() && !is_sign(first.c);
+        self.end = i + 1 + if word { shown[i + 1..].iter().take_while(more).count() } else { 0 };
         let tried = self.tried.take().filter(|t| (t.0, t.1) == (first.format, script));
         let (.., faces) = self.tried.insert(
             tried.unwrap_or_else(|| (first.format, script, fonts.for_words(&f.ascii, script, f.bold, f.italic))),
@@ -895,9 +900,20 @@ impl<'a> Words<'a> {
     }
 }
 
+/// The sign for the end of a verse, which fonts draw around the digits that follow it.
+const END_OF_VERSE: char = '\u{6DD}';
+
+/// Whether a character of these scripts stands by itself, such as a comma or a bracket, so that nothing joins it.
+fn is_sign(c: char) -> bool {
+    RtlScript::of(c).is_some() && matches!(bidi_class(c), BidiClass::ON | BidiClass::CS | BidiClass::ET)
+}
+
 /// Whether a character belongs to a word of this script: its letters, their marks, and what joins them or keeps them
 /// apart.
 fn goes_on(c: char, script: Option<RtlScript>) -> bool {
+    if is_sign(c) || c == END_OF_VERSE {
+        return false;
+    }
     // The signs for vowels and the line that makes a word longer are used with more than one of them.
     let shared = matches!(c, '\u{640}' | '\u{64B}'..='\u{655}' | '\u{670}');
     shared || RtlScript::of(c) == script || matches!(c, '\u{300}'..='\u{36F}' | '\u{200C}' | '\u{200D}')
