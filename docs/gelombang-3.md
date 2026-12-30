@@ -51,7 +51,14 @@ tangkapan layar. Hasil pemeriksaannya di `pemeriksaan-4.md`.
 1. **Font dan sambungan huruf.** Selesai.
 2. **Mengetik dan menyunting.** Selesai.
 3. **Kutipan.** Selesai.
-4. **Dokumen penuh.** Sedang dikerjakan.
+4. **Dokumen penuh.** Sedang dikerjakan; berhenti sementara pada 30 Desember 2026.
+   - Sudah ditulis dan diuji: arah section, ruang jilid kiri/kanan/atas, penggaris, dialog Page Setup dan
+     Columns, gambar kecil halaman, dan susunan banyak halaman dari kanan. Belum diperiksa: tampilan di layar,
+     dua peninjau, dan perbandingan dengan LibreOffice.
+   - Berikutnya, tabel dari kanan: tombol arah, tabel baru di paragraf Arab, dan letaknya. Kesalahan yang sudah
+     diketahui: pada tabel `bidiVisual`, `w:jc="right"` harus berada di kiri, sedangkan Write menaruhnya di kanan.
+   - Sesudah itu: daftar, nomor bab, daftar isi, dan indeks; lalu catatan kaki, header, sitasi, dan satu tombol
+     arah untuk seluruh dokumen.
 5. **Khas Arab di Word.**
 6. **Ejaan.**
 7. **Ukur, coba di komputer sungguhan, kemas, dan rilis 0.3.0.**

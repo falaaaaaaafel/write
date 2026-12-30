@@ -3,7 +3,7 @@ use crate::{
     amount::{Amount, Confirmed, Measure},
     combo::{Combo, Leaving},
     dialog::{Deed, Form},
-    kit::{card, line, pair, radio, segments, switch_line},
+    kit::{card, line, one_of, pair, radio, segments, switch_line},
     numbering::{Numbering, hinted},
     reach::Reach,
     sheet::{Sheet, preview},
@@ -15,7 +15,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use write_doc::{
-    PageChange, Start,
+    Binding, PageChange, Start,
     format::{Edges, VAlign},
     page::{PAPER_RANGE, PAPERS},
 };
@@ -35,6 +35,28 @@ const BEGINS: [(Start, &str); 5] = [
 /// Where text stands on a page that it does not fill.
 const STANDS: [(VAlign, &str); 3] = [(VAlign::Top, "Top"), (VAlign::Center, "Center"), (VAlign::Bottom, "Bottom")];
 
+/// The side where the first column is.
+const WAYS: [(&str, bool); 2] = [("Left to right", false), ("Right to left", true)];
+
+/// What the left and the right margin are called. In a book they are the inner and the outer one, by where it is bound.
+pub fn sides(book: bool, binding: Binding) -> [&'static str; 2] {
+    match (book, binding) {
+        (false, _) => ["Left", "Right"],
+        (true, Binding::Right) => ["Outside", "Inside"],
+        (true, _) => ["Inside", "Outside"],
+    }
+}
+
+/// The name of the box for the margin on one of those sides.
+fn margin_name(side: &str) -> &'static str {
+    match side {
+        "Left" => "Left margin",
+        "Right" => "Right margin",
+        "Inside" => "Inside margin",
+        _ => "Outside margin",
+    }
+}
+
 /// The name of a paper by its size, whichever way it lies.
 pub fn paper_name((w, h): (f32, f32)) -> Option<&'static str> {
     let near = |a: f32, b: u32| (a - b as f32 / 20.0).abs() < 1.1;
@@ -50,8 +72,9 @@ pub struct PageForm {
     was: Was,
     margins: [Entity<Amount>; 4],
     gutter: Entity<Amount>,
-    /// The binding is at the top of the pages.
-    gutter_at_top: bool,
+    binding: Binding,
+    /// The first column is on the right.
+    from_right: bool,
     wide: bool,
     paper: Entity<Combo>,
     size: [Entity<Amount>; 2],
@@ -71,7 +94,8 @@ struct Was {
     size: (f32, f32),
     margins: Edges<f32>,
     gutter: f32,
-    gutter_at_top: bool,
+    binding: Binding,
+    from_right: bool,
     from: [f32; 2],
     flags: [bool; 3],
     begins: &'static str,
@@ -106,7 +130,8 @@ impl PageForm {
             size: section.size,
             margins: section.margins_told(),
             gutter: section.gutter,
-            gutter_at_top: section.gutter_at_top,
+            binding: section.binding,
+            from_right: section.bidi,
             from: [section.header, section.footer],
             flags: [section.first_differs, formats.even_odd, formats.mirrored],
             begins: BEGINS.iter().find(|b| b.0 == section.start).map_or("", |b| b.1),
@@ -115,12 +140,13 @@ impl PageForm {
         const FAR: (f32, f32) = (0.0, 1584.0);
         let mut amount = |name, range, value: f32| cx.new(|cx| Amount::new(name, measure, range, Some(value), w, cx));
         let m = was.margins;
+        let [left, right] = sides(was.flags[2], was.binding);
         let margins = [
             // Above and below, a negative margin says that a header never moves the text.
             amount("Top margin", (-1584.0, 1584.0), m.top),
             amount("Bottom margin", (-1584.0, 1584.0), m.bottom),
-            amount("Left margin", FAR, m.left),
-            amount("Right margin", FAR, m.right),
+            amount(margin_name(left), FAR, m.left),
+            amount(margin_name(right), FAR, m.right),
         ];
         let gutter = amount("Gutter", FAR, was.gutter);
         let size = [amount("Width", PAPER_RANGE, was.size.0), amount("Height", PAPER_RANGE, was.size.1)];
@@ -158,7 +184,8 @@ impl PageForm {
             tab: 0,
             wide: was.size.0 > was.size.1,
             flags: was.flags,
-            gutter_at_top: was.gutter_at_top,
+            binding: was.binding,
+            from_right: was.from_right,
             was,
             margins,
             gutter,
@@ -270,8 +297,14 @@ impl PageForm {
                 out.push(change(self.flags[i]));
             }
         }
-        if self.gutter_at_top != self.was.gutter_at_top {
-            out.push(PageChange::GutterAtTop(self.gutter_at_top));
+        let turned = self.from_right != self.was.from_right;
+        out.extend(turned.then_some(PageChange::FromRight(self.from_right)));
+        let [at_top, was_at_top] = [self.binding, self.was.binding].map(|b| b == Binding::Top);
+        if at_top != was_at_top {
+            out.push(PageChange::GutterAtTop(at_top));
+        }
+        if !at_top && (turned || self.binding != self.was.binding) {
+            out.push(PageChange::GutterOnRight(self.binding == Binding::Right));
         }
         let begins = self.begins.read(cx).value(cx);
         if *begins != *self.was.begins && self.starts(cx) {
@@ -291,7 +324,7 @@ impl PageForm {
         switch_line(name, meaning, Some(self.flags[i]))
             .on_click(cx.listener(move |f, _, _, cx| {
                 f.flags[i] = !f.flags[i];
-                cx.notify();
+                f.call_sides(cx);
             }))
             .into_any_element()
     }
@@ -312,20 +345,41 @@ impl PageForm {
         segments("orientation", Some(usize::from(self.wide)), parts, w, cx).role(Role::RadioGroup)
     }
 
-    /// On which side the room for the binding is.
-    fn binding(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let way = |(name, top): (&'static str, bool)| {
-            radio(name, self.gutter_at_top == top)
+    /// On which side the room for the binding is. A book is bound at one of its sides.
+    fn sides(&self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const SIDES: [(Binding, &str); 3] = [(Binding::Left, "Left"), (Binding::Top, "Top"), (Binding::Right, "Right")];
+        let book = self.flags[2];
+        let all: Vec<_> = SIDES.into_iter().filter(|s| !book || s.0 != Binding::Top).collect();
+        let now = if book && self.binding == Binding::Top { Binding::Left } else { self.binding };
+        let way = |&(side, name): &(Binding, &'static str)| {
+            radio(name, now == side)
                 .h(px(26.0))
                 .px(px(10.0))
                 .on_click(cx.listener(move |f, _, _, cx| {
-                    f.gutter_at_top = top;
-                    cx.notify();
+                    f.binding = side;
+                    f.call_sides(cx);
                 }))
                 .child(name)
         };
-        let parts = [("Left", false), ("Top", true)].map(way).into();
-        segments("binding", Some(usize::from(self.gutter_at_top)), parts, w, cx).role(Role::RadioGroup)
+        let on = all.iter().position(|s| s.0 == now);
+        segments("binding", on, all.iter().map(way).collect(), w, cx).role(Role::RadioGroup)
+    }
+
+    /// Lets the pages begin on another side. The binding goes there as well, unless it is at the top.
+    fn begin(&mut self, from_right: bool, cx: &mut Context<Self>) {
+        if self.from_right != from_right && self.binding != Binding::Top {
+            self.binding = if from_right { Binding::Right } else { Binding::Left };
+        }
+        self.from_right = from_right;
+        self.call_sides(cx);
+    }
+
+    /// Gives the boxes for the margins at the sides the names that they have on such pages.
+    fn call_sides(&mut self, cx: &mut Context<Self>) {
+        for (a, name) in self.margins[2..].iter().zip(sides(self.flags[2], self.binding)) {
+            a.update(cx, |a, cx| a.call(margin_name(name), cx));
+        }
+        cx.notify();
     }
 
     /// The page as it will be, or two of them that face each other.
@@ -335,12 +389,16 @@ impl PageForm {
         let gutter = Self::value(&self.gutter, cx).unwrap_or(0.0);
         let stands = self.stands.read(cx).value(cx);
         let spot = STANDS.iter().find(|s| *s.1 == *stands && s.0 != VAlign::Top).map(|s| s.0);
-        let page = Sheet { gutter, gutter_at_top: self.gutter_at_top, spot, ..Sheet::new(self.now(cx), margins) };
-        let pages = if self.flags[2] {
-            let facing = Edges { left: right, right: left + gutter, ..margins };
-            vec![Sheet { margins: facing, gutter: 0.0, ..page.clone() }, Sheet { gutter_at_top: false, ..page }]
-        } else {
-            vec![page]
+        let (binding, from_right) = (self.binding, self.from_right);
+        let page = Sheet { gutter, binding, from_right, spot, ..Sheet::new(self.now(cx), margins) };
+        // A book that is bound on the right opens there.
+        let pages = match (self.flags[2], binding) {
+            (false, _) => vec![page],
+            (true, Binding::Right) => vec![page.clone(), page.mirrored()],
+            (true, _) => {
+                let page = Sheet { binding: Binding::Left, ..page };
+                vec![page.clone().mirrored(), page]
+            }
         };
         preview(&pages)
     }
@@ -352,13 +410,7 @@ impl Render for PageForm {
         let boxed = |a: &Entity<Amount>| div().w(px(104.0)).flex_none().child(a.clone());
         let amount = |name, a: &Entity<Amount>| line(name, boxed(a));
         let [top, bottom, left, right] = &self.margins;
-        let sides = if self.flags[2] { ["Inside", "Outside"] } else { ["Left", "Right"] };
-        // In a bound book it is always on the inside.
-        let at_top = (!self.flags[2]).then(|| self.binding(w, cx));
-        let binding = line(
-            "Gutter, for the binding",
-            div().flex().items_center().gap(px(8.0)).children(at_top).child(boxed(&self.gutter)),
-        );
+        let sides = sides(self.flags[2], self.binding);
         let choice = |name, c: &Entity<Combo>| line(name, div().w(px(180.0)).child(c.clone())).into_any_element();
         let cards = match self.tab {
             0 => vec![
@@ -367,7 +419,8 @@ impl Render for PageForm {
                     vec![
                         pair(amount("Top", top), amount("Bottom", bottom)).into_any_element(),
                         pair(amount(sides[0], left), amount(sides[1], right)).into_any_element(),
-                        binding.into_any_element(),
+                        amount("Gutter, for the binding", &self.gutter).into_any_element(),
+                        line("Binding side", self.sides(w, cx)).into_any_element(),
                     ],
                 ),
                 card(None, vec![line("Orientation", self.ways(w, cx)).into_any_element()]),
@@ -393,7 +446,10 @@ impl Render for PageForm {
             ],
             _ => {
                 let begins = self.starts(cx).then(|| choice("Section start", &self.begins));
-                vec![card(None, begins.into_iter().chain([choice("Vertical alignment", &self.stands)]).collect())]
+                let on = Some(usize::from(self.from_right));
+                let way = one_of("Direction", &WAYS, on, Self::begin, w, cx).into_any_element();
+                let stands = choice("Vertical alignment", &self.stands);
+                vec![card(None, begins.into_iter().chain([stands, way]).collect())]
             }
         };
         div()
@@ -419,7 +475,7 @@ impl Form for Entity<PageForm> {
         self.clone().into()
     }
     fn size(&self) -> (f32, Option<f32>) {
-        (640.0, Some(328.0))
+        (640.0, Some(372.0))
     }
     fn deed(&self, cx: &App) -> Result<Option<Deed>, SharedString> {
         let (scope, changes) = self.read(cx).changes(cx)?;

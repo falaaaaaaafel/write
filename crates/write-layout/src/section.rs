@@ -2,7 +2,7 @@
 use crate::object::Rect;
 use std::{collections::HashMap, sync::Arc};
 use write_doc::page::Widths;
-pub use write_doc::{Chapter, Start, Which, page::BorderPages};
+pub use write_doc::{Binding, Chapter, Start, Which, page::BorderPages};
 use write_doc::{
     Snapshot,
     format::{Border, Edges, Formats, VAlign},
@@ -24,9 +24,9 @@ pub struct Section {
     pub margins: Edges<f32>,
     /// A negative margin in the file means that headers never push the text (HD-04).
     pub fixed: (bool, bool),
-    /// Extra room for the binding, and whether that is above the text and not beside it.
+    /// Extra room for the binding, and where that is.
     pub gutter: f32,
-    pub gutter_at_top: bool,
+    pub binding: Binding,
     pub header: f32,
     pub footer: f32,
     /// Width of each column and the space after it.
@@ -86,9 +86,7 @@ impl Section {
     }
     /// The same on a page where left and right change places.
     pub(crate) fn mirrored(&self) -> Section {
-        let m = self.margins;
-        let margins = Edges { left: m.right - self.gutter, right: m.left + self.gutter, ..m };
-        Section { margins, ..self.clone() }
+        Section { margins: self.margins.mirrored(), binding: self.binding.mirrored(), ..self.clone() }
     }
     /// Which header and footer a page has. `first` says whether it begins the section.
     pub(crate) fn which(&self, first: bool, number: i32, formats: &Formats) -> Which {
@@ -103,9 +101,10 @@ impl Section {
     /// The margins with the room for the binding.
     pub fn edges(&self) -> Edges<f32> {
         let m = self.margins;
-        match self.gutter_at_top {
-            true => Edges { top: m.top + self.gutter, ..m },
-            false => Edges { left: m.left + self.gutter, ..m },
+        match self.binding {
+            Binding::Left => Edges { left: m.left + self.gutter, ..m },
+            Binding::Right => Edges { right: m.right + self.gutter, ..m },
+            Binding::Top => Edges { top: m.top + self.gutter, ..m },
         }
     }
     /// The margins as the file has them: negative where headers never push the text.
@@ -210,7 +209,11 @@ fn read(
         margins,
         fixed: (top < 0.0, bottom < 0.0),
         gutter,
-        gutter_at_top: formats.gutter_at_top,
+        binding: match (formats.gutter_at_top, on("w:rtlGutter")) {
+            (true, _) => Binding::Top,
+            (_, true) => Binding::Right,
+            _ => Binding::Left,
+        },
         header: m("w:header", 36.0),
         footer: m("w:footer", 36.0),
         columns,

@@ -5,7 +5,7 @@ use crate::{
     desk::Desk,
     files::paper,
     kit::{bare, big, flag, group, icon, low_opener, opener, shelf, small, toggle},
-    page_form::paper_name,
+    page_form::{paper_name, sides},
     popup::{Item, Pick},
     sections::{break_items, column_items, orientation_items, page_choice, turned},
     sheet::{A4, Sheet},
@@ -16,7 +16,7 @@ use crate::{
 use gpui::{AnyElement, Context, Div, Entity, Focusable, IntoElement, Window, div, prelude::*};
 use std::rc::Rc;
 use write_doc::{
-    PageChange, ParaChange, Which,
+    Binding, PageChange, ParaChange, Which,
     format::{Align, Edges, RowHeight},
     page::PAPERS,
     table::{NARROWEST, TableChange},
@@ -318,21 +318,22 @@ impl Shell {
                 let mirrored = s.layout().formats.mirrored;
                 let now = section.margins;
                 let choice = |(name, m): (&'static str, [f32; 4]), book: bool| {
-                    let to = edges(m);
+                    let inner_right = book && section.binding == Binding::Right;
+                    let to = if inner_right { edges(m).mirrored() } else { edges(m) };
                     let near = |a: f32, b: f32| (a - b).abs() < 0.6;
                     let same = near(now.top, to.top)
                         && near(now.bottom, to.bottom)
                         && near(now.left, to.left)
                         && near(now.right, to.right);
                     let n = |v: f32| measure.write(v);
-                    let sides = if book { ("Inside", "Outside") } else { ("Left", "Right") };
+                    let sides = sides(book, section.binding);
                     let more = format!(
                         "Top {}  ·  Bottom {}  ·  {} {}  ·  {} {}",
                         n(to.top),
                         n(to.bottom),
-                        sides.0,
+                        sides[0],
                         n(to.left),
-                        sides.1,
+                        sides[1],
                         n(to.right)
                     );
                     let sheet = Sheet::new(size, to);

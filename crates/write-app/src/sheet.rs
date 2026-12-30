@@ -5,7 +5,10 @@ use crate::{
     theme::{on_page, page_color, theme},
 };
 use gpui::{AnyElement, Bounds, Pixels, Window, canvas, div, fill, point, prelude::*, size};
-use write_doc::format::{Align, Border, Edges, LineStyle, VAlign};
+use write_doc::{
+    Binding,
+    format::{Align, Border, Edges, LineStyle, VAlign},
+};
 use write_layout::section::Section;
 
 /// The paper of pictures that are not about a page of the document.
@@ -17,8 +20,9 @@ pub struct Sheet {
     pub size: (f32, f32),
     pub margins: Edges<f32>,
     pub gutter: f32,
-    /// The binding is above the text and not beside it.
-    pub gutter_at_top: bool,
+    pub binding: Binding,
+    /// The first column is on the right, and text begins there.
+    pub from_right: bool,
     /// The width of each column and the space after it. Without any, there is one as wide as the page.
     pub columns: Vec<(f32, f32)>,
     /// A line between the columns.
@@ -50,7 +54,8 @@ impl Sheet {
             size,
             margins,
             gutter: 0.0,
-            gutter_at_top: false,
+            binding: Binding::Left,
+            from_right: false,
             columns: vec![],
             rule: false,
             spot: None,
@@ -70,7 +75,8 @@ impl Sheet {
     pub fn of(s: &Section) -> Sheet {
         Sheet {
             gutter: s.gutter,
-            gutter_at_top: s.gutter_at_top,
+            binding: s.binding,
+            from_right: s.bidi,
             columns: s.columns.clone(),
             rule: s.rule,
             spot: Some(s.valign).filter(|v| *v != VAlign::Top),
@@ -78,6 +84,11 @@ impl Sheet {
             from_text: s.borders.from_text,
             ..Sheet::new(s.size, s.margins)
         }
+    }
+
+    /// The page that this one faces in a book.
+    pub fn mirrored(self) -> Sheet {
+        Sheet { margins: self.margins.mirrored(), binding: self.binding.mirrored(), ..self }
     }
 
     /// Draws the page as large as there is room for.
@@ -92,38 +103,43 @@ impl Sheet {
         w.paint_quad(fill(sheet, t.box_edge).corner_radii(px(3.0)));
         w.paint_quad(fill(sheet.inset(px(1.0)), t.paper).corner_radii(px(2.0)));
         let m = self.margins;
-        let (mut left, mut top) = (m.left, m.top.abs());
+        let (mut left, mut top, mut right) = (m.left, m.top.abs(), m.right);
         if self.gutter > 0.0 {
             let one = 1.0 / k;
-            let binding = if self.gutter_at_top {
-                area(one, one, self.size.0 - 2.0 * one, self.gutter)
-            } else {
-                area(one, one, self.gutter, self.size.1 - 2.0 * one)
+            let (binding, side) = match self.binding {
+                Binding::Left => (area(one, one, self.gutter, self.size.1 - 2.0 * one), &mut left),
+                Binding::Right => {
+                    let from = self.size.0 - one - self.gutter;
+                    (area(from, one, self.gutter, self.size.1 - 2.0 * one), &mut right)
+                }
+                Binding::Top => (area(one, one, self.size.0 - 2.0 * one, self.gutter), &mut top),
             };
             w.paint_quad(fill(binding, t.chosen));
-            *if self.gutter_at_top { &mut top } else { &mut left } += self.gutter;
+            *side += self.gutter;
         }
-        let (inner, tall) = (self.size.0 - left - m.right, self.size.1 - top - m.bottom.abs());
+        let (inner, tall) = (self.size.0 - left - right, self.size.1 - top - m.bottom.abs());
         if inner <= 0.0 || tall <= 0.0 {
             return;
         }
         let body = area(left, top, inner, tall);
         let own = [(inner, 0.0)];
         let columns = if self.columns.is_empty() { &own[..] } else { &self.columns };
-        let mut x = left;
+        let mut before = 0.0;
         for (n, (column, space)) in columns.iter().enumerate() {
             let last = n + 1 == columns.len();
-            let part = area(x, top, *column, tall);
+            // Where something so wide is that begins so far from the side where the text does.
+            let place = |from: f32, wide: f32| left + if self.from_right { inner - from - wide } else { from };
+            let part = area(place(before, *column), top, *column, tall);
             w.paint_quad(fill(part, t.accent.opacity(0.07)));
             self.text(part, usual(b.size.height), n * 2, w);
             if self.rule && !last {
-                let line = area(x + column + space / 2.0, top, 0.0, tall);
+                let line = area(place(before + column + space / 2.0, 0.0), top, 0.0, tall);
                 w.paint_quad(fill(line.dilate(px(0.5)), t.accent));
             }
-            x += column + space;
+            before += column + space;
         }
         if let Some(n) = self.notes {
-            n.draw(body, w);
+            n.draw(body, self.from_right, w);
         }
         self.draw_lines(sheet, body, k, w);
         if let Some((bottom, align)) = self.number {
@@ -168,7 +184,8 @@ impl Sheet {
         };
         for (y, i) in lines {
             let long = b.size.width * [0.98, 0.94, 1.0, 0.55][i];
-            let line = Bounds::new(b.origin + point(px(0.0), px(from + y)), size(long, px(bar)));
+            let x = if self.from_right { b.size.width - long } else { px(0.0) };
+            let line = Bounds::new(b.origin + point(x, px(from + y)), size(long, px(bar)));
             w.paint_quad(fill(line, on_page().accent.opacity(0.45)).corner_radii(px(bar / 2.0)));
         }
     }
@@ -224,13 +241,18 @@ impl NoteSheet {
     }
 
     /// Two notes in each column: a mark, and bars for the text.
-    fn draw(&self, body: Bounds<Pixels>, w: &mut Window) {
+    fn draw(&self, body: Bounds<Pixels>, from_right: bool, w: &mut Window) {
         let t = on_page();
+        // Where something is that stands there when the text begins on the left.
+        let place = |x: Pixels, y: Pixels, wide: Pixels, high: Pixels| {
+            let x = if from_right { body.left() + body.right() - x - wide } else { x };
+            Bounds::new(point(x, y), size(wide, high))
+        };
         let high = usual(body.size.height);
         let (bar, pitch) = ((high / 90.0).clamp(1.0, 2.5), high * 0.055);
         let top = body.top() + px(high * self.top());
         if self.line > 0.0 {
-            let line = Bounds::new(point(body.left(), top), size(body.size.width * self.line, hair(w)));
+            let line = place(body.left(), top, body.size.width * self.line, hair(w));
             w.paint_quad(fill(line, t.text));
         }
         let gap = if self.columns > 1 { body.size.width * 0.06 } else { px(0.0) };
@@ -240,11 +262,11 @@ impl NoteSheet {
             for (i, long) in [0.86, 0.6, 0.8].into_iter().enumerate() {
                 let y = top + px(pitch * (i as f32 + 0.7));
                 if i != 1 {
-                    let mark = Bounds::new(point(left, y - px(bar * 0.5)), size(px(bar * 1.6), px(bar * 1.6)));
+                    let mark = place(left, y - px(bar * 0.5), px(bar * 1.6), px(bar * 1.6));
                     w.paint_quad(fill(mark, t.rose).corner_radii(px(bar)));
                 }
                 let from = left + px(bar * 3.2);
-                let text = Bounds::new(point(from, y), size((wide - px(bar * 3.2)) * long, px(bar)));
+                let text = place(from, y, (wide - px(bar * 3.2)) * long, px(bar));
                 w.paint_quad(fill(text, t.accent.opacity(0.45)).corner_radii(px(bar / 2.0)));
             }
         }

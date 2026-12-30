@@ -16,7 +16,7 @@ use crate::{
     reader::Telling,
     size::{self, ratio},
     spelling::proofreading,
-    spread::{LEAST, MOST, Spread, Zoom, foot},
+    spread::{LEAST, MOST, Rows, Spread, Zoom, foot},
     structure::{self, Room},
     theme::{deep, on_page, paper, theme},
     window::Tab,
@@ -557,7 +557,13 @@ impl Desk {
         let sizes: Vec<(f32, f32)> = self.session.borrow().layout().pages.iter().map(|p| p.size).collect();
         let at = self.go.unwrap_or_else(|| self.current());
         let scale = self.zoom.scale(&sizes, at, room);
-        self.spread = Spread::new(&sizes, scale, room.0, self.zoom == Zoom::Many);
+        let rows = match self.zoom {
+            Zoom::Many => {
+                Rows::Many { from_right: self.session.borrow().layout().sections.first().is_some_and(|s| s.bidi) }
+            }
+            _ => Rows::One,
+        };
+        self.spread = Spread::new(&sizes, scale, room.0, rows);
         self.room = room;
         if let Some(r) = self.go.take().and_then(|p| self.spread.pages.get(p)) {
             self.scroll = ((r.x + r.w / 2.0 - room.0 / 2.0), r.y - 8.0);

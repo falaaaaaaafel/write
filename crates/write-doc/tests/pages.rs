@@ -184,6 +184,28 @@ fn a_gutter_at_the_top_takes_nothing_from_the_width() {
 }
 
 #[test]
+fn a_section_from_the_right_is_bound_there_as_well() {
+    let mut d = open(&(para("a") + A4));
+    let id = end(&d);
+    let was = setups(&d);
+    let said = |d: &Document| {
+        let all = setups(d).remove(0);
+        all[all.find("<cols").unwrap()..]
+            .replace("<cols space=\"708\"/>", "")
+            .replace("<docGrid linePitch=\"360\"/>", "")
+    };
+    change(&mut d, id, &[FromRight(true)]);
+    assert_eq!(said(&d), "<bidi/><rtlGutter/>");
+    // Each can be had by itself.
+    change(&mut d, id, &[GutterOnRight(false)]);
+    assert_eq!(said(&d), "<bidi/>");
+    change(&mut d, id, &[FromRight(false), GutterOnRight(true)]);
+    assert_eq!(said(&d), "<rtlGutter/>");
+    change(&mut d, id, &[GutterOnRight(false)]);
+    assert_eq!(setups(&d), was);
+}
+
+#[test]
 fn switches_of_the_whole_document_go_where_the_standard_wants_them() {
     let mut d = open(&(para("a") + A4));
     let id = end(&d);

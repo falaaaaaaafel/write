@@ -205,14 +205,14 @@ impl Session {
                 let (mirrored, section) = (self.mirrored(r.page), self.section());
                 let (e, was) = (section.edges(), section.margins);
                 let mut m = section.margins_told();
-                let gutters = (e.left - was.left, e.top - was.top);
+                let (left, right) = (e.left - was.left, e.right - was.right);
                 match (side, mirrored) {
-                    (Side::Top, _) => m.top = (to - gutters.1).max(0.0).copysign(m.top),
+                    (Side::Top, _) => m.top = (to - e.top + was.top).max(0.0).copysign(m.top),
                     (Side::Bottom, _) => m.bottom = (r.paper.1 - to).copysign(m.bottom),
-                    (Side::Left, false) => m.left = (to - gutters.0).max(0.0),
-                    (Side::Right, false) => m.right = r.paper.0 - to,
-                    (Side::Left, true) => m.right = to,
-                    (Side::Right, true) => m.left = (r.paper.0 - to - gutters.0).max(0.0),
+                    (Side::Left, false) => m.left = (to - left).max(0.0),
+                    (Side::Right, false) => m.right = (r.paper.0 - to - right).max(0.0),
+                    (Side::Left, true) => m.right = (to - right).max(0.0),
+                    (Side::Right, true) => m.left = (r.paper.0 - to - left).max(0.0),
                 }
                 self.change_pages(Scope::Sections, &[PageChange::Margins(m)])
             }

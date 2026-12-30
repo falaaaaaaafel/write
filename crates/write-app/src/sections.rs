@@ -164,13 +164,13 @@ pub const LOOKS: [&str; 5] = ["One", "Two", "Three", "Left", "Right"];
 
 /// The columns of one of these looks in so much room, with so much space between them. A narrow column next to the text is
 /// as wide as one of three.
-pub fn columns_like(look: usize, room: f32, space: f32) -> Columns {
+pub fn columns_like(look: usize, room: f32, space: f32, from_right: bool) -> Columns {
     let narrow = (room - 2.0 * space) / 3.0;
     let wide = 2.0 * narrow + space;
-    match look {
-        3 => Columns::each(&[(narrow, space), (wide, 0.0)]).made_for(room),
-        4 => Columns::each(&[(wide, space), (narrow, 0.0)]).made_for(room),
-        n => Columns::even(n + 1, space),
+    match (look, from_right) {
+        (3, false) | (4, true) => Columns::each(&[(narrow, space), (wide, 0.0)]).made_for(room),
+        (3 | 4, _) => Columns::each(&[(wide, space), (narrow, 0.0)]).made_for(room),
+        (n, _) => Columns::even(n + 1, space),
     }
 }
 
@@ -191,7 +191,7 @@ pub fn column_items(s: &Session) -> Vec<Item> {
     let part = s.any_selected() && s.scopes().contains(&Scope::Selection);
     let scope = if part { Scope::Selection } else { Scope::Sections };
     let look = |(n, name): (usize, &'static str)| {
-        let columns = Columns { rule: now.rule && n > 0, ..columns_like(n, room, space) };
+        let columns = Columns { rule: now.rule && n > 0, ..columns_like(n, room, space, now.bidi) };
         let all = columns.widths.over(room);
         let on = same_columns(&now.columns, &all);
         let sheet = Sheet { columns: all, rule: columns.rule, ..Sheet::of(now) };
@@ -273,6 +273,7 @@ fn unlike(a: &Section, b: &Section) -> String {
         ("paper", a.size != b.size),
         ("margins", inside(a) != inside(b)),
         ("columns", (&a.columns, a.rule) != (&b.columns, b.rule)),
+        ("directions", a.bidi != b.bidi),
         ("headers", a.headers != b.headers),
         ("footers", a.footers != b.footers),
         ("page numbers", (&a.number_format, a.chapter) != (&b.number_format, b.chapter)),

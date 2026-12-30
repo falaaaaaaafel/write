@@ -70,7 +70,7 @@ pub use marks::is_bookmark_name;
 pub use moving::{between_fields, stands_alone};
 pub use notes::{LONGEST_MARK, NoteKind, NoteMark, NoteOptions, NotePlace, NoteRef, Notes, Restart, above_notes};
 pub use noting::NoteLine;
-pub use page::{Chapter, Columns, PageChange, Start, Which};
+pub use page::{Binding, Chapter, Columns, PageChange, Start, Which};
 pub use picture::{DrawingChange, PictureFile, Wrapping};
 pub use proofing::{Filled, Proofing};
 pub use refs::Way;

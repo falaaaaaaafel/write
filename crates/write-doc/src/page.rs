@@ -232,6 +232,37 @@ pub enum PageChange {
     Mirrored(bool),
     /// The room for the binding is above the text and not beside it, in the whole document.
     GutterAtTop(bool),
+    /// The room for the binding is next to the right margin of the first page.
+    GutterOnRight(bool),
+    /// The first column is on the right, and so is the binding.
+    FromRight(bool),
+}
+
+/// The side of a page that it is bound at. In a book that is the side of the first page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Binding {
+    #[default]
+    Left,
+    Right,
+    Top,
+}
+
+impl Binding {
+    /// The side of the page behind that one, which faces the next.
+    pub fn mirrored(self) -> Binding {
+        match self {
+            Binding::Left => Binding::Right,
+            Binding::Right => Binding::Left,
+            Binding::Top => Binding::Top,
+        }
+    }
+}
+
+impl<T: Copy> Edges<T> {
+    /// The same with left and right in each other's place.
+    pub fn mirrored(self) -> Edges<T> {
+        Edges { left: self.right, right: self.left, ..self }
+    }
 }
 
 /// Paper to choose from: its name with the width and height in twentieths of a point.
@@ -478,6 +509,11 @@ impl PageChange {
             }
             PageChange::Borders(f) => set_borders(s, f.as_ref()),
             PageChange::Notes(kind, o) => o.write(s, *kind),
+            PageChange::GutterOnRight(on) => switch(s, "w:rtlGutter", *on),
+            PageChange::FromRight(on) => {
+                switch(s, "w:bidi", *on);
+                switch(s, "w:rtlGutter", *on);
+            }
             PageChange::EvenDiffers(_) | PageChange::Mirrored(_) | PageChange::GutterAtTop(_) => {}
         }
         fit_columns(s, now.room().0, above);

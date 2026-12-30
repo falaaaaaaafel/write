@@ -132,6 +132,27 @@ fn a_top_margin_is_pulled_with_the_gutter_above_it() {
 }
 
 #[test]
+fn a_right_margin_is_pulled_with_the_gutter_beside_it() {
+    use write_doc::PageChange::{FromRight, Gutter, Mirrored};
+    let mut s = open(&format!("{}<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>{}", p("One"), p("Two")));
+    s.change_pages(Scope::Document, &[FromRight(true), Gutter(18.0)]).unwrap();
+    let sides = |s: &Session| [Side::Left, Side::Right].map(|m| at(s, Grip::Margin(m)));
+    let told = |s: &Session| (s.section().margins.left, s.section().margins.right, s.section().gutter);
+    assert_eq!(sides(&s), [72.0, 505.3]);
+    s.move_grip(Grip::Margin(Side::Right), 487.3).unwrap();
+    s.move_grip(Grip::Margin(Side::Left), 54.0).unwrap();
+    assert_eq!((sides(&s), told(&s)), ([54.0, 487.3], (54.0, 90.0, 18.0)));
+    // A book that opens on the other side has its first page on the left.
+    s.change_pages(Scope::Document, &[Mirrored(true)]).unwrap();
+    assert_eq!(sides(&s), [54.0, 487.3]);
+    select(&mut s, (2, 0), (2, 0));
+    assert_eq!((s.ruler().unwrap().page, sides(&s)), (1, [108.0, 541.3]));
+    s.move_grip(Grip::Margin(Side::Left), 90.0).unwrap();
+    s.move_grip(Grip::Margin(Side::Right), 523.3).unwrap();
+    assert_eq!((sides(&s), told(&s)), ([90.0, 523.3], (72.0, 72.0, 18.0)));
+}
+
+#[test]
 fn margins_of_a_page_on_the_left_are_mirrored() {
     let mut s = open(&format!("{}<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>{}", p("One"), p("Two")));
     s.change_pages(Scope::Document, &[write_doc::PageChange::Mirrored(true), write_doc::PageChange::Gutter(18.0)])

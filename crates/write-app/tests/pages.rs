@@ -213,13 +213,53 @@ fn page_setup_by_its_numbers(cx: &mut TestAppContext) {
     app.tap("Paper size list");
     app.tap("option A5");
     app.tap("Margins");
-    fill(&mut app, "Left margin", "20 in");
+    fill(&mut app, "Inside margin", "20 in");
     app.tap("Done");
     assert!(app.shows("wrong"));
-    fill(&mut app, "Left margin", "1 in");
+    fill(&mut app, "Inside margin", "1 in");
     app.tap("Done");
     assert!(!app.shows("wrong"));
     has(&mut app, "<pgSz w=\"11906\" h=\"8391\" orient=\"landscape\"/>");
+}
+
+/// A section that begins on the right is bound there too, unless something else was chosen.
+#[gpui::test]
+fn setup_of_pages_from_the_right(cx: &mut TestAppContext) {
+    let mut app = written(&["One"], cx);
+    app.tap("Layout tab");
+    let ends = |app: &mut App| {
+        let xml = setup(app);
+        (xml.contains("<bidi/>"), xml.contains("<rtlGutter/>"))
+    };
+    app.tap("Page Setup…");
+    fill(&mut app, "Gutter", "0.5 in");
+    app.tap("Section");
+    app.tap("Right to left");
+    app.tap("Done");
+    assert_eq!(ends(&mut app), (true, true));
+    let text = app.session(|s| s.section().body());
+    assert_eq!((text.x, (595.3 - text.right()).round()), (72.0, 108.0));
+
+    // In a book the inner margin is the one on the right.
+    app.tap("Page Setup…");
+    app.tap("Mirror margins");
+    fill(&mut app, "Outside margin", "2 in");
+    app.tap("Done");
+    assert_eq!(app.session(|s| (s.section().margins.left, s.section().margins.right)), (144.0, 72.0));
+    app.tap("Margins");
+    assert!(app.shows("Mirrored"));
+    app.keys("escape");
+
+    // The binding can be on the other side, and the direction can go without it.
+    app.tap("Page Setup…");
+    app.tap("Left");
+    app.tap("Done");
+    assert_eq!(ends(&mut app), (true, false));
+    app.tap("Page Setup…");
+    app.tap("Section");
+    app.tap("Left to right");
+    app.tap("Done");
+    assert_eq!(ends(&mut app), (false, false));
 }
 
 #[gpui::test]

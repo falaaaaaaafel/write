@@ -127,6 +127,27 @@ fn columns_by_their_widths(cx: &mut TestAppContext) {
     assert_eq!(count, told(&[("Ebb Flood", 3), ("Tide Neap Spring", 1)]));
 }
 
+/// The narrow column of the menu stands where its picture shows it.
+#[gpui::test]
+fn columns_from_the_right(cx: &mut TestAppContext) {
+    let mut app = written(cx);
+    app.tap("Columns");
+    app.tap("More Columns…");
+    app.tap("Two");
+    app.tap("Right to left");
+    app.tap("Done");
+    let xml = app.part("word/document.xml");
+    assert!(xml.contains("w:num=\"2\"/><w:bidi/><w:rtlGutter/>"), "{xml}");
+    let lefts = |app: &mut App| app.session(|s| [0, 1].map(|n| s.section().column(n).0.round()));
+    let [first, second] = lefts(&mut app);
+    assert!(first > second);
+    app.tap("Columns");
+    app.tap("Left");
+    assert_eq!(app.session(|s| s.section().columns.iter().map(|c| c.0.round()).collect::<Vec<_>>()), [289.0, 126.0]);
+    app.keys("ctrl-z ctrl-z");
+    assert!(!app.part("word/document.xml").contains("<w:bidi/>"));
+}
+
 /// Margins can leave less room than columns need.
 #[gpui::test]
 fn columns_where_there_is_no_room_for_them(cx: &mut TestAppContext) {

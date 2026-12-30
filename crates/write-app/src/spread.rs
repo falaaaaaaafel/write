@@ -47,6 +47,15 @@ impl Zoom {
     }
 }
 
+/// How the pages lie on the desk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rows {
+    /// One below the other.
+    One,
+    /// As many next to each other as there is room for.
+    Many { from_right: bool },
+}
+
 #[derive(Default, Debug)]
 pub struct Spread {
     pub scale: f32,
@@ -56,8 +65,9 @@ pub struct Spread {
 }
 
 impl Spread {
-    pub fn new(sizes: &[(f32, f32)], scale: f32, room: f32, many: bool) -> Spread {
+    pub fn new(sizes: &[(f32, f32)], scale: f32, room: f32, rows_of: Rows) -> Spread {
         let k = scale * PER_POINT;
+        let many = rows_of != Rows::One;
         let mut rows: Vec<(Range<usize>, f32, f32)> = Vec::new();
         for (i, (w, h)) in sizes.iter().map(|(w, h)| (w * k, h * k)).enumerate() {
             match rows.last_mut() {
@@ -77,7 +87,8 @@ impl Spread {
             let mut x = if many { (full - widest) / 2.0 } else { (full - width) / 2.0 };
             for i in r {
                 let (w, h) = (sizes[i].0 * k, sizes[i].1 * k);
-                pages.push(Rect::new(x.round(), y.round(), w, h));
+                let left = if rows_of == (Rows::Many { from_right: true }) { full - x - w } else { x };
+                pages.push(Rect::new(left.round(), y.round(), w, h));
                 x += w + GAP;
             }
             y += height + GAP;
@@ -118,7 +129,7 @@ mod tests {
 
     #[test]
     fn one_below_the_other() {
-        let s = Spread::new(&[A4, (842.0, 595.0), A4], 1.0, 1400.0, false);
+        let s = Spread::new(&[A4, (842.0, 595.0), A4], 1.0, 1400.0, Rows::One);
         assert_eq!(s.pages.len(), 3);
         assert!(s.pages.windows(2).all(|p| p[1].y >= p[0].bottom() + GAP - 1.0));
         for p in &s.pages {
@@ -133,10 +144,16 @@ mod tests {
 
     #[test]
     fn side_by_side() {
-        let s = Spread::new(&[A4; 5], 0.4, 1200.0, true);
+        let s = Spread::new(&[A4; 5], 0.4, 1200.0, Rows::Many { from_right: false });
         assert_eq!(s.pages[0].y, s.pages[1].y);
         assert!(s.pages[4].y >= s.pages[0].y);
         assert_eq!(s.nearest(s.pages[1].x + 5.0, 50.0), Some(1));
+        // A book that opens on the other side goes on to the left, and so does a row that is not full.
+        let r = Spread::new(&[A4; 5], 0.4, 1200.0, Rows::Many { from_right: true });
+        assert!(r.pages[1].x < r.pages[0].x && r.pages[0].y == r.pages[1].y);
+        assert_eq!(r.pages[3].x, r.pages[0].x);
+        assert_eq!(r.nearest(r.pages[1].x + 5.0, 50.0), Some(1));
+        assert_eq!(r.size, s.size);
     }
 
     #[test]

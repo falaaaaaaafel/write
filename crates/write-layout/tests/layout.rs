@@ -1451,6 +1451,24 @@ fn hd09_the_gutter_can_be_at_the_top() {
     assert_eq!(text("<w:mirrorMargins/><w:gutterAtTop/>"), (144.0, 72.0));
 }
 
+/// Part 1, 17.6.16 and 17.15.1.57: the side is that of the first page, and changes with the margins on every second one.
+#[test]
+fn hd13_the_gutter_can_be_on_the_right() {
+    let sect = section("nextPage", "<w:rtlGutter/>")
+        .replace("w:right=\"1440\"", "w:right=\"720\"")
+        .replace("w:left=\"1440\"/>", "w:left=\"1440\" w:gutter=\"1440\"/>");
+    let text = |settings: &str| {
+        let part = ("settings.xml", "settings", format!("<w:settings>{settings}</w:settings>"));
+        let ends = |more: &str| p(more, "a") + &p("<w:jc w:val=\"right\"/>", "z");
+        let two = ends("") + &ends("<w:pageBreakBefore/>") + &sect;
+        let l = body(&lay(&open_with(&[part], &two)));
+        [0, 2].map(|n| (l[n].left, (595.3 - l[n + 1].right).round()))
+    };
+    assert_eq!(text(""), [(72.0, 108.0), (72.0, 108.0)]);
+    assert_eq!(text("<w:gutterAtTop/>"), [(72.0, 36.0), (72.0, 36.0)]);
+    assert_eq!(text("<w:mirrorMargins/>"), [(72.0, 108.0), (108.0, 72.0)]);
+}
+
 /// The numbers of the pages, up to the empty one at the end, when section B begins on the page of section A and counts from `start`. All
 /// numbers are from `word-watertight-sections` SC2 and `word-watertight-pages` PG2.
 fn numbers(a: usize, b: usize, start: &str, then: &str) -> Vec<i32> {

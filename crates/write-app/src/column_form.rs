@@ -14,7 +14,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use write_doc::{
-    PageChange,
+    Binding, PageChange,
     page::{Columns, LEAST_COLUMN, MOST_COLUMNS, Widths, most_space},
 };
 use write_session::{Scope, Session};
@@ -22,6 +22,8 @@ use write_session::{Scope, Session};
 pub struct ColumnForm {
     /// The page before anything is changed, and the width that there is for text.
     page: Sheet,
+    /// The first column is on the right.
+    from_right: bool,
     room: f32,
     was: Columns,
     now: Columns,
@@ -69,6 +71,7 @@ impl ColumnForm {
         watch.extend(reach.watch(cx));
         let mut form = ColumnForm {
             page: Sheet::of(section),
+            from_right: section.bidi,
             room,
             was: now.clone(),
             now,
@@ -85,6 +88,14 @@ impl ColumnForm {
 
     fn all(&self) -> Vec<(f32, f32)> {
         self.now.widths.over(self.room)
+    }
+
+    /// The page with the direction as it is now. The binding goes along, unless it is at the top.
+    fn sheet(&self) -> Sheet {
+        let turned = self.from_right != self.page.from_right && self.page.binding != Binding::Top;
+        let side = if self.from_right { Binding::Right } else { Binding::Left };
+        let binding = if turned { side } else { self.page.binding };
+        Sheet { from_right: self.from_right, binding, ..self.page.clone() }
     }
 
     fn is_even(&self) -> bool {
@@ -198,10 +209,10 @@ impl ColumnForm {
         let now = self.all();
         let space = if now.len() > 1 { now[0].1 } else { COLUMNS_APART };
         let looks = LOOKS.into_iter().enumerate().map(|(n, name)| {
-            let look = columns_like(n, self.room, space);
+            let look = columns_like(n, self.room, space, self.from_right);
             let all = look.widths.over(self.room);
             let on = same_columns(&all, &now);
-            let sheet = Sheet { columns: all, rule: self.now.rule && n > 0, ..self.page.clone() };
+            let sheet = Sheet { columns: all, rule: self.now.rule && n > 0, ..self.sheet() };
             radio_tile(name, on, sheet.picture(44.0, 50.0))
                 .gap(px(6.0))
                 .py(px(8.0))
@@ -253,6 +264,12 @@ impl Render for ColumnForm {
                 cx.notify();
             }));
             about.push(rule.into_any_element());
+            let more = "The first column is on the right.";
+            let way = switch_line("Right to left", more, Some(self.from_right)).on_click(cx.listener(|f, _, _, cx| {
+                f.from_right = !f.from_right;
+                cx.notify();
+            }));
+            about.push(way.into_any_element());
         }
         let mut rows = Vec::new();
         if several {
@@ -269,7 +286,7 @@ impl Render for ColumnForm {
             rows.push(equal.into_any_element());
             rows.extend(self.widths());
         }
-        let sheet = Sheet { columns: self.all(), rule: self.now.rule && several, ..self.page.clone() };
+        let sheet = Sheet { columns: self.all(), rule: self.now.rule && several, ..self.sheet() };
         div()
             .h_full()
             .flex()
@@ -302,8 +319,10 @@ impl Form for Entity<ColumnForm> {
         let f = self.read(cx);
         let (columns, scope) = (f.given(cx)?, f.reach.scope(cx));
         // The same for more than was looked at is still a change.
-        let same = columns == f.was && scope != Scope::Document;
-        let columns = columns.made_for(f.room);
-        Ok((!same).then(|| Deed::change(move |s| s.change_pages(scope, &[PageChange::Columns(columns)]))))
+        let turned = f.from_right != f.page.from_right;
+        let same = columns == f.was && !turned && scope != Scope::Document;
+        let mut changes = vec![PageChange::Columns(columns.made_for(f.room))];
+        changes.extend(turned.then_some(PageChange::FromRight(f.from_right)));
+        Ok((!same).then(|| Deed::change(move |s| s.change_pages(scope, &changes))))
     }
 }
